@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import vue from '@vitejs/plugin-vue';
+import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -21,7 +21,7 @@ function syncTargetStaticPlugin() {
 }
 
 export default defineConfig({
-  plugins: [vue(), syncTargetStaticPlugin()],
+  plugins: [react(), syncTargetStaticPlugin()],
   server: {
     port: 5173,
     proxy: {

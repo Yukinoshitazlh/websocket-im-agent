@@ -1,0 +1,622 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import {
+  Bell,
+  CheckSquare,
+  Copy,
+  Download,
+  FileText,
+  MessageSquareText,
+  MoreHorizontal,
+  Pin,
+  Reply,
+  Undo2
+} from 'lucide-react';
+import {
+  ContextMenu,
+  Divider,
+  GlassCheckbox,
+  GlassMenu,
+  Tooltip,
+  type GlassMenuItem
+} from '@ttqtt/liquid-glass-react';
+import type { ChatMessage, ConversationMember, ForwardBundleMeta } from '../types/im';
+import { formatFileSize, formatTimeShort, parseFileMeta, parseForwardBundle } from '../utils/format';
+import { renderMarkdownSafe } from '../utils/markdown';
+import { PearlGlassDock } from './PearlGlassDock';
+import { UserAvatar } from './UserAvatar';
+
+const QUICK_REACT_EMOJIS = ['👍', '❤️', '😂', '🔥', '🎉', '👌', '👀'];
+
+/** 保证同一时刻仅有一条消息展开快捷操作栏，避免连续消息互相抢占与叠层 */
+let activeHoverDismiss: (() => void) | null = null;
+
+export interface MessageItemProps {
+  message: ChatMessage;
+  isMine: boolean;
+  isGroup: boolean;
+  showMemberNickname?: boolean;
+  demoMode: boolean;
+  grouped: boolean;
+  members: ConversationMember[];
+  multiSelect: boolean;
+  selected: boolean;
+  highlighted: boolean;
+  canRecall: boolean;
+  onReply: (msg: ChatMessage) => void;
+  onReact: (msgId: string, emoji: string) => void;
+  onCopy: (msg: ChatMessage) => void;
+  onPin: (msgId: string) => void;
+  onEnterMultiSelect: (msgId: string) => void;
+  onRecall: (msgId: string) => void;
+  onToggleSelect: (msgId: string) => void;
+  onOpenReadDetail: (msg: ChatMessage) => void;
+  onOpenBundle: (meta: ForwardBundleMeta) => void;
+  onOpenProfile: (userId: string) => void;
+  onJumpToMsgId: (msgId: string) => void;
+  onPreviewImage: (url: string) => void;
+  onCopiedToast: (text: string) => void;
+}
+
+export function MessageItem({
+  message,
+  isMine,
+  isGroup,
+  showMemberNickname = true,
+  demoMode,
+  grouped,
+  members,
+  multiSelect,
+  selected,
+  highlighted,
+  canRecall,
+  onReply,
+  onReact,
+  onCopy,
+  onPin,
+  onEnterMultiSelect,
+  onRecall,
+  onToggleSelect,
+  onOpenReadDetail,
+  onOpenBundle,
+  onOpenProfile,
+  onJumpToMsgId,
+  onPreviewImage,
+  onCopiedToast
+}: MessageItemProps) {
+  const isAi = message.msgType === 'AGENT_TEXT' || message.senderId === '10000';
+  const isRecalled = message.status === 2;
+  const isReminder = message.msgType === 'REMINDER';
+  const isSystem = message.msgType === 'SYSTEM';
+
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef(false);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menuOpen;
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissNow = useCallback(() => {
+    clearCloseTimer();
+    pointerInsideRef.current = false;
+    setActionsOpen(false);
+    if (activeHoverDismiss === dismissNow) {
+      activeHoverDismiss = null;
+    }
+  }, [clearCloseTimer]);
+
+  const handleAnchorEnter = useCallback(() => {
+    if (multiSelect || !message.id) return;
+    pointerInsideRef.current = true;
+    clearCloseTimer();
+    if (activeHoverDismiss && activeHoverDismiss !== dismissNow) {
+      activeHoverDismiss();
+    }
+    activeHoverDismiss = dismissNow;
+    setActionsOpen(true);
+  }, [clearCloseTimer, dismissNow, message.id, multiSelect]);
+
+  const handleAnchorLeave = useCallback(() => {
+    pointerInsideRef.current = false;
+    clearCloseTimer();
+    if (menuOpenRef.current) return;
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (!pointerInsideRef.current && !menuOpenRef.current) {
+        setActionsOpen(false);
+        if (activeHoverDismiss === dismissNow) {
+          activeHoverDismiss = null;
+        }
+      }
+    }, 160);
+  }, [clearCloseTimer, dismissNow]);
+
+  const handleMenuOpenChange = useCallback(
+    (next: boolean) => {
+      setMenuOpen(next);
+      menuOpenRef.current = next;
+      if (next) {
+        clearCloseTimer();
+        setActionsOpen(true);
+      } else if (!pointerInsideRef.current) {
+        clearCloseTimer();
+        closeTimerRef.current = window.setTimeout(() => {
+          closeTimerRef.current = null;
+          if (!pointerInsideRef.current && !menuOpenRef.current) {
+            setActionsOpen(false);
+            if (activeHoverDismiss === dismissNow) {
+              activeHoverDismiss = null;
+            }
+          }
+        }, 120);
+      }
+    },
+    [clearCloseTimer, dismissNow]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearCloseTimer();
+      if (activeHoverDismiss === dismissNow) {
+        activeHoverDismiss = null;
+      }
+    };
+  }, [clearCloseTimer, dismissNow]);
+
+  const actionsVisible = !multiSelect && Boolean(message.id) && (actionsOpen || menuOpen);
+
+  const fileMeta = useMemo(() => parseFileMeta(message.extra), [message.extra]);
+  const bundleMeta = useMemo(
+    () => (message.msgType === 'FORWARD_BUNDLE' ? parseForwardBundle(message.extra) : null),
+    [message.msgType, message.extra]
+  );
+
+  const resolvedAvatar = useMemo(() => {
+    if (message.senderAvatar) return message.senderAvatar;
+    const hit = members.find((m) => String(m.userId) === String(message.senderId));
+    return hit?.avatar || '';
+  }, [message.senderAvatar, message.senderId, members]);
+
+  const resolvedSenderNickname = useMemo(() => {
+    if (isGroup && !isAi) {
+      const hit = members.find((m) => String(m.userId) === String(message.senderId));
+      if (hit?.groupNickname && hit.groupNickname.trim()) {
+        return hit.groupNickname.trim();
+      }
+    }
+    return message.senderNickname;
+  }, [isGroup, isAi, members, message.senderId, message.senderNickname]);
+
+  const showMetaHeader = useMemo(() => {
+    if (grouped) return false;
+    if (demoMode) return true;
+    if (isAi) return true;
+    if (isGroup && !isMine) return showMemberNickname !== false;
+    return false;
+  }, [grouped, demoMode, isAi, isGroup, isMine, showMemberNickname]);
+
+  const renderedMarkdown = useMemo(
+    () => (isAi ? renderMarkdownSafe(message.content) : ''),
+    [isAi, message.content]
+  );
+
+  const readStats = useMemo(() => {
+    if (!isMine || message.seq <= 0 || isRecalled || isSystem) return null;
+    const others = members.filter((m) => String(m.userId) !== String(message.senderId));
+    if (others.length === 0) return null;
+    const readCount = others.filter((m) => (m.lastReadSeq || 0) >= message.seq).length;
+    const total = others.length;
+    const ratio = readCount / total;
+    return {
+      readCount,
+      total,
+      allRead: readCount >= total,
+      ratio,
+      dashOffset: 37.7 * (1 - ratio)
+    };
+  }, [isMine, message.seq, message.senderId, isRecalled, isSystem, members]);
+
+  const menuItems = useMemo<GlassMenuItem[]>(() => {
+    const items: GlassMenuItem[] = [
+      {
+        key: 'reply',
+        label: '引用回复',
+        icon: <Reply size={14} />,
+        onSelect: () => onReply(message)
+      },
+      {
+        key: 'copy',
+        label: '复制内容',
+        icon: <Copy size={14} />,
+        onSelect: () => onCopy(message)
+      }
+    ];
+    if (message.id) {
+      const msgId = message.id;
+      items.push(
+        {
+          key: 'pin',
+          label: '置顶到公告栏',
+          icon: <Pin size={14} />,
+          onSelect: () => onPin(msgId)
+        },
+        {
+          key: 'multi',
+          label: '多选（转发 / AI 提炼）',
+          icon: <CheckSquare size={14} />,
+          onSelect: () => onEnterMultiSelect(msgId)
+        }
+      );
+      if (canRecall) {
+        items.push({
+          key: 'recall',
+          label: '撤回消息',
+          icon: <Undo2 size={14} />,
+          destructive: true,
+          separatorBefore: true,
+          onSelect: () => onRecall(msgId)
+        });
+      }
+    }
+    return items;
+  }, [message, canRecall, onReply, onCopy, onPin, onEnterMultiSelect, onRecall]);
+
+  const handleMarkdownClick = async (ev: MouseEvent<HTMLDivElement>) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target || !target.classList.contains('code-copy-btn')) return;
+    const codeBlock = target.closest('.code-block');
+    const codeEl = codeBlock?.querySelector('pre code');
+    const text = codeEl?.textContent || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      const old = target.textContent;
+      target.textContent = '已复制';
+      window.setTimeout(() => {
+        target.textContent = old || '复制';
+      }, 1400);
+    } catch {
+      onCopiedToast('代码复制失败');
+    }
+  };
+
+  if (isSystem) {
+    return (
+      <div className="recalled-row" data-msg-seq={message.seq}>
+        <span className="recalled-pill system-pill">{message.content}</span>
+      </div>
+    );
+  }
+
+  if (isRecalled) {
+    return (
+      <div className="recalled-row" data-msg-seq={message.seq}>
+        <span className="recalled-pill">{message.content}</span>
+      </div>
+    );
+  }
+
+  if (isReminder) {
+    return (
+      <div
+        className={`reminder-row${highlighted ? ' highlighted' : ''}`}
+        data-msg-seq={message.seq}
+        data-msg-id={message.id}
+      >
+        <div className="reminder-card">
+          <div className="reminder-head">
+            <Bell size={14} />
+            <span>群日程定时提醒</span>
+            {demoMode ? (
+              <span className="tabular" style={{ fontFamily: 'var(--font-mono)', opacity: 0.75 }}>
+                #{message.seq}
+              </span>
+            ) : null}
+            <span className="reminder-time tabular">{formatTimeShort(message.createdAt)}</span>
+          </div>
+          <div className="reminder-body">{message.content}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const bubbleContent = (
+    <div
+      className={`bubble${isMine ? ' bubble-mine' : ''}${isAi ? ' bubble-ai' : ''}${
+        message.msgType === 'IMAGE' ? ' bubble-media' : ''
+      }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}`}
+      title={formatTimeShort(message.createdAt)}
+    >
+      {message.replyToContent ? (
+        <button
+          type="button"
+          className="quote-box"
+          title="点击定位到被引用的原消息"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (message.replyToMsgId) onJumpToMsgId(message.replyToMsgId);
+          }}
+        >
+          <span className="quote-author">{message.replyToSender || '引用消息'}</span>
+          <span className="quote-text">{message.replyToContent}</span>
+        </button>
+      ) : null}
+
+      {message.msgType === 'FORWARD_BUNDLE' && bundleMeta ? (
+        <div
+          className="bundle-card"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBundle(bundleMeta);
+          }}
+        >
+          <div className="bundle-card-title">
+            <MessageSquareText size={14} />
+            <span>{bundleMeta.title}</span>
+          </div>
+          <div className="bundle-card-lines">
+            {bundleMeta.items.slice(0, 4).map((it, idx) => (
+              <div key={idx} className="bundle-line">
+                <strong>{it.senderNickname}:</strong> {it.content}
+              </div>
+            ))}
+          </div>
+          <div className="bundle-card-foot">聊天记录 (共 {bundleMeta.items.length} 条，点击展开)</div>
+        </div>
+      ) : message.msgType === 'IMAGE' ? (
+        <div className="image-wrap">
+          <img
+            src={fileMeta?.url || message.content}
+            alt={fileMeta?.fileName || '图片'}
+            className="msg-image"
+            loading="lazy"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPreviewImage(fileMeta?.url || message.content);
+            }}
+          />
+          {demoMode && fileMeta?.instantHit ? <div className="media-tag">SHA-256 秒传</div> : null}
+        </div>
+      ) : message.msgType === 'FILE' ? (
+        <a
+          className="file-card"
+          href={fileMeta?.url || '#'}
+          download={fileMeta?.fileName || message.content}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="file-icon">
+            <FileText size={20} />
+          </div>
+          <div className="file-info">
+            <div className="file-name">{fileMeta?.fileName || message.content}</div>
+            <div className="file-sub">
+              <span>{formatFileSize(fileMeta?.fileSize)}</span>
+              {demoMode && fileMeta?.storageType ? <span>{fileMeta.storageType}</span> : null}
+              {demoMode && fileMeta?.instantHit ? <strong>秒传</strong> : null}
+            </div>
+          </div>
+          <Download size={16} style={{ flexShrink: 0, opacity: 0.8 }} />
+        </a>
+      ) : isAi ? (
+        <div
+          className="md-body"
+          dangerouslySetInnerHTML={{ __html: renderedMarkdown }}
+          onClick={handleMarkdownClick}
+        />
+      ) : (
+        <div className="text-body">{message.content}</div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className={`msg-row${isMine ? ' mine' : ''}${grouped ? ' grouped' : ''}${
+        multiSelect ? ' selectable' : ''
+      }${selected ? ' selected' : ''}${highlighted ? ' highlighted' : ''}${
+        actionsVisible ? ' actions-open' : ''
+      }`}
+      data-msg-seq={message.seq}
+      data-msg-id={message.id}
+      onClick={() => {
+        if (multiSelect && message.id) {
+          onToggleSelect(message.id);
+        }
+      }}
+    >
+      {multiSelect && message.id ? (
+        <div className="select-col" onClick={(e) => e.stopPropagation()}>
+          <GlassCheckbox
+            aria-label="勾选该消息"
+            checked={selected}
+            onCheckedChange={() => onToggleSelect(message.id!)}
+          />
+        </div>
+      ) : null}
+
+      <div className="avatar-col">
+        {!grouped ? (
+          isMine ? (
+            <UserAvatar name={resolvedSenderNickname} src={resolvedAvatar} isAi={isAi} size="sm" />
+          ) : (
+            <button
+              type="button"
+              className="avatar-click-btn"
+              title={`点击查看 ${resolvedSenderNickname} 的资料名片`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenProfile(message.senderId);
+              }}
+            >
+              <UserAvatar name={resolvedSenderNickname} src={resolvedAvatar} isAi={isAi} size="sm" clickable />
+            </button>
+          )
+        ) : null}
+      </div>
+
+      <div className="msg-col">
+        {showMetaHeader ? (
+          <div className="msg-meta">
+            <span className="sender-name">{resolvedSenderNickname}</span>
+            {isAi ? <span className="ai-badge">AI</span> : null}
+            {demoMode && message.seq > 0 ? (
+              <span className="tabular" style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>
+                #{message.seq}
+              </span>
+            ) : null}
+            {message.localStatus === 'sending' ? (
+              <span style={{ color: 'var(--accent)' }}>发送中...</span>
+            ) : null}
+            {message.localStatus === 'aborted' ? (
+              <span style={{ color: 'var(--danger)', fontWeight: 600 }}>已中止</span>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="bubble-wrap">
+          <div
+            className="bubble-anchor"
+            onMouseEnter={handleAnchorEnter}
+            onMouseLeave={handleAnchorLeave}
+          >
+            {!multiSelect && message.id ? (
+              <ContextMenu aria-label="消息操作菜单" items={menuItems}>
+                {bubbleContent}
+              </ContextMenu>
+            ) : (
+              bubbleContent
+            )}
+
+            {!multiSelect && message.id ? (
+              <div
+                className={`hover-actions${actionsVisible ? ' is-open' : ''}`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <PearlGlassDock
+                  refraction={24}
+                  lensRefraction={32}
+                  syncKey={actionsVisible}
+                  className="react-dock-pill"
+                  aria-label="消息快捷操作"
+                >
+                  {QUICK_REACT_EMOJIS.map((emo) => (
+                    <button
+                      key={emo}
+                      type="button"
+                      data-dock-item
+                      className="hover-emoji-btn"
+                      title={`表态 ${emo}`}
+                      onClick={() => onReact(message.id!, emo)}
+                    >
+                      {emo}
+                    </button>
+                  ))}
+                  <Divider orientation="vertical" style={{ height: 16, alignSelf: 'center', marginInline: 2 }} />
+                  <Tooltip content="引用回复">
+                    <button
+                      type="button"
+                      data-dock-item
+                      aria-label="引用回复"
+                      className="pearl-dock-icon-btn"
+                      onClick={() => onReply(message)}
+                    >
+                      <Reply size={14} />
+                    </button>
+                  </Tooltip>
+                  <GlassMenu
+                    open={menuOpen}
+                    onOpenChange={handleMenuOpenChange}
+                    aria-label="更多消息操作"
+                    align={isMine ? 'end' : 'start'}
+                    placement="auto"
+                    refraction={22}
+                    items={menuItems}
+                    trigger={
+                      <button
+                        type="button"
+                        data-dock-item
+                        aria-label="更多消息操作"
+                        className="pearl-dock-icon-btn"
+                      >
+                        <MoreHorizontal size={15} />
+                      </button>
+                    }
+                  />
+                </PearlGlassDock>
+              </div>
+            ) : null}
+          </div>
+
+          {readStats && !multiSelect ? (
+            <button
+              type="button"
+              className={`read-ring-btn${readStats.allRead ? ' all' : ''}`}
+              title={
+                readStats.allRead
+                  ? readStats.total === 1
+                    ? '对方已读（点击查看详情）'
+                    : `全部已读 ${readStats.readCount}/${readStats.total}`
+                  : readStats.total === 1
+                    ? '对方未读'
+                    : `${readStats.readCount}/${readStats.total} 人已读（点击查看明细）`
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenReadDetail(message);
+              }}
+            >
+              <svg viewBox="0 0 18 18" width="17" height="17">
+                <circle cx="9" cy="9" r="6" className="ring-track" />
+                {readStats.readCount > 0 && !readStats.allRead ? (
+                  <circle
+                    cx="9"
+                    cy="9"
+                    r="6"
+                    className="ring-fill"
+                    strokeDasharray={37.7}
+                    strokeDashoffset={readStats.dashOffset}
+                  />
+                ) : null}
+                {readStats.allRead ? (
+                  <>
+                    <circle cx="9" cy="9" r="7" className="ring-done-bg" />
+                    <path d="M6.2 9.2 L8.2 11.1 L12 7.2" className="ring-check" />
+                  </>
+                ) : null}
+              </svg>
+            </button>
+          ) : null}
+
+          {!multiSelect && !showMetaHeader ? (
+            <span className="hover-time tabular">{formatTimeShort(message.createdAt)}</span>
+          ) : null}
+        </div>
+
+        {message.reactions && message.reactions.length > 0 && message.id ? (
+          <div className="reaction-bar" onClick={(e) => e.stopPropagation()}>
+            {message.reactions.map((g) => (
+              <button
+                key={g.emoji}
+                type="button"
+                className={`reaction-pill${g.reactedByMe ? ' mine' : ''}`}
+                title={`${g.users.join('、')} 点了 ${g.emoji}`}
+                onClick={() => onReact(message.id!, g.emoji)}
+              >
+                <span>{g.emoji}</span>
+                <span className="tabular">{g.count}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

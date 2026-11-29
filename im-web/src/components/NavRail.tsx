@@ -1,0 +1,494 @@
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react';
+import {
+  Bell,
+  BellOff,
+  EyeOff,
+  FlaskConical,
+  LogOut,
+  MessageSquare,
+  Moon,
+  MoonStar,
+  Radio,
+  Settings,
+  Sun,
+  User,
+  Users,
+  Volume2,
+  VolumeX
+} from 'lucide-react';
+import {
+  elementAt,
+  GlassBadge,
+  GlassPopover,
+  GlassSurface,
+  GlassSwitch,
+  List,
+  ListRow,
+  ListSection,
+  useFusion,
+  useGlassPolicy,
+  useMediaQuery,
+  usePull
+} from '@ttqtt/liquid-glass-react';
+import {
+  selectPendingFriendRequestCount,
+  selectPresenceSummaryText,
+  useChatStore
+} from '../stores/chat';
+import { UserAvatar } from './UserAvatar';
+
+function getLensOrigin(lens: HTMLElement | null) {
+  if (!lens) return null;
+  const r = lens.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const sx = parseFloat(lens.style.getPropertyValue('--lg-shift-x')) || 0;
+  const sy = parseFloat(lens.style.getPropertyValue('--lg-shift-y')) || 0;
+  return { x: r.left + r.width / 2 - sx, y: r.top + r.height / 2 - sy };
+}
+
+function getTrackSpan(track: HTMLElement | null, lens: HTMLElement | null, axis: 'x' | 'y') {
+  const origin = getLensOrigin(lens);
+  if (!track || !lens || !origin) return null;
+  const rect = track.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const clampPair = (a: number, b: number): [number, number] => (a <= b ? [a, b] : [0, 0]);
+  if (axis === 'y') {
+    const half = lens.offsetHeight / 2;
+    return { y: clampPair(rect.top + half - origin.y, rect.bottom - half - origin.y) };
+  }
+  const half = lens.offsetWidth / 2;
+  return { x: clampPair(rect.left + half - origin.x, rect.right - half - origin.x) };
+}
+
+function syncLensLight(lens: HTMLElement | null, clientX: number, clientY: number) {
+  if (!lens) return;
+  const r = lens.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const lx = Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100));
+  const ly = Math.max(0, Math.min(100, ((clientY - r.top) / r.height) * 100));
+  const angle = 90 + (Math.atan2(clientY - (r.top + r.height / 2), clientX - (r.left + r.width / 2)) * 180) / Math.PI;
+  lens.style.setProperty('--lg-light-x', `${lx.toFixed(1)}%`);
+  lens.style.setProperty('--lg-light-y', `${ly.toFixed(1)}%`);
+  lens.style.setProperty('--lg-light-angle', `${angle.toFixed(1)}deg`);
+}
+
+export function NavRail() {
+  const currentUser = useChatStore((s) => s.currentUser);
+  const conversations = useChatStore((s) => s.conversations);
+  const navTab = useChatStore((s) => s.navTab);
+  const wsState = useChatStore((s) => s.wsState);
+  const theme = useChatStore((s) => s.theme);
+  const demoMode = useChatStore((s) => s.demoMode);
+  const soundEnabled = useChatStore((s) => s.soundEnabled);
+  const desktopNotifyEnabled = useChatStore((s) => s.desktopNotifyEnabled);
+  const authConfig = useChatStore((s) => s.authConfig);
+  const presenceSettings = useChatStore((s) => s.presenceSettings);
+  const pendingFriendRequestCount = useChatStore(selectPendingFriendRequestCount);
+  const presenceSummaryText = useChatStore(selectPresenceSummaryText);
+
+  const setNavTab = useChatStore((s) => s.setNavTab);
+  const openProfile = useChatStore((s) => s.openProfile);
+  const setShowPresenceModal = useChatStore((s) => s.setShowPresenceModal);
+  const toggleTheme = useChatStore((s) => s.toggleTheme);
+  const toggleSound = useChatStore((s) => s.toggleSound);
+  const toggleDesktopNotify = useChatStore((s) => s.toggleDesktopNotify);
+  const toggleDemoMode = useChatStore((s) => s.toggleDemoMode);
+  const logout = useChatStore((s) => s.logout);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const policy = useGlassPolicy();
+  const isCompact = useMediaQuery('(max-width: 768px)');
+  const axis: 'x' | 'y' = isCompact ? 'x' : 'y';
+
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const lensRef = useRef<HTMLDivElement | null>(null);
+  const lensBodyRef = useRef<HTMLSpanElement | null>(null);
+  const prevSlotRef = useRef<{ x: number; y: number } | null>(null);
+  const prevTabRef = useRef(navTab);
+  const navTabRef = useRef(navTab);
+  navTabRef.current = navTab;
+  const initializedRef = useRef(false);
+  const draggedRef = useRef(false);
+  const suppressClickRef = useRef(false);
+
+  const totalUnread = useMemo(
+    () => conversations.reduce((sum, c) => (c.muted ? sum : sum + (c.unreadCount || 0)), 0),
+    [conversations]
+  );
+
+  // 实时同步滑动水晶折射透镜的槽位与水滴沿运动轴弹性形变
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    const lens = lensRef.current;
+    if (!track || !lens) return;
+
+    const place = () => {
+      const activeEl = track.querySelector<HTMLElement>('.nav-dock-tab[aria-current="page"]');
+      const firstPaint = !initializedRef.current;
+      if (firstPaint) lens.style.transition = 'none';
+      if (activeEl) {
+        const nx = activeEl.offsetLeft;
+        const ny = activeEl.offsetTop;
+        if (lens.getAttribute('data-pulling') === 'true' && prevSlotRef.current) {
+          const sx = parseFloat(lens.style.getPropertyValue('--lg-shift-x')) || 0;
+          const sy = parseFloat(lens.style.getPropertyValue('--lg-shift-y')) || 0;
+          lens.style.setProperty('--lg-shift-x', `${(sx - (nx - prevSlotRef.current.x)).toFixed(2)}px`);
+          lens.style.setProperty('--lg-shift-y', `${(sy - (ny - prevSlotRef.current.y)).toFixed(2)}px`);
+        }
+        prevSlotRef.current = { x: nx, y: ny };
+        lens.style.width = `${activeEl.offsetWidth}px`;
+        lens.style.height = `${activeEl.offsetHeight}px`;
+        lens.style.setProperty('--lg-slot-x', `${nx}px`);
+        lens.style.setProperty('--lg-slot-y', `${ny}px`);
+        lens.style.setProperty('--lg-lens-shown', '1');
+        initializedRef.current = true;
+      } else {
+        lens.style.setProperty('--lg-lens-shown', '0');
+      }
+      if (firstPaint) {
+        void lens.offsetWidth;
+        lens.style.transition = '';
+      }
+    };
+
+    place();
+
+    // 点击切换 Tab 时触发通透液态水滴沿运动轴拉伸 -> 落位弹性回弹
+    if (prevTabRef.current !== navTab && !policy.reduceMotion && lens.getAttribute('data-pulling') !== 'true') {
+      const body = lensBodyRef.current;
+      if (body) {
+        const cls = isCompact ? 'is-gliding-x' : 'is-gliding-y';
+        body.classList.remove('is-gliding-x', 'is-gliding-y');
+        void body.offsetWidth;
+        body.classList.add(cls);
+      }
+    }
+    prevTabRef.current = navTab;
+
+    const ro = new ResizeObserver(place);
+    ro.observe(track);
+    return () => ro.disconnect();
+  }, [navTab, isCompact, policy.reduceMotion]);
+
+  // 复用组件库原生液态尾迹融合（useFusion）与按住任意 Tab 可拖拽划选（usePull）
+  const fusionLayer = useFusion(trackRef, {
+    itemSelector: '.nav-dock-tab',
+    lensSelector: '.lg-selection-lens'
+  });
+
+  usePull(
+    trackRef,
+    {
+      axis,
+      limit: 20,
+      stretch: 0.96,
+      threshold: 5,
+      targets: () => (lensRef.current ? [lensRef.current] : []),
+      origin: () => getLensOrigin(lensRef.current),
+      range: () => getTrackSpan(trackRef.current, lensRef.current, axis),
+      grab: (ev) => Boolean((ev.target as HTMLElement | null)?.closest('.nav-dock-tab')),
+      onPress: (ev) => {
+        draggedRef.current = false;
+        syncLensLight(lensRef.current, ev.clientX, ev.clientY);
+        const tabEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.nav-dock-tab');
+        const pressedTab = tabEl?.dataset.tab as 'chats' | 'contacts' | undefined;
+        if (pressedTab && pressedTab !== navTabRef.current) {
+          setNavTab(pressedTab);
+        }
+      },
+      onMove: (ev) => {
+        draggedRef.current = true;
+        syncLensLight(lensRef.current, ev.clientX, ev.clientY);
+        const hit = elementAt(ev, '.nav-dock-tab');
+        const nextTab = hit?.dataset.tab as 'chats' | 'contacts' | undefined;
+        if (nextTab && nextTab !== navTabRef.current) {
+          setNavTab(nextTab);
+        }
+      },
+      onRelease: () => {
+        if (!draggedRef.current) return;
+        draggedRef.current = false;
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    },
+    !policy.reduceMotion
+  );
+
+  const handleTrackPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    syncLensLight(lensRef.current, e.clientX, e.clientY);
+  };
+
+  const handleTrackClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  return (
+    <GlassSurface
+      size="large"
+      material="clear"
+      radius="pill"
+      refraction={34}
+      chroma
+      className="pane-surface nav-rail nav-rail-crystal crystal-glass-shell"
+      role="navigation"
+      aria-label="主导航"
+    >
+      <div className="nav-rail-inner">
+        {/* 顶部用户头像 */}
+        <button
+          type="button"
+          className="nav-avatar-btn"
+          title={`${currentUser?.nickname || ''} (@${currentUser?.username || ''}) | 点击编辑个人资料`}
+          onClick={() => openProfile()}
+        >
+          <UserAvatar
+            name={currentUser?.nickname || 'U'}
+            seed={currentUser?.username || 'u'}
+            src={currentUser?.avatar}
+            size="md"
+            clickable
+          />
+          {presenceSettings.mode === 'NONE' ? (
+            <span
+              className="nav-stealth-badge stealth-none"
+              title="当前全员隐身中 · 点击调整在线状态"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowPresenceModal(true);
+              }}
+            >
+              <MoonStar size={10} />
+            </span>
+          ) : presenceSettings.mode === 'EXCEPT' || presenceSettings.mode === 'ONLY' ? (
+            <span
+              className="nav-stealth-badge stealth-partial"
+              title={`${presenceSummaryText} · 点击调整在线状态`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowPresenceModal(true);
+              }}
+            >
+              <EyeOff size={10} />
+            </span>
+          ) : currentUser?.statusEmoji ? (
+            <span className="nav-status-emoji" title={currentUser.statusText || '当前状态'}>
+              {currentUser.statusEmoji}
+            </span>
+          ) : (
+            <span className={`ws-dot ${wsState}`} />
+          )}
+        </button>
+
+        {/* 全高一体式液态玻璃竖栏内的可拖拽滑动折射透镜（点击水滴拉伸 + 按住拖拽透亮放大折射 + 色散边缘） */}
+        <div
+          ref={trackRef}
+          className="nav-dock-track"
+          onPointerMove={handleTrackPointerMove}
+          onClickCapture={handleTrackClickCapture}
+        >
+          {fusionLayer}
+          <GlassSurface
+            ref={lensRef}
+            material="clear"
+            size="small"
+            radius="pill"
+            refraction={34}
+            chroma={false}
+            aria-hidden="true"
+            className="lg-selection-lens nav-dock-lens liquid-crystal-lens"
+          >
+            <span
+              ref={lensBodyRef}
+              className="liquid-lens-caustic nav-dock-lens-body"
+              onAnimationEnd={(e) => {
+                e.currentTarget.classList.remove('is-gliding-x', 'is-gliding-y');
+              }}
+            />
+          </GlassSurface>
+
+          <button
+            type="button"
+            data-tab="chats"
+            className="nav-dock-tab"
+            aria-current={navTab === 'chats' ? 'page' : undefined}
+            aria-label="消息"
+            onClick={() => setNavTab('chats')}
+          >
+            <span className="nav-dock-ic">
+              <MessageSquare size={19} />
+              {totalUnread > 0 ? (
+                <span className="nav-badge-float">
+                  <GlassBadge count={totalUnread} max={99} tone="notification" aria-label={`${totalUnread} 条未读消息`} />
+                </span>
+              ) : null}
+            </span>
+            <span className="nav-dock-label">消息</span>
+          </button>
+
+          <button
+            type="button"
+            data-tab="contacts"
+            className="nav-dock-tab"
+            aria-current={navTab === 'contacts' ? 'page' : undefined}
+            aria-label="通讯录与好友申请"
+            onClick={() => setNavTab('contacts')}
+          >
+            <span className="nav-dock-ic">
+              <Users size={19} />
+              {pendingFriendRequestCount > 0 ? (
+                <span className="nav-badge-float">
+                  <GlassBadge
+                    count={pendingFriendRequestCount}
+                    max={99}
+                    tone="notification"
+                    aria-label={`${pendingFriendRequestCount} 条待处理好友申请`}
+                  />
+                </span>
+              ) : null}
+            </span>
+            <span className="nav-dock-label">通讯录</span>
+          </button>
+        </div>
+
+        {/* 底部设置入口（通透折射水滴动效 + 设置与偏好浮层） */}
+        <div className="nav-bottom">
+          <div className="nav-btn-wrap">
+            <GlassPopover
+              open={settingsOpen}
+              onOpenChange={setSettingsOpen}
+              title="设置与偏好"
+              align="start"
+              placement="above"
+              refraction={24}
+              className="settings-pop-panel crystal-popover"
+              trigger={
+                <button
+                  type="button"
+                  aria-label="设置与偏好"
+                  aria-pressed={settingsOpen}
+                  className={`nav-settings-btn${settingsOpen ? ' is-open' : ''}`}
+                >
+                  <span className="nav-dock-ic">
+                    <Settings size={19} className="nav-settings-gear" />
+                  </span>
+                  <span className="nav-dock-label">设置</span>
+                </button>
+              }
+            >
+              <List variant="insetGrouped" className="glass-options-list">
+                <ListSection>
+                  <ListRow
+                    label="个人资料与状态"
+                    leading={<User size={15} />}
+                    disclosure
+                    onSelect={() => {
+                      setSettingsOpen(false);
+                      openProfile();
+                    }}
+                  />
+                  <ListRow
+                    label="在线状态与隐身"
+                    value={presenceSummaryText}
+                    leading={
+                      presenceSettings.mode === 'NONE' ? (
+                        <MoonStar size={15} />
+                      ) : presenceSettings.mode !== 'ALL' ? (
+                        <EyeOff size={15} />
+                      ) : (
+                        <Radio size={15} />
+                      )
+                    }
+                    disclosure
+                    onSelect={() => {
+                      setSettingsOpen(false);
+                      setShowPresenceModal(true);
+                    }}
+                  />
+                </ListSection>
+
+                <ListSection>
+                  <ListRow
+                    label="深色外观"
+                    leading={theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
+                    accessory={
+                      <GlassSwitch
+                        aria-label="深色外观"
+                        checked={theme === 'dark'}
+                        onCheckedChange={() => toggleTheme()}
+                      />
+                    }
+                  />
+                  <ListRow
+                    label="新消息提示音"
+                    leading={soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+                    accessory={
+                      <GlassSwitch
+                        aria-label="新消息提示音"
+                        checked={soundEnabled}
+                        onCheckedChange={() => toggleSound()}
+                      />
+                    }
+                  />
+                  <ListRow
+                    label="浏览器桌面通知"
+                    leading={desktopNotifyEnabled ? <Bell size={15} /> : <BellOff size={15} />}
+                    accessory={
+                      <GlassSwitch
+                        aria-label="浏览器桌面通知"
+                        checked={desktopNotifyEnabled}
+                        onCheckedChange={() => {
+                          void toggleDesktopNotify();
+                        }}
+                      />
+                    }
+                  />
+                  {authConfig.showDemoMode ? (
+                    <ListRow
+                      label="面试演练模式"
+                      leading={<FlaskConical size={15} />}
+                      accessory={
+                        <GlassSwitch
+                          aria-label="面试演练模式"
+                          checked={demoMode}
+                          onCheckedChange={() => toggleDemoMode()}
+                        />
+                      }
+                    />
+                  ) : null}
+                </ListSection>
+
+                <ListSection>
+                  <ListRow
+                    label="退出登录"
+                    leading={<LogOut size={15} />}
+                    destructive
+                    onSelect={() => {
+                      setSettingsOpen(false);
+                      logout();
+                    }}
+                  />
+                </ListSection>
+              </List>
+            </GlassPopover>
+            {demoMode ? <span className="demo-dot" title="当前处于面试演练模式" /> : null}
+          </div>
+        </div>
+      </div>
+    </GlassSurface>
+  );
+}

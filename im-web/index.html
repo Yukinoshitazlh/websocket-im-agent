@@ -7,9 +7,21 @@
     <meta name="application-name" content="脉信 PulseIM" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>脉信 PulseIM — 即时通信与 AI 协同工作台</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('im_theme');
+          if (t === 'dark' || t === 'light') {
+            document.documentElement.setAttribute('data-theme', t);
+            document.documentElement.setAttribute('data-lg-theme', t);
+            document.documentElement.style.colorScheme = t;
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
