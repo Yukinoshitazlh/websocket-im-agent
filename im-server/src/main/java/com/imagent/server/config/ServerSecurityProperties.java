@@ -13,8 +13,8 @@ public class ServerSecurityProperties {
     private String jwtSecret = "im-agent-local-dev-jwt-secret-key-32bytes!";
     private long jwtExpireSeconds = 604800L;
     private String internalToken = "im-agent-local-dev-internal-token-32bytes!";
-    /** 逗号分隔的允许跨域来源列表（生产环境严格配置为正式域名） */
-    private String corsAllowedOrigins = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080";
+    /** 逗号分隔的允许跨域来源列表（生产环境严格配置为正式域名与桌面端 Tauri WebView Origin） */
+    private String corsAllowedOrigins = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080,http://tauri.localhost,https://tauri.localhost,tauri://localhost";
     private AuthPolicy auth = new AuthPolicy();
 
     public List<String> resolveCorsAllowedOriginList() {

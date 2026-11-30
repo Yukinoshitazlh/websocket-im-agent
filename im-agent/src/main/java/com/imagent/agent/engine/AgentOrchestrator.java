@@ -132,7 +132,7 @@ public class AgentOrchestrator {
             AgentCheckpoint cp = objectMapper.readValue(task.getCheckpointState(), AgentCheckpoint.class);
 
             if ("RESUME_REJECTED".equals(ctrl.getControlType())) {
-                String rejectMsg = "审批已拒绝，已取消执行工具 `" + cp.getPendingToolName() + "`。";
+                String rejectMsg = "已取消该操作。";
                 pushService.pushStream(convId, AgentStreamPayload.builder()
                         .taskId(taskId).conversationId(convId).stage("delta").delta(rejectMsg).build());
                 finalizeAndPersist(taskId, convId, cp.getTriggerMsgId(), rejectMsg, false, 0,
@@ -186,7 +186,7 @@ public class AgentOrchestrator {
 
         for (int step = startStep + 1; step <= properties.getMaxSteps(); step++) {
             if (activeTaskRegistry.isCancelled(taskId)) {
-                String partial = streamAccumulator.isEmpty() ? "（生成已由用户主动中止）" : streamAccumulator + "\n\n[已中止]";
+                String partial = streamAccumulator.isEmpty() ? "已停止生成。" : streamAccumulator + "\n\n*（已停止）*";
                 finalizeAndPersist(taskId, convId, triggerMsgId, partial, true, firstTtftMs,
                         (int) (System.currentTimeMillis() - startMs), totalPromptTokens, totalCompletionTokens, null);
                 return;
@@ -209,7 +209,7 @@ public class AgentOrchestrator {
             totalCompletionTokens += turn.getCompletionTokens();
 
             if (turn.isAborted() || activeTaskRegistry.isCancelled(taskId)) {
-                String partial = streamAccumulator.isEmpty() ? "（生成已由用户主动中止）" : streamAccumulator + "\n\n[已中止]";
+                String partial = streamAccumulator.isEmpty() ? "已停止生成。" : streamAccumulator + "\n\n*（已停止）*";
                 finalizeAndPersist(taskId, convId, triggerMsgId, partial, true, firstTtftMs,
                         (int) (System.currentTimeMillis() - startMs), totalPromptTokens, totalCompletionTokens, null);
                 return;

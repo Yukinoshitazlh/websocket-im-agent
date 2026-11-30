@@ -6,6 +6,7 @@ import path from 'node:path';
 const staticOutDir = path.resolve(__dirname, '../im-server/src/main/resources/static');
 const targetClassesDir = path.resolve(__dirname, '../im-server/target/classes');
 const targetStaticDir = path.resolve(targetClassesDir, 'static');
+const desktopOutDir = path.resolve(__dirname, 'dist');
 
 function syncTargetStaticPlugin() {
   return {
@@ -20,24 +21,31 @@ function syncTargetStaticPlugin() {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), syncTargetStaticPlugin()],
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true
-      },
-      '/uploads': {
-        target: 'http://127.0.0.1:8080',
-        changeOrigin: true
+export default defineConfig(({ mode }) => {
+  const isDesktop = mode === 'desktop' || Boolean(process.env.TAURI_ENV_PLATFORM);
+
+  return {
+    clearScreen: false,
+    envPrefix: ['VITE_', 'TAURI_ENV_'],
+    plugins: isDesktop ? [react()] : [react(), syncTargetStaticPlugin()],
+    server: {
+      port: 5173,
+      strictPort: true,
+      proxy: {
+        '/api': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true
+        },
+        '/uploads': {
+          target: 'http://127.0.0.1:8080',
+          changeOrigin: true
+        }
       }
+    },
+    build: {
+      // 桌面客户端模式输出到 im-web/dist 供 Tauri 2 打包；Web 模式保持输出到 im-server 静态目录
+      outDir: isDesktop ? desktopOutDir : staticOutDir,
+      emptyOutDir: true
     }
-  },
-  build: {
-    // 打包产物直接输出到 im-server 静态资源目录，后端访问 http://localhost:8080/ 即可零配置运行
-    outDir: staticOutDir,
-    emptyOutDir: true
-  }
+  };
 });

@@ -1,4 +1,5 @@
 import type { ApiResult, FileUploadResp } from '../types/im';
+import { resolveApiUrl } from './runtime';
 
 let unauthorizedHandler: ((message: string) => void) | null = null;
 
@@ -18,7 +19,7 @@ export async function apiRequest<T>(
   if (token) {
     headers['Authorization'] = 'Bearer ' + token;
   }
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(resolveApiUrl(path), { ...options, headers });
   const json = (await res.json()) as ApiResult<T>;
   if (json.code !== 200) {
     if (token && json.code === 4010 && unauthorizedHandler) {

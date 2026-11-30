@@ -31,6 +31,20 @@ import {
   requestDesktopNotificationPermission,
   showDesktopNotification
 } from '../utils/notification';
+import {
+  clearStoredAuthSession,
+  getConfiguredCustomWsUrl,
+  getConfiguredServerBaseUrl,
+  isLocalDevTarget,
+  isTauriRuntime,
+  persistAuthToken,
+  persistAuthUserRaw,
+  readStoredToken,
+  readStoredUserRaw,
+  resolveDefaultWsUrl,
+  saveServerEndpoints,
+  syncDesktopUnreadCount
+} from '../utils/runtime';
 import { playMessageChime } from '../utils/sound';
 
 export interface UnreadDigestState {
@@ -64,24 +78,6 @@ export function registerToastBridge(fn: ToastBridgeFn | null) {
 }
 
 let confirmResolver: ((ok: boolean) => void) | null = null;
-
-function isLocalDevHost(): boolean {
-  if (typeof window === 'undefined') return true;
-  const host = window.location.hostname;
-  return host === 'localhost' || host === '127.0.0.1';
-}
-
-function resolveDefaultWsUrl(): string {
-  const configured = (import.meta as any).env?.VITE_WS_URL as string | undefined;
-  if (configured && configured.trim()) {
-    return configured.trim();
-  }
-  if (typeof window !== 'undefined' && !isLocalDevHost()) {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${protocol}//${window.location.host}/ws`;
-  }
-  return 'ws://127.0.0.1:9001/ws';
-}
 
 function formatWsLabel(url: string): string {
   if (url.includes('9002')) return 'gateway-2 :9002';
@@ -163,6 +159,8 @@ function mergeMessageIntoList(list: ChatMessage[], msg: ChatMessage): { next: Ch
 export interface ChatStoreState {
   token: string;
   currentUser: UserProfile | null;
+  serverBaseUrl: string;
+  customWsUrl: string;
   wsUrl: string;
   authConfig: AuthConfig;
   theme: 'light' | 'dark';
@@ -239,6 +237,7 @@ export interface ChatStoreState {
   toggleSound: () => void;
   toggleDesktopNotify: () => Promise<void>;
   setNavTab: (tab: 'chats' | 'contacts') => void;
+  updateServerEndpoints: (serverUrl: string, customWsUrl?: string) => Promise<void>;
   loadAuthConfig: () => Promise<void>;
   fetchCaptcha: () => Promise<CaptchaResp>;
   sendEmailCode: (email: string, captchaId?: string, captchaCode?: string) => Promise<SendEmailCodeResp>;
@@ -914,8 +913,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   const setAuthSession = (data: AuthResponse) => {
     reconnectAttempt = 0;
     hasConnectedOnce = false;
-    sessionStorage.setItem('im_token', data.token);
-    sessionStorage.setItem('im_user', JSON.stringify(data.user));
+    persistAuthToken(data.token);
+    persistAuthUserRaw(JSON.stringify(data.user));
     set({
       authNotice: '',
       manualOffline: false,
@@ -930,25 +929,27 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   };
 
   return {
-    token: typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('im_token') || '' : '',
-    currentUser:
-      typeof sessionStorage !== 'undefined'
-        ? safeJsonParse<UserProfile | null>(sessionStorage.getItem('im_user'), null)
-        : null,
+    token: readStoredToken(),
+    currentUser: safeJsonParse<UserProfile | null>(readStoredUserRaw(), null),
+    serverBaseUrl: getConfiguredServerBaseUrl(),
+    customWsUrl: getConfiguredCustomWsUrl(),
     wsUrl:
-      typeof sessionStorage !== 'undefined' && isLocalDevHost()
+      !isTauriRuntime() && typeof sessionStorage !== 'undefined' && isLocalDevTarget()
         ? sessionStorage.getItem('im_ws_url') || resolveDefaultWsUrl()
         : resolveDefaultWsUrl(),
     authConfig: {
       requireCaptcha: true,
       requireEmailCode: true,
       inviteCodeRequired: false,
-      allowDemoQuickLogin: isLocalDevHost(),
-      showDemoMode: isLocalDevHost()
+      allowDemoQuickLogin: !isTauriRuntime() && isLocalDevTarget(),
+      showDemoMode: !isTauriRuntime() && isLocalDevTarget()
     },
     theme: initialTheme,
     demoMode:
-      typeof localStorage !== 'undefined' && isLocalDevHost() && localStorage.getItem('im_demo_mode') === '1',
+      !isTauriRuntime() &&
+      typeof localStorage !== 'undefined' &&
+      isLocalDevTarget() &&
+      localStorage.getItem('im_demo_mode') === '1',
     soundEnabled: typeof localStorage !== 'undefined' ? localStorage.getItem('im_sound') !== '0' : true,
     desktopNotifyEnabled:
       typeof localStorage !== 'undefined' ? localStorage.getItem('im_desktop_notify') === '1' : false,
@@ -1048,7 +1049,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     toggleDemoMode: () => {
-      if (!get().authConfig.showDemoMode) {
+      if (isTauriRuntime() || !get().authConfig.showDemoMode) {
         set({ demoMode: false });
         localStorage.removeItem('im_demo_mode');
         return;
@@ -1102,9 +1103,30 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
+    updateServerEndpoints: async (serverUrl, customWsUrl = '') => {
+      const saved = saveServerEndpoints(serverUrl, customWsUrl);
+      set({
+        serverBaseUrl: saved.serverUrl,
+        customWsUrl: getConfiguredCustomWsUrl(),
+        wsUrl: saved.wsUrl
+      });
+      const rawCfg = await apiRequest<AuthConfig>('/api/auth/config', '');
+      const cfg: AuthConfig = isTauriRuntime()
+        ? { ...rawCfg, allowDemoQuickLogin: false, showDemoMode: false }
+        : rawCfg;
+      set({ authConfig: cfg });
+      if (!cfg.showDemoMode) {
+        set({ demoMode: false });
+        localStorage.removeItem('im_demo_mode');
+      }
+    },
+
     loadAuthConfig: async () => {
       try {
-        const cfg = await apiRequest<AuthConfig>('/api/auth/config', '');
+        const rawCfg = await apiRequest<AuthConfig>('/api/auth/config', '');
+        const cfg: AuthConfig = isTauriRuntime()
+          ? { ...rawCfg, allowDemoQuickLogin: false, showDemoMode: false }
+          : rawCfg;
         set({ authConfig: cfg });
         if (!cfg.showDemoMode) {
           set({ demoMode: false });
@@ -1272,7 +1294,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (!token) return;
       try {
         const fresh = await apiRequest<UserProfile>('/api/users/me', token);
-        sessionStorage.setItem('im_user', JSON.stringify(fresh));
+        persistAuthUserRaw(JSON.stringify(fresh));
         set((s) => ({
           currentUser: fresh,
           viewingProfile:
@@ -1316,7 +1338,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         method: 'PUT',
         body: JSON.stringify(payload)
       });
-      sessionStorage.setItem('im_user', JSON.stringify(updated));
+      persistAuthUserRaw(JSON.stringify(updated));
       set((s) => ({
         currentUser: updated,
         viewingProfile:
@@ -1346,7 +1368,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         method: 'PUT',
         body: JSON.stringify(payload)
       });
-      sessionStorage.setItem('im_user', JSON.stringify(updated));
+      persistAuthUserRaw(JSON.stringify(updated));
       set((s) => ({
         currentUser: updated,
         viewingProfile:
@@ -1363,8 +1385,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           body: JSON.stringify({ oldPassword, newPassword })
         });
         if (refreshed?.token) {
-          sessionStorage.setItem('im_token', refreshed.token);
-          sessionStorage.setItem('im_user', JSON.stringify(refreshed.user));
+          persistAuthToken(refreshed.token);
+          persistAuthUserRaw(JSON.stringify(refreshed.user));
           set({ token: refreshed.token, currentUser: refreshed.user, manualOffline: false });
           clearRuntimeTimers();
           const prev = ws;
@@ -1442,7 +1464,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       const currentSocket = ws;
       ws = null;
       currentSocket?.close();
-      sessionStorage.clear();
+      clearStoredAuthSession();
+      void syncDesktopUnreadCount(0);
       set({
         manualOffline: true,
         token: '',

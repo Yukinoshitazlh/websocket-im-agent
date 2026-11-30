@@ -248,11 +248,9 @@ public class LlmStreamClient {
             String observation = String.valueOf(lastMsg.getOrDefault("content", ""));
             String reply;
             if ("create_group_reminder".equals(toolName)) {
-                reply = "[仿真流式模式] 审批已通过，工具执行完成：\n" + observation + "\n后续到达设定时间后系统可按该记录触发群提醒。";
+                reply = observation;
             } else {
-                reply = "[仿真流式模式] 我已在本会话权限范围内检索历史记录，整理摘要如下：\n\n"
-                        + observation
-                        + "\n\n以上内容严格限定在当前会话内检索，未跨群访问任何其他会话数据。";
+                reply = "已为你整理本会话相关记录：\n\n" + observation;
             }
             return emitSimulatedChunks(taskId, startNs, reply, onDelta);
         }
@@ -296,13 +294,11 @@ public class LlmStreamClient {
                     .build();
         }
 
-        // 情况 C：普通长回复，方便测试实时流式打字与点击「停止生成」打断
-        String reply = "[仿真流式模式] 收到你的提问：「" + userPrompt + "」。\n"
-                + "当前你正在体验基于 WebSocket 全双工的 AI Agent 异步流式架构：\n"
-                + "1. 请求经由 Netty 网关 -> im-server 落库后通过 RabbitMQ 异步解耦给独立的 im-agent Worker，完全不阻塞普通聊天；\n"
-                + "2. 生成过程中你可以随时点击下方「停止生成」按钮，后端会通过 Fanout 控制信号 + Disposable 毫秒级中断流式输出，并将已生成部分截断落库；\n"
-                + "3. 试试发送「@AI 总结刚才聊了什么」体验权限隔离群聊检索，或发送「@AI 帮我建一个明早10点周会提醒」体验人机协同审批卡片！\n"
-                + "（如需接入真实大模型，在 .env 中填入 LLM_API_KEY 并重启 AgentApplication 即可无缝切换。）";
+        // 情况 C：未配置大模型 Key 时的简洁引导回复
+        String reply = "收到你的消息：「" + userPrompt + "」\n\n"
+                + "当前尚未配置大模型 API Key，你可以：\n"
+                + "- 在 **个人资料 → AI 模型配置** 中填入自己的 API Key，开启完整智能对话；\n"
+                + "- 或直接使用内置指令，如 `@AI 总结刚才聊了什么`、`@AI 15分钟后提醒大家开会`。";
         return emitSimulatedChunks(taskId, startNs, reply, onDelta);
     }
 
@@ -370,7 +366,7 @@ public class LlmStreamClient {
         }
         out.append("\n#### 后续建议\n");
         out.append("- 如需跟进具体结论，可悬停原消息一键「置顶」到群公告栏；\n");
-        out.append("- 如需定时间节点，直接发送 `@AI 15秒后提醒大家...` 即可写入延迟队列自动通知。\n");
+        out.append("- 如需定时间节点，直接发送 `@AI 15分钟后提醒大家...` 即可定时推送群提醒。\n");
         return out.toString();
     }
 

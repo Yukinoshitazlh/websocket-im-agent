@@ -1991,6 +1991,45 @@ body:has(dialog[open]) .auth-shell {
   top: 20px;
   right: 20px;
   z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.server-endpoint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(120, 140, 180, 0.24);
+  background: rgba(120, 140, 180, 0.1);
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.server-endpoint-pill:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
+.server-config-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(120, 140, 180, 0.22);
+  background: rgba(120, 140, 180, 0.08);
+}
+
+.server-config-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .auth-card {

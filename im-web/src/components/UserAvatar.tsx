@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Sparkles, Users } from 'lucide-react';
 import { avatarColor, avatarInitial } from '../utils/format';
+import { resolveAssetUrl } from '../utils/runtime';
 
 export interface UserAvatarProps {
   name: string;
@@ -24,12 +25,13 @@ export function UserAvatar({
   clickable = false
 }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedSrc = resolveAssetUrl(src);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [src]);
+  }, [resolvedSrc]);
 
-  const useFallbackBg = !isAi && (!src || imgFailed);
+  const useFallbackBg = !isAi && (!resolvedSrc || imgFailed);
   const bg = isGroup ? 'linear-gradient(135deg, #109E7A, #0B7A69)' : avatarColor(seed || name);
 
   return (
@@ -39,8 +41,8 @@ export function UserAvatar({
     >
       {isAi ? (
         <Sparkles size={size === 'xs' ? 12 : size === 'sm' ? 14 : 18} />
-      ) : src && !imgFailed ? (
-        <img src={src} alt={name} className="u-avatar-img" onError={() => setImgFailed(true)} />
+      ) : resolvedSrc && !imgFailed ? (
+        <img src={resolvedSrc} alt={name} className="u-avatar-img" onError={() => setImgFailed(true)} />
       ) : isGroup ? (
         <Users size={size === 'sm' ? 14 : 16} />
       ) : (

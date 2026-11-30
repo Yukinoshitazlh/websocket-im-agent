@@ -4,11 +4,13 @@ import {
   ChevronLeft,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Lock,
   Mail,
   Moon,
   RefreshCw,
+  Server,
   ShieldCheck,
   Smile,
   Sun,
@@ -27,6 +29,7 @@ import {
   Tooltip
 } from '@ttqtt/liquid-glass-react';
 import { useChatStore } from '../stores/chat';
+import { isTauriRuntime } from '../utils/runtime';
 import { BrandLogo } from './BrandLogo';
 import { PearlGlassDock } from './PearlGlassDock';
 
@@ -34,9 +37,12 @@ type AuthMode = 'login' | 'register' | 'reset';
 
 export function AuthView() {
   const theme = useChatStore((s) => s.theme);
+  const serverBaseUrl = useChatStore((s) => s.serverBaseUrl);
+  const customWsUrl = useChatStore((s) => s.customWsUrl);
   const authConfig = useChatStore((s) => s.authConfig);
   const authNotice = useChatStore((s) => s.authNotice);
   const toggleTheme = useChatStore((s) => s.toggleTheme);
+  const updateServerEndpoints = useChatStore((s) => s.updateServerEndpoints);
   const loadAuthConfig = useChatStore((s) => s.loadAuthConfig);
   const fetchCaptcha = useChatStore((s) => s.fetchCaptcha);
   const sendEmailCode = useChatStore((s) => s.sendEmailCode);
@@ -47,6 +53,10 @@ export function AuthView() {
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [navDir, setNavDir] = useState<'none' | 'push' | 'pop' | 'switch'>('none');
+  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [serverInput, setServerInput] = useState(serverBaseUrl);
+  const [wsInput, setWsInput] = useState(customWsUrl);
+  const [savingServer, setSavingServer] = useState(false);
   const [account, setAccount] = useState('');
   const [email, setEmail] = useState('');
   const [emailCode, setEmailCode] = useState('');
@@ -258,9 +268,59 @@ export function AuthView() {
     }
   };
 
+  const handleSaveServer = async () => {
+    setErrorMsg('');
+    setInfoMsg('');
+    setSavingServer(true);
+    try {
+      await updateServerEndpoints(serverInput, wsInput);
+      setShowServerConfig(false);
+      await refreshCaptcha();
+      setInfoMsg('服务器地址已更新并同步认证策略');
+    } catch (e: any) {
+      setErrorMsg(e?.message || '连接服务器失败，请检查地址是否正确');
+    } finally {
+      setSavingServer(false);
+    }
+  };
+
+  const handleResetServer = async () => {
+    setServerInput('');
+    setWsInput('');
+    setSavingServer(true);
+    try {
+      await updateServerEndpoints('', '');
+      setShowServerConfig(false);
+      await refreshCaptcha();
+      setInfoMsg('已恢复默认服务器配置');
+    } finally {
+      setSavingServer(false);
+    }
+  };
+
+  const serverDisplayLabel = serverBaseUrl
+    ? serverBaseUrl.replace(/^https?:\/\//i, '')
+    : '当前同源站点';
+
   return (
     <div className="auth-shell">
       <div className="theme-corner">
+        <Tooltip content="配置服务器地址">
+          <GlassIconButton
+            aria-label="配置服务器地址"
+            variant="glass"
+            refraction={18}
+            chroma
+            className="floating-crystal-pill"
+            onClick={() => {
+              setServerInput(serverBaseUrl);
+              setWsInput(customWsUrl);
+              setShowServerConfig((v) => !v);
+            }}
+          >
+            <Server size={16} />
+          </GlassIconButton>
+        </Tooltip>
         <Tooltip content={theme === 'light' ? '切换深色模式' : '切换浅色模式'}>
           <GlassIconButton
             aria-label={theme === 'light' ? '切换深色模式' : '切换浅色模式'}
@@ -290,7 +350,59 @@ export function AuthView() {
                 ? '使用邮箱创建你的账号'
                 : '通过绑定邮箱重置登录密码'}
           </Text>
+          {isTauriRuntime() || serverBaseUrl ? (
+            <button
+              type="button"
+              className="server-endpoint-pill"
+              title="点击切换后端服务器地址"
+              onClick={() => {
+                setServerInput(serverBaseUrl);
+                setWsInput(customWsUrl);
+                setShowServerConfig((v) => !v);
+              }}
+            >
+              <Globe size={12} />
+              <span>{serverDisplayLabel}</span>
+            </button>
+          ) : null}
         </header>
+
+        {showServerConfig ? (
+          <div className="server-config-panel">
+            <Text variant="caption1" emphasized style={{ margin: 0 }}>
+              服务器连接配置（支持自托管 / 云端域名）
+            </Text>
+            <TextField
+              label="后端服务地址"
+              labelHidden
+              placeholder="例如 https://chat.example.com 或 http://127.0.0.1:8080"
+              value={serverInput}
+              onChange={(e) => setServerInput(e.target.value)}
+              leading={<Globe size={14} />}
+            />
+            <TextField
+              label="自定义 WebSocket 地址（可选）"
+              labelHidden
+              placeholder="留空自动推导，如 wss://chat.example.com/ws"
+              value={wsInput}
+              onChange={(e) => setWsInput(e.target.value)}
+              leading={<Server size={14} />}
+            />
+            <div className="server-config-actions">
+              <GlassButton variant="plain" controlSize="small" onClick={() => void handleResetServer()}>
+                恢复默认
+              </GlassButton>
+              <GlassButton
+                variant="glassProminent"
+                controlSize="small"
+                loading={savingServer}
+                onClick={() => void handleSaveServer()}
+              >
+                保存并连接
+              </GlassButton>
+            </div>
+          </div>
+        ) : null}
 
         {authNotice ? <Banner title="会话提示" message={authNotice} tone="warning" /> : null}
 
@@ -511,7 +623,7 @@ export function AuthView() {
           </GlassButton>
         </form>
 
-        {mode === 'login' && authConfig.allowDemoQuickLogin ? (
+        {!isTauriRuntime() && mode === 'login' && authConfig.allowDemoQuickLogin ? (
           <>
             <Divider />
             <footer className="quick-row">

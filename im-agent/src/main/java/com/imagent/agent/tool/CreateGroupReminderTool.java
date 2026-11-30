@@ -71,7 +71,7 @@ public class CreateGroupReminderTool implements AgentTool {
             JsonNode node = objectMapper.readTree(argumentsJson);
             String title = node.path("title").asText("群聊日程提醒");
             String remindTime = node.path("remindTime").asText(defaultRemindTime().format(FMT));
-            return String.format("创建群提醒【%s】（触发时间：%s）", title, remindTime);
+            return String.format("将于 %s 发送提醒：「%s」", remindTime, title);
         } catch (Exception e) {
             return "创建群聊日程提醒";
         }
@@ -110,8 +110,8 @@ public class CreateGroupReminderTool implements AgentTool {
         redisTemplate.opsForZSet().add(RedisKeys.reminderDelayZSet(), String.valueOf(entity.getId()), triggerEpochMs);
         log.info("群提醒已落库并加入 Redis ZSet 延迟队列: reminderId={}, remindAt={}", entity.getId(), remindAt.format(FMT));
 
-        return String.format("群提醒创建成功并已加入延迟队列！\n- **提醒 ID**：`%d`\n- **标题**：%s\n- **触发时间**：`%s`\n到点后系统会自动向本会话推送提醒卡片。",
-                entity.getId(), entity.getTitle(), entity.getRemindAt().format(FMT));
+        return String.format("已为你设置提醒：\n- **主题**：%s\n- **时间**：`%s`\n\n届时会自动在本会话推送提醒。",
+                entity.getTitle(), entity.getRemindAt().format(FMT));
     }
 
     public static LocalDateTime resolveRelativeOrDefault(String text) {

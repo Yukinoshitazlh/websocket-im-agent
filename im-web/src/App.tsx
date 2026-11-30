@@ -60,6 +60,7 @@ import {
 } from './stores/chat';
 import type { ChatMessage } from './types/im';
 import { formatDateDivider, formatFileSize } from './utils/format';
+import { resolveAssetUrl, syncDesktopUnreadCount } from './utils/runtime';
 import { AuthView } from './components/AuthView';
 import { NavRail } from './components/NavRail';
 import { PearlGlassDock } from './components/PearlGlassDock';
@@ -135,6 +136,8 @@ function ToastBridge() {
 function WorkbenchShell() {
   const token = useChatStore((s) => s.token);
   const currentUser = useChatStore((s) => s.currentUser);
+  const conversations = useChatStore((s) => s.conversations);
+  const friendRequests = useChatStore((s) => s.friendRequests);
   const navTab = useChatStore((s) => s.navTab);
   const activeConvId = useChatStore((s) => s.activeConvId);
   const activeConversation = useChatStore(selectActiveConversation);
@@ -215,6 +218,16 @@ function WorkbenchShell() {
   const [currentDrawerTab, setCurrentDrawerTab] = useState<DrawerTab>('metrics');
   const [inspectorTabReq, setInspectorTabReq] = useState<DrawerTab | undefined>(undefined);
   const [inspectorReqNonce, setInspectorReqNonce] = useState(0);
+
+  useEffect(() => {
+    if (!token) {
+      void syncDesktopUnreadCount(0);
+      return;
+    }
+    const convUnread = conversations.reduce((sum, c) => sum + (c.muted ? 0 : Math.max(0, c.unreadCount || 0)), 0);
+    const reqUnread = friendRequests.filter((r) => r.direction === 'INCOMING' && r.status === 'PENDING').length;
+    void syncDesktopUnreadCount(convUnread + reqUnread);
+  }, [token, conversations, friendRequests]);
 
   // 还原 v2.3 Vue <Transition name="drawer"> 的平滑弹出与收起生命周期
   useEffect(() => {
@@ -1520,7 +1533,7 @@ function WorkbenchShell() {
             </GlassIconButton>
           </span>
           <img
-            src={lightboxUrl}
+            src={resolveAssetUrl(lightboxUrl)}
             alt="大图预览"
             className="lightbox-img"
             onClick={(e) => e.stopPropagation()}

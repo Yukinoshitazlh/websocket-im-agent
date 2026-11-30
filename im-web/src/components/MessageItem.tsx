@@ -22,6 +22,7 @@ import {
 import type { ChatMessage, ConversationMember, ForwardBundleMeta } from '../types/im';
 import { formatFileSize, formatTimeShort, parseFileMeta, parseForwardBundle } from '../utils/format';
 import { renderMarkdownSafe } from '../utils/markdown';
+import { isTauriRuntime, openExternalResource, resolveAssetUrl } from '../utils/runtime';
 import { PearlGlassDock } from './PearlGlassDock';
 import { UserAvatar } from './UserAvatar';
 
@@ -372,13 +373,13 @@ export function MessageItem({
       ) : message.msgType === 'IMAGE' ? (
         <div className="image-wrap">
           <img
-            src={fileMeta?.url || message.content}
+            src={resolveAssetUrl(fileMeta?.url || message.content)}
             alt={fileMeta?.fileName || '图片'}
             className="msg-image"
             loading="lazy"
             onClick={(e) => {
               e.stopPropagation();
-              onPreviewImage(fileMeta?.url || message.content);
+              onPreviewImage(resolveAssetUrl(fileMeta?.url || message.content));
             }}
           />
           {demoMode && fileMeta?.instantHit ? <div className="media-tag">SHA-256 秒传</div> : null}
@@ -386,11 +387,17 @@ export function MessageItem({
       ) : message.msgType === 'FILE' ? (
         <a
           className="file-card"
-          href={fileMeta?.url || '#'}
+          href={resolveAssetUrl(fileMeta?.url) || '#'}
           download={fileMeta?.fileName || message.content}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isTauriRuntime() && fileMeta?.url) {
+              e.preventDefault();
+              void openExternalResource(fileMeta.url);
+            }
+          }}
         >
           <div className="file-icon">
             <FileText size={20} />

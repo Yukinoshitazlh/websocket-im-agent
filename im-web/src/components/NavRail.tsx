@@ -42,6 +42,7 @@ import {
   selectPresenceSummaryText,
   useChatStore
 } from '../stores/chat';
+import { isTauriRuntime } from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 
 function getLensOrigin(lens: HTMLElement | null) {
@@ -445,11 +446,11 @@ export function NavRail() {
                     }
                   />
                   <ListRow
-                    label="浏览器桌面通知"
+                    label={isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}
                     leading={desktopNotifyEnabled ? <Bell size={15} /> : <BellOff size={15} />}
                     accessory={
                       <GlassSwitch
-                        aria-label="浏览器桌面通知"
+                        aria-label={isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}
                         checked={desktopNotifyEnabled}
                         onCheckedChange={() => {
                           void toggleDesktopNotify();
@@ -457,7 +458,7 @@ export function NavRail() {
                       />
                     }
                   />
-                  {authConfig.showDemoMode ? (
+                  {!isTauriRuntime() && authConfig.showDemoMode ? (
                     <ListRow
                       label="面试演练模式"
                       leading={<FlaskConical size={15} />}
@@ -485,7 +486,7 @@ export function NavRail() {
                 </ListSection>
               </List>
             </GlassPopover>
-            {demoMode ? <span className="demo-dot" title="当前处于面试演练模式" /> : null}
+            {!isTauriRuntime() && demoMode ? <span className="demo-dot" title="当前处于面试演练模式" /> : null}
           </div>
         </div>
       </div>

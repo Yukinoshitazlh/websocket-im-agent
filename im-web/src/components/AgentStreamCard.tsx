@@ -10,18 +10,23 @@ interface AgentStreamCardProps {
   onCancel: (taskId: string, conversationId: string) => void;
 }
 
+const TOOL_LABELS: Record<string, string> = {
+  search_chat_history: '查阅会话记录',
+  create_group_reminder: '设置群提醒'
+};
+
 export function AgentStreamCard({ stream, onCancel }: AgentStreamCardProps) {
   const stageLabel = useMemo(() => {
-    if (stream.stopping) return '正在中断生成...';
+    if (stream.stopping) return '正在停止...';
     switch (stream.stage) {
       case 'thinking':
-        return '正在规划思路...';
+        return '思考中...';
       case 'tool_call':
-        return `正在调用工具：${stream.toolName || 'tool'}`;
+        return `正在${TOOL_LABELS[stream.toolName || ''] || '处理请求'}...`;
       case 'delta':
-        return 'SSE 流式生成中...';
+        return '正在回复...';
       case 'error':
-        return stream.errorMessage || '执行异常';
+        return stream.errorMessage || '回复失败';
       default:
         return '处理中...';
     }

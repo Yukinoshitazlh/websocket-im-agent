@@ -50,5 +50,12 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .allowedHeaders("Authorization", "Content-Type", "X-Requested-With")
                 .allowCredentials(false)
                 .maxAge(3600);
+
+        registry.addMapping("/uploads/**")
+                .allowedOrigins(origins.toArray(String[]::new))
+                .allowedMethods("GET", "HEAD", "OPTIONS")
+                .allowedHeaders("Authorization", "Content-Type", "X-Requested-With")
+                .allowCredentials(false)
+                .maxAge(3600);
     }
 }
