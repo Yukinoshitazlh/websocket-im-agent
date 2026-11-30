@@ -229,7 +229,7 @@ export interface ApprovalCardState {
   actionName: string;
   summary: string;
   expireAt: number;
-  decided?: 'approved' | 'rejected';
+  decided?: 'approved' | 'rejected' | 'failed';
 }
 
 export interface AgentTaskItem {

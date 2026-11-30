@@ -531,8 +531,18 @@ public class MessageService {
         Long convId = reminder.getConversationId();
         String clientMsgId = "reminder-fire-" + reminder.getId();
         String timeStr = reminder.getRemindAt() != null ? reminder.getRemindAt().format(REMIND_FMT) : "";
-        String content = String.format("【日程提醒到点通知】%s\n%s\n计划时间：%s",
-                reminder.getTitle(), reminder.getContent(), timeStr);
+        String title = reminder.getTitle() != null && !reminder.getTitle().isBlank()
+                ? reminder.getTitle().trim()
+                : "群聊日程提醒";
+        String detail = reminder.getContent() != null ? reminder.getContent().trim() : "";
+        StringBuilder body = new StringBuilder(title);
+        if (!detail.isEmpty() && !detail.equals(title) && !detail.contains(title)) {
+            body.append("\n").append(detail);
+        }
+        if (!timeStr.isEmpty()) {
+            body.append("\n提醒时间：").append(timeStr);
+        }
+        String content = body.toString();
 
         ImMessage saved;
         try {

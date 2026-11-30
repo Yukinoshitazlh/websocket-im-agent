@@ -512,12 +512,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     }
 
     if (incoming.conversationId === state.activeConvId) {
+      const doneAgentTaskId =
+        incoming.clientMsgId && incoming.clientMsgId.startsWith('agent-task-')
+          ? incoming.clientMsgId.slice('agent-task-'.length)
+          : null;
       let wasAdded = false;
       set((s) => {
         const res = mergeMessageIntoList(s.messages, incoming);
         wasAdded = res.added;
         return {
           messages: res.next,
+          approvalCards: doneAgentTaskId
+            ? s.approvalCards.filter((c) => c.taskId !== doneAgentTaskId)
+            : s.approvalCards,
           unreadBelowCount:
             res.added && incoming.senderId !== s.currentUser?.id ? s.unreadBelowCount + 1 : s.unreadBelowCount
         };
@@ -657,7 +664,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     const taskId = String(data.taskId);
     if (convId !== get().activeConvId) {
       if (data.stage === 'done' || data.stage === 'aborted') {
+        set((s) => ({
+          approvalCards: s.approvalCards.filter((c) => c.taskId !== taskId)
+        }));
         get().loadConversations();
+      } else if (data.stage === 'error') {
+        set((s) => ({
+          approvalCards: s.approvalCards.map((c) => (c.taskId === taskId ? { ...c, decided: 'failed' } : c))
+        }));
       }
       return;
     }
@@ -691,7 +705,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         clientMsgId: 'agent-task-' + taskId,
         seq: Number(data.seq || 0),
         msgType: 'AGENT_TEXT',
-        content: baseState.text || (data.stage === 'aborted' ? '（生成已由用户主动中止）' : ''),
+        content: baseState.text || (data.stage === 'aborted' ? '已停止生成。' : ''),
         reactions: [],
         status: 1,
         createdAt: baseState.createdAt,
@@ -701,7 +715,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         const nextStreams = { ...s.agentStreams };
         delete nextStreams[taskId];
         const nextMsgs = finalMsg.content ? mergeMessageIntoList(s.messages, finalMsg).next : s.messages;
-        return { agentStreams: nextStreams, messages: nextMsgs };
+        return {
+          agentStreams: nextStreams,
+          approvalCards: s.approvalCards.filter((c) => c.taskId !== taskId),
+          messages: nextMsgs
+        };
       });
       if (finalMsg.seq > 0) {
         sendMsgAck(convId, finalMsg.seq);
@@ -717,7 +735,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     } else if (data.stage === 'error') {
       baseState.errorMessage = data.errorMessage || 'AI 处理失败';
       set((s) => ({
-        agentStreams: { ...s.agentStreams, [taskId]: baseState }
+        agentStreams: { ...s.agentStreams, [taskId]: baseState },
+        approvalCards: s.approvalCards.map((c) => (c.taskId === taskId ? { ...c, decided: 'failed' } : c))
       }));
       window.setTimeout(() => get().loadAgentMetrics(), 200);
     } else {

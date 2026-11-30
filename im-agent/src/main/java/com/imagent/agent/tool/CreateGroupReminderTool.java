@@ -80,7 +80,7 @@ public class CreateGroupReminderTool implements AgentTool {
     @Override
     public String execute(AgentToolContext context, String argumentsJson) {
         String title = "群聊日程提醒";
-        String content = "按约定时间准时参加";
+        String content = "";
         LocalDateTime remindAt = defaultRemindTime();
         try {
             JsonNode node = objectMapper.readTree(argumentsJson);

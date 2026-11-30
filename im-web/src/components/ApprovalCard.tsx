@@ -57,7 +57,11 @@ export function ApprovalCard({ card, onDecide }: ApprovalCardProps) {
               emphasized
               style={{ margin: 0, color: card.decided === 'approved' ? 'var(--ok)' : 'var(--danger)' }}
             >
-              {card.decided === 'approved' ? '已确认，正在处理...' : '已取消'}
+              {card.decided === 'approved'
+                ? '已确认，正在处理...'
+                : card.decided === 'failed'
+                  ? '处理失败，请重试'
+                  : '已取消'}
             </Text>
           )}
         </div>

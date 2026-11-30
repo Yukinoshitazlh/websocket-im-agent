@@ -261,17 +261,21 @@ public class LlmStreamClient {
             return emitSimulatedChunks(taskId, startNs, buildSimulatedDigest(userPrompt), onDelta);
         }
         if (containsAny(userPrompt, "提醒", "日程", "闹钟", "开会", "通知")) {
-            String title = userPrompt.length() > 24 ? userPrompt.substring(0, 24) : userPrompt;
+            String cleaned = userPrompt
+                    .replaceFirst("^\\s*\\d+\\s*(秒|分钟|小时)后\\s*(提醒|通知)?\\s*(大家|我们|所有人|全员|我)?[：:，,\\s]*", "")
+                    .trim();
+            String baseTitle = cleaned.isEmpty() ? userPrompt.trim() : cleaned;
+            String title = baseTitle.length() > 28 ? baseTitle.substring(0, 28) : baseTitle;
             String remindTime = CreateGroupReminderTool.resolveRelativeOrDefault(userPrompt).format(REMIND_FMT);
             String argsJson;
             try {
                 argsJson = objectMapper.writeValueAsString(Map.of(
                         "title", title,
-                        "content", "由 @AI 根据群聊指令创建：" + userPrompt,
+                        "content", "",
                         "remindTime", remindTime
                 ));
             } catch (Exception e) {
-                argsJson = "{\"title\":\"群聊提醒\",\"content\":\"按时参会\"}";
+                argsJson = "{\"title\":\"群聊提醒\",\"content\":\"\"}";
             }
             return LlmTurnResult.builder()
                     .toolCallId("call_" + UUID.randomUUID().toString().substring(0, 8))
