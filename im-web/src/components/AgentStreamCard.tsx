@@ -26,13 +26,15 @@ export function AgentStreamCard({ stream, onCancel }: AgentStreamCardProps) {
       case 'delta':
         return '正在回复...';
       case 'error':
-        return stream.errorMessage || '回复失败';
+        return '回复失败';
       default:
         return '处理中...';
     }
-  }, [stream.stopping, stream.stage, stream.toolName, stream.errorMessage]);
+  }, [stream.stopping, stream.stage, stream.toolName]);
 
   const htmlContent = useMemo(() => renderMarkdownSafe(stream.text), [stream.text]);
+  const fallbackBody =
+    stream.stage === 'error' ? stream.errorMessage || '请求处理失败，请检查 AI 模型配置后重试' : stageLabel;
 
   return (
     <div className="stream-row">
@@ -72,8 +74,8 @@ export function AgentStreamCard({ stream, onCancel }: AgentStreamCardProps) {
           {stream.text ? (
             <div className="md-body" dangerouslySetInnerHTML={{ __html: htmlContent }} />
           ) : (
-            <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
-              {stageLabel}
+            <Text variant="footnote" tone={stream.stage === 'error' ? 'destructive' : 'secondary'} style={{ margin: 0 }}>
+              {fallbackBody}
             </Text>
           )}
         </div>

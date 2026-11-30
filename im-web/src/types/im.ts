@@ -207,7 +207,7 @@ export interface ChatMessage {
   reactions?: ReactionGroup[];
   status: number; // 1=正常, 2=已撤回
   createdAt: number;
-  localStatus?: 'sending' | 'sent' | 'aborted';
+  localStatus?: 'sending' | 'sent' | 'aborted' | 'failed';
 }
 
 export interface AgentStreamState {

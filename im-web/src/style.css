@@ -2032,6 +2032,11 @@ body:has(dialog[open]) .auth-shell {
   gap: 8px;
 }
 
+.bubble-error {
+  border-color: rgba(220, 38, 38, 0.32) !important;
+  background: rgba(220, 38, 38, 0.06) !important;
+}
+
 .auth-card {
   width: 100%;
   max-width: 428px;

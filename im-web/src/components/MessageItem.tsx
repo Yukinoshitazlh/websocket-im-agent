@@ -330,6 +330,8 @@ export function MessageItem({
   const bubbleContent = (
     <div
       className={`bubble${isMine ? ' bubble-mine' : ''}${isAi ? ' bubble-ai' : ''}${
+        message.localStatus === 'failed' ? ' bubble-error' : ''
+      }${
         message.msgType === 'IMAGE' ? ' bubble-media' : ''
       }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}`}
       title={formatTimeShort(message.createdAt)}
@@ -484,6 +486,9 @@ export function MessageItem({
             ) : null}
             {message.localStatus === 'aborted' ? (
               <span style={{ color: 'var(--danger)', fontWeight: 600 }}>已中止</span>
+            ) : null}
+            {message.localStatus === 'failed' ? (
+              <span style={{ color: 'var(--danger)', fontWeight: 600 }}>回复失败</span>
             ) : null}
           </div>
         ) : null}

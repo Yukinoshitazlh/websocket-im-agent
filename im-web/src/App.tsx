@@ -169,7 +169,10 @@ function WorkbenchShell() {
   const approvalCards = useChatStore((s) => s.approvalCards);
 
   const activeStreamsList = useMemo(
-    () => Object.values(agentStreams).filter((st) => st.conversationId === activeConvId),
+    () =>
+      Object.values(agentStreams)
+        .filter((st) => st.conversationId === activeConvId)
+        .sort((a, b) => a.createdAt - b.createdAt),
     [agentStreams, activeConvId]
   );
   const activeApprovalCards = useMemo(

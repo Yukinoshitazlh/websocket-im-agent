@@ -141,16 +141,16 @@ function mergeMessageIntoList(list: ChatMessage[], msg: ChatMessage): { next: Ch
     const idx = list.findIndex((m) => m.clientMsgId === msg.clientMsgId);
     if (idx >= 0) {
       const next = [...list];
-      next[idx] = { ...next[idx], ...msg, localStatus: 'sent' };
-      return { next, added: false };
+      next[idx] = { ...next[idx], ...msg, localStatus: msg.localStatus || 'sent' };
+      return { next: sortMessages(next), added: false };
     }
   }
   if (msg.seq > 0) {
     const idx = list.findIndex((m) => m.seq === msg.seq);
     if (idx >= 0) {
       const next = [...list];
-      next[idx] = { ...next[idx], ...msg, localStatus: 'sent' };
-      return { next, added: false };
+      next[idx] = { ...next[idx], ...msg, localStatus: msg.localStatus || 'sent' };
+      return { next: sortMessages(next), added: false };
     }
   }
   return { next: sortMessages([...list, msg]), added: true };
@@ -733,11 +733,29 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         get().loadAgentMetrics();
       }, 200);
     } else if (data.stage === 'error') {
-      baseState.errorMessage = data.errorMessage || 'AI 处理失败';
-      set((s) => ({
-        agentStreams: { ...s.agentStreams, [taskId]: baseState },
-        approvalCards: s.approvalCards.map((c) => (c.taskId === taskId ? { ...c, decided: 'failed' } : c))
-      }));
+      const errText = data.errorMessage || 'AI 回复失败，请检查模型配置后重试';
+      const failedMsg: ChatMessage = {
+        conversationId: convId,
+        senderId: '10000',
+        senderNickname: 'AI 助手',
+        clientMsgId: 'agent-err-' + taskId,
+        seq: 0,
+        msgType: 'AGENT_TEXT',
+        content: baseState.text ? `${baseState.text}\n\n> ${errText}` : errText,
+        reactions: [],
+        status: 1,
+        createdAt: baseState.createdAt,
+        localStatus: 'failed'
+      };
+      set((s) => {
+        const nextStreams = { ...s.agentStreams };
+        delete nextStreams[taskId];
+        return {
+          agentStreams: nextStreams,
+          messages: mergeMessageIntoList(s.messages, failedMsg).next,
+          approvalCards: s.approvalCards.map((c) => (c.taskId === taskId ? { ...c, decided: 'failed' } : c))
+        };
+      });
       window.setTimeout(() => get().loadAgentMetrics(), 200);
     } else {
       set((s) => ({
