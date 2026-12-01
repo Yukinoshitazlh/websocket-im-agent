@@ -103,7 +103,7 @@ export interface RtcSignalPayload {
   fromNickname?: string;
   fromAvatar?: string;
   toUserId: string;
-  signalType: 'OFFER' | 'ANSWER' | 'ICE' | 'HANGUP' | 'REJECT' | 'BUSY' | 'RENEGOTIATE';
+  signalType: 'OFFER' | 'ANSWER' | 'ICE' | 'HANGUP' | 'REJECT' | 'BUSY' | 'RENEGOTIATE' | 'MEDIA_STATE';
   mediaType: 'AUDIO' | 'VIDEO' | 'SCREEN';
   sdp?: string;
   candidate?: string;

@@ -1,6 +1,8 @@
 package com.imagent.server.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.imagent.common.model.BizException;
+import com.imagent.common.protocol.payload.RtcSignalPayload;
 import com.imagent.common.security.SecretCryptoUtil;
 import com.imagent.server.config.ServerSecurityProperties;
 import org.junit.jupiter.api.Test;
@@ -65,5 +67,34 @@ class V4SecurityAndMediaTest {
 
         // 强制模式下无签名必须拒绝
         assertThrows(BizException.class, () -> signService.verifyLocalDownload("20261201", "abc123.jpg", null, null));
+    }
+
+    @Test
+    void rtcSignalPayloadShouldSerializeSnowflakeIdsAsStrings() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        long convId = 2026120112345678901L;
+        long fromUid = 1892345678901234567L;
+        long toUid = 1892345678909876543L;
+
+        RtcSignalPayload payload = RtcSignalPayload.builder()
+                .callId("call-snowflake-test")
+                .conversationId(convId)
+                .fromUserId(fromUid)
+                .toUserId(toUid)
+                .signalType("OFFER")
+                .mediaType("AUDIO")
+                .sdp("v=0")
+                .build();
+
+        String json = mapper.writeValueAsString(payload);
+        // 必须带双引号序列化为字符串，否则浏览器 JS JSON.parse 会截断超过 2^53-1 的 19 位雪花 ID
+        assertTrue(json.contains("\"conversationId\":\"2026120112345678901\""), json);
+        assertTrue(json.contains("\"fromUserId\":\"1892345678901234567\""), json);
+        assertTrue(json.contains("\"toUserId\":\"1892345678909876543\""), json);
+
+        RtcSignalPayload parsed = mapper.readValue(json, RtcSignalPayload.class);
+        assertEquals(convId, parsed.getConversationId());
+        assertEquals(fromUid, parsed.getFromUserId());
+        assertEquals(toUid, parsed.getToUserId());
     }
 }
