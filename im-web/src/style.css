@@ -5901,3 +5901,37 @@ html.is-window-inactive .liquid-bg {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+
+/* 9. 微信风格通话记录气泡（左侧：[图标] 已拒绝；右侧：通话时长 09:13 [图标]，点击可回拨） */
+.bubble-call {
+  padding: 9px 13px;
+}
+.call-record-chip {
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.35;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.call-record-chip:hover {
+  opacity: 0.86;
+}
+.call-record-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+  flex-shrink: 0;
+}
+.call-record-label {
+  font-weight: 500;
+}

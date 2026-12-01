@@ -1287,6 +1287,18 @@ function WorkbenchShell() {
                           onPreviewImage={setLightboxUrl}
                           onCopiedToast={(t) => pushToast(t)}
                           onRetryOutbox={(cid) => void retryOutboxMessage(cid)}
+                          onRedialCall={
+                            activeConversation.type === 1 && activeConversation.peerUserId
+                              ? (callType) =>
+                                  setOutgoingCall({
+                                    conversationId: activeConversation.id,
+                                    peerUserId: activeConversation.peerUserId!,
+                                    peerNickname: activeConversation.title,
+                                    peerAvatar: activeConversation.peerAvatar || undefined,
+                                    callType
+                                  })
+                              : undefined
+                          }
                         />
                       </div>
                     ))}

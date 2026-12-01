@@ -1,4 +1,4 @@
-import type { FileMeta, ForwardBundleMeta } from '../types/im';
+import type { CallRecordMeta, FileMeta, ForwardBundleMeta } from '../types/im';
 
 const AVATAR_PALETTE = [
   '#2457F5',
@@ -86,4 +86,49 @@ export function parseForwardBundle(extra?: string | null): ForwardBundleMeta | n
 export function formatIsoDateTime(iso?: string | null): string {
   if (!iso) return '-';
   return iso.replace('T', ' ').slice(0, 19);
+}
+
+export function formatCallDuration(totalSec?: number | null): string {
+  const safe = Math.max(0, Math.round(totalSec || 0));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function parseCallRecordMeta(extra?: string | null): CallRecordMeta | null {
+  if (!extra) return null;
+  try {
+    const parsed = JSON.parse(extra);
+    if (parsed && typeof parsed.callStatus === 'string') {
+      return parsed as CallRecordMeta;
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return null;
+}
+
+export function formatCallRecordLabel(
+  meta: CallRecordMeta | null,
+  isMine: boolean,
+  fallbackContent?: string
+): string {
+  if (!meta) return fallbackContent || '通话结束';
+  switch (meta.callStatus) {
+    case 'COMPLETED':
+      return `通话时长 ${formatCallDuration(meta.durationSec)}`;
+    case 'REJECTED':
+      return isMine ? '对方已拒绝' : '已拒绝';
+    case 'CANCELLED':
+      return isMine ? '已取消' : '对方已取消';
+    case 'MISSED':
+      return isMine ? '对方无应答' : '未接听';
+    case 'BUSY':
+      return isMine ? '对方忙线中' : '忙线未接听';
+    default:
+      return fallbackContent || '通话结束';
+  }
 }

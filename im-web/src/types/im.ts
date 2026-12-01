@@ -252,6 +252,15 @@ export interface ForwardBundleMeta {
   items: ForwardBundleItem[];
 }
 
+export interface CallRecordMeta {
+  callId: string;
+  mediaType: 'AUDIO' | 'VIDEO';
+  callStatus: 'COMPLETED' | 'REJECTED' | 'CANCELLED' | 'MISSED' | 'BUSY';
+  durationSec?: number;
+  callerId?: string;
+  calleeId?: string;
+}
+
 export interface ChatMessage {
   id?: string;
   conversationId: string;
@@ -268,6 +277,7 @@ export interface ChatMessage {
     | 'VIDEO'
     | 'FILE'
     | 'FORWARD_BUNDLE'
+    | 'CALL_RECORD'
     | 'AGENT_TEXT'
     | 'REMINDER'
     | 'SYSTEM'

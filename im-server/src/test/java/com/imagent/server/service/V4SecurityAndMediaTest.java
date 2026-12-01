@@ -182,4 +182,107 @@ class V4SecurityAndMediaTest {
         assertEquals("REJECT", rejectPayload.getSignalType());
         assertEquals("对方当前不在线，暂时无法发起通话", rejectPayload.getReason());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void relayRtcSignalShouldPersistCallRecordOnRejectedAndCompletedCalls() throws Exception {
+        long callerId = 2001L;
+        long calleeId = 2002L;
+        long convId = 8001L;
+
+        UserService userService = mock(UserService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        FriendService friendService = mock(FriendService.class);
+        PresenceService presenceService = mock(PresenceService.class);
+        SeqGeneratorService seqGen = mock(SeqGeneratorService.class);
+        ImMessageMapper messageMapper = mock(ImMessageMapper.class);
+        ImConversationMapper convMapper = mock(ImConversationMapper.class);
+        UnreadService unreadService = mock(UnreadService.class);
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+        TransactionTemplate txTemplate = new TransactionTemplate() {
+            @Override
+            public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                return action.doInTransaction(null);
+            }
+        };
+
+        when(conversationService.listMemberIds(convId)).thenReturn(List.of(callerId, calleeId));
+        when(presenceService.isOnlineVisibleTo(calleeId, callerId)).thenReturn(true);
+        when(userService.getNicknameCached(callerId)).thenReturn("Caller");
+        when(userService.getNicknameCached(calleeId)).thenReturn("Callee");
+        when(userService.getAvatarCached(callerId)).thenReturn("");
+        when(userService.getAvatarCached(calleeId)).thenReturn("");
+        when(seqGen.nextSeq(convId)).thenReturn(11L, 12L);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.multiGet(org.mockito.ArgumentMatchers.anyCollection())).thenReturn(List.of("gateway-1", "gateway-1"));
+
+        // 用简单 Map 模拟 Redis 存储通话会话与幂等锁
+        java.util.Map<String, String> kv = new java.util.concurrent.ConcurrentHashMap<>();
+        org.mockito.Mockito.doAnswer(inv -> {
+            kv.put(inv.getArgument(0), inv.getArgument(1));
+            return null;
+        }).when(valueOps).set(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(java.time.Duration.class));
+        when(valueOps.get(org.mockito.ArgumentMatchers.anyString())).thenAnswer(inv -> kv.get(inv.getArgument(0)));
+        when(valueOps.setIfAbsent(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(java.time.Duration.class)))
+                .thenAnswer(inv -> kv.putIfAbsent(inv.getArgument(0), inv.getArgument(1)) == null);
+        when(redisTemplate.delete(org.mockito.ArgumentMatchers.anyString())).thenAnswer(inv -> kv.remove(inv.getArgument(0)) != null);
+
+        java.util.List<com.imagent.server.entity.ImMessage> inserted = new java.util.ArrayList<>();
+        org.mockito.Mockito.doAnswer(inv -> {
+            com.imagent.server.entity.ImMessage m = inv.getArgument(0);
+            m.setId(500L + inserted.size());
+            inserted.add(m);
+            return 1;
+        }).when(messageMapper).insert(org.mockito.ArgumentMatchers.any(com.imagent.server.entity.ImMessage.class));
+
+        MessageService svc = new MessageService(
+                messageMapper,
+                convMapper,
+                mock(ImUserMapper.class),
+                userService,
+                conversationService,
+                friendService,
+                presenceService,
+                seqGen,
+                unreadService,
+                mock(AgentBridgeService.class),
+                mock(RateLimitService.class),
+                mock(MessageCollabService.class),
+                redisTemplate,
+                rabbitTemplate,
+                txTemplate,
+                new ObjectMapper(),
+                Runnable::run
+        );
+
+        // 场景 A：呼叫后被拒接 -> 生成 REJECTED 通话记录消息
+        svc.relayRtcSignal(callerId, RtcSignalPayload.builder()
+                .callId("c-rej").conversationId(convId).toUserId(calleeId).signalType("OFFER").mediaType("AUDIO").sdp("v=0").build());
+        svc.relayRtcSignal(calleeId, RtcSignalPayload.builder()
+                .callId("c-rej").conversationId(convId).toUserId(callerId).signalType("REJECT").mediaType("AUDIO").build());
+
+        assertEquals(1, inserted.size());
+        assertEquals("CALL_RECORD", inserted.get(0).getMsgType());
+        assertEquals(callerId, inserted.get(0).getSenderId());
+        assertEquals("已拒绝", inserted.get(0).getContent());
+        assertTrue(inserted.get(0).getExtra().contains("\"callStatus\":\"REJECTED\""));
+
+        // 场景 B：接通后挂断（且模拟双端重复发送 HANGUP） -> 仅生成 1 条 COMPLETED 通话时长消息
+        svc.relayRtcSignal(callerId, RtcSignalPayload.builder()
+                .callId("c-ok").conversationId(convId).toUserId(calleeId).signalType("OFFER").mediaType("VIDEO").sdp("v=0").build());
+        svc.relayRtcSignal(calleeId, RtcSignalPayload.builder()
+                .callId("c-ok").conversationId(convId).toUserId(callerId).signalType("ANSWER").mediaType("VIDEO").sdp("v=0").build());
+        svc.relayRtcSignal(callerId, RtcSignalPayload.builder()
+                .callId("c-ok").conversationId(convId).toUserId(calleeId).signalType("HANGUP").mediaType("VIDEO").build());
+        svc.relayRtcSignal(calleeId, RtcSignalPayload.builder()
+                .callId("c-ok").conversationId(convId).toUserId(callerId).signalType("HANGUP").mediaType("VIDEO").build());
+
+        assertEquals(2, inserted.size());
+        assertEquals("CALL_RECORD", inserted.get(1).getMsgType());
+        assertTrue(inserted.get(1).getContent().startsWith("通话时长 "));
+        assertTrue(inserted.get(1).getExtra().contains("\"callStatus\":\"COMPLETED\""));
+        assertTrue(inserted.get(1).getExtra().contains("\"mediaType\":\"VIDEO\""));
+    }
 }

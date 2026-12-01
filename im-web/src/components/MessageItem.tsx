@@ -9,10 +9,12 @@ import {
   MessageSquareText,
   Mic,
   MoreHorizontal,
+  Phone,
   Pin,
   RefreshCw,
   Reply,
-  Undo2
+  Undo2,
+  Video
 } from 'lucide-react';
 import {
   ContextMenu,
@@ -23,7 +25,14 @@ import {
   type GlassMenuItem
 } from '@ttqtt/liquid-glass-react';
 import type { ChatMessage, ConversationMember, ForwardBundleMeta } from '../types/im';
-import { formatFileSize, formatTimeShort, parseFileMeta, parseForwardBundle } from '../utils/format';
+import {
+  formatCallRecordLabel,
+  formatFileSize,
+  formatTimeShort,
+  parseCallRecordMeta,
+  parseFileMeta,
+  parseForwardBundle
+} from '../utils/format';
 import { renderMarkdownSafe } from '../utils/markdown';
 import { isTauriRuntime, openExternalResource, resolveAssetUrl } from '../utils/runtime';
 import { PearlGlassDock } from './PearlGlassDock';
@@ -60,6 +69,7 @@ export interface MessageItemProps {
   onPreviewImage: (url: string) => void;
   onCopiedToast: (text: string) => void;
   onRetryOutbox?: (clientMsgId: string) => void;
+  onRedialCall?: (callType: 'AUDIO' | 'VIDEO') => void;
 }
 
 export function MessageItem({
@@ -87,7 +97,8 @@ export function MessageItem({
   onJumpToMsgId,
   onPreviewImage,
   onCopiedToast,
-  onRetryOutbox
+  onRetryOutbox,
+  onRedialCall
 }: MessageItemProps) {
   const isAi = message.msgType === 'AGENT_TEXT' || message.senderId === '10000';
   const isRecalled = message.status === 2;
@@ -182,6 +193,10 @@ export function MessageItem({
     () => (message.msgType === 'FORWARD_BUNDLE' ? parseForwardBundle(message.extra) : null),
     [message.msgType, message.extra]
   );
+  const callRecordMeta = useMemo(
+    () => (message.msgType === 'CALL_RECORD' ? parseCallRecordMeta(message.extra) : null),
+    [message.msgType, message.extra]
+  );
 
   const resolvedAvatar = useMemo(() => {
     if (message.senderAvatar) return message.senderAvatar;
@@ -259,7 +274,7 @@ export function MessageItem({
           onSelect: () => onEnterMultiSelect(msgId)
         }
       );
-      if (canRecall) {
+      if (canRecall && message.msgType !== 'CALL_RECORD') {
         items.push({
           key: 'recall',
           label: '撤回消息',
@@ -340,7 +355,7 @@ export function MessageItem({
         message.msgType === 'IMAGE' || message.msgType === 'VIDEO' ? ' bubble-media' : ''
       }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}${
         message.msgType === 'E2EE_TEXT' ? ' bubble-e2ee' : ''
-      }`}
+      }${message.msgType === 'CALL_RECORD' ? ' bubble-call' : ''}`}
       title={formatTimeShort(message.createdAt)}
     >
       {message.replyToContent ? (
@@ -451,6 +466,36 @@ export function MessageItem({
           </div>
           <Download size={16} style={{ flexShrink: 0, opacity: 0.8 }} />
         </a>
+      ) : message.msgType === 'CALL_RECORD' ? (
+        <button
+          type="button"
+          className={`call-record-chip${isMine ? ' is-mine' : ''}`}
+          data-call-status={callRecordMeta?.callStatus || ''}
+          data-call-media={callRecordMeta?.mediaType || 'AUDIO'}
+          title={
+            onRedialCall
+              ? `点击再次发起${callRecordMeta?.mediaType === 'VIDEO' ? '视频' : '语音'}通话`
+              : undefined
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            onRedialCall?.(callRecordMeta?.mediaType === 'VIDEO' ? 'VIDEO' : 'AUDIO');
+          }}
+        >
+          {!isMine ? (
+            <span className="call-record-icon">
+              {callRecordMeta?.mediaType === 'VIDEO' ? <Video size={15} /> : <Phone size={15} />}
+            </span>
+          ) : null}
+          <span className="call-record-label tabular">
+            {formatCallRecordLabel(callRecordMeta, isMine, message.content)}
+          </span>
+          {isMine ? (
+            <span className="call-record-icon">
+              {callRecordMeta?.mediaType === 'VIDEO' ? <Video size={15} /> : <Phone size={15} />}
+            </span>
+          ) : null}
+        </button>
       ) : message.msgType === 'E2EE_TEXT' ? (
         <div className="e2ee-body">
           <span className="e2ee-msg-badge" title="双方设备端到端加密消息，服务端与 AI 均不可见">

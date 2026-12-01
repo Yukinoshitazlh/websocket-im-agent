@@ -361,6 +361,9 @@ public class MessageService {
                         dispatchPushToMembers(List.of(fromUserId), WsPacket.of(WsPacketType.RTC_SIGNAL, offlineReject)));
                 return;
             }
+            saveRtcCallOfferSession(payload, fromUserId, toUserId);
+        } else if ("ANSWER".equals(sig)) {
+            markRtcCallAnsweredIfFirst(payload.getCallId(), fromUserId);
         }
 
         WsPacket<RtcSignalPayload> packet = WsPacket.of(WsPacketType.RTC_SIGNAL, payload);
@@ -370,7 +373,180 @@ public class MessageService {
             if ("ANSWER".equals(sig) || "REJECT".equals(sig) || "HANGUP".equals(sig)) {
                 dispatchPushToMembers(List.of(fromUserId), packet);
             }
+            if ("REJECT".equals(sig) || "BUSY".equals(sig) || "HANGUP".equals(sig)) {
+                recordRtcCallEndedIfNeeded(payload, sig);
+            }
         });
+    }
+
+    private void saveRtcCallOfferSession(RtcSignalPayload payload, Long callerId, Long calleeId) {
+        if (payload.getCallId() == null || payload.getCallId().isBlank() || payload.getConversationId() == null) {
+            return;
+        }
+        try {
+            ObjectNode meta = objectMapper.createObjectNode();
+            meta.put("callId", payload.getCallId());
+            meta.put("callerId", callerId);
+            meta.put("calleeId", calleeId);
+            meta.put("conversationId", payload.getConversationId());
+            meta.put("mediaType", "VIDEO".equalsIgnoreCase(payload.getMediaType()) ? "VIDEO" : "AUDIO");
+            meta.put("createdAt", System.currentTimeMillis());
+            meta.put("answeredAt", 0L);
+            redisTemplate.opsForValue().set(
+                    RedisKeys.rtcCallSession(payload.getCallId()),
+                    objectMapper.writeValueAsString(meta),
+                    Duration.ofHours(4));
+        } catch (Exception e) {
+            log.debug("记录 RTC 通话会话元数据失败: callId={}, err={}", payload.getCallId(), e.getMessage());
+        }
+    }
+
+    private void markRtcCallAnsweredIfFirst(String callId, Long answerUserId) {
+        if (callId == null || callId.isBlank()) {
+            return;
+        }
+        String key = RedisKeys.rtcCallSession(callId);
+        try {
+            String raw = redisTemplate.opsForValue().get(key);
+            if (raw == null || raw.isBlank()) {
+                return;
+            }
+            ObjectNode meta = (ObjectNode) objectMapper.readTree(raw);
+            long answeredAt = meta.path("answeredAt").asLong(0L);
+            long calleeId = meta.path("calleeId").asLong(0L);
+            // 仅在被叫首次接听时记录接通时刻，后续屏幕共享 RENEGOTIATE 的 ANSWER 不覆盖接通时间
+            if (answeredAt == 0L && calleeId == answerUserId) {
+                meta.put("answeredAt", System.currentTimeMillis());
+                redisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(meta), Duration.ofHours(4));
+            }
+        } catch (Exception e) {
+            log.debug("更新 RTC 通话接通时间失败: callId={}, err={}", callId, e.getMessage());
+        }
+    }
+
+    private void recordRtcCallEndedIfNeeded(RtcSignalPayload payload, String endSignal) {
+        String callId = payload.getCallId();
+        if (callId == null || callId.isBlank()) {
+            return;
+        }
+        String sessionKey = RedisKeys.rtcCallSession(callId);
+        String raw = redisTemplate.opsForValue().get(sessionKey);
+        if (raw == null || raw.isBlank()) {
+            return;
+        }
+        Boolean acquired = redisTemplate.opsForValue().setIfAbsent(
+                RedisKeys.rtcCallRecordLock(callId), "1", Duration.ofHours(24));
+        if (Boolean.FALSE.equals(acquired)) {
+            return;
+        }
+        try {
+            JsonNode meta = objectMapper.readTree(raw);
+            Long convId = meta.path("conversationId").asLong(0L);
+            Long callerId = meta.path("callerId").asLong(0L);
+            Long calleeId = meta.path("calleeId").asLong(0L);
+            String mediaType = "VIDEO".equalsIgnoreCase(meta.path("mediaType").asText("AUDIO")) ? "VIDEO" : "AUDIO";
+            long answeredAt = meta.path("answeredAt").asLong(0L);
+            if (convId <= 0L || callerId <= 0L || calleeId <= 0L) {
+                return;
+            }
+
+            String callStatus;
+            int durationSec = 0;
+            String plainContent;
+            if (answeredAt > 0L) {
+                callStatus = "COMPLETED";
+                durationSec = Math.max(1, (int) Math.round((System.currentTimeMillis() - answeredAt) / 1000.0));
+                plainContent = "通话时长 " + formatCallDuration(durationSec);
+            } else if ("REJECT".equals(endSignal)) {
+                callStatus = "REJECTED";
+                plainContent = "已拒绝";
+            } else if ("BUSY".equals(endSignal)) {
+                callStatus = "BUSY";
+                plainContent = "对方忙线中";
+            } else if ("呼叫超时".equals(payload.getReason())) {
+                callStatus = "MISSED";
+                plainContent = "对方无应答";
+            } else {
+                callStatus = "CANCELLED";
+                plainContent = "已取消";
+            }
+
+            ObjectNode extraNode = objectMapper.createObjectNode();
+            extraNode.put("callId", callId);
+            extraNode.put("mediaType", mediaType);
+            extraNode.put("callStatus", callStatus);
+            extraNode.put("durationSec", durationSec);
+            extraNode.put("callerId", String.valueOf(callerId));
+            extraNode.put("calleeId", String.valueOf(calleeId));
+            String extraJson = objectMapper.writeValueAsString(extraNode);
+
+            String clientMsgId = "call-rec-" + callId;
+            String storedContent = encryptForStorage("CALL_RECORD", plainContent);
+            String convPreview = "VIDEO".equals(mediaType) ? "[视频通话]" : "[语音通话]";
+
+            ImMessage saved;
+            try {
+                saved = transactionTemplate.execute(status -> {
+                    Long seq = seqGeneratorService.nextSeq(convId);
+                    ImMessage msg = new ImMessage();
+                    msg.setConversationId(convId);
+                    msg.setSenderId(callerId);
+                    msg.setClientMsgId(clientMsgId);
+                    msg.setSeq(seq);
+                    msg.setMsgType("CALL_RECORD");
+                    msg.setContent(storedContent);
+                    msg.setExtra(extraJson);
+                    msg.setStatus(1);
+                    messageMapper.insert(msg);
+
+                    conversationMapper.updateLastMessage(convId, seq, msg.getId(), convPreview);
+                    return msg;
+                });
+            } catch (DuplicateKeyException e) {
+                log.debug("通话记录已存在，跳过重复落库: callId={}", callId);
+                return;
+            }
+            if (saved == null) {
+                return;
+            }
+
+            String callerNickname = userService.getNicknameCached(callerId);
+            String callerAvatar = userService.getAvatarCached(callerId);
+            List<Long> memberIds = List.of(callerId, calleeId);
+            ChatPushPayload pushPayload = ChatPushPayload.builder()
+                    .msgId(saved.getId())
+                    .conversationId(convId)
+                    .senderId(callerId)
+                    .senderNickname(callerNickname)
+                    .senderAvatar(callerAvatar)
+                    .clientMsgId(clientMsgId)
+                    .seq(saved.getSeq())
+                    .msgType("CALL_RECORD")
+                    .content(plainContent)
+                    .extra(extraJson)
+                    .status(1)
+                    .createdAt(System.currentTimeMillis())
+                    .build();
+
+            unreadService.incrementUnreadForMembers(convId, callerId, memberIds);
+            unreadService.clearSenderUnreadFast(callerId, convId);
+            dispatchPushToMembers(memberIds, WsPacket.of(WsPacketType.CHAT_PUSH, pushPayload));
+        } catch (Exception e) {
+            log.warn("落库通话记录消息失败: callId={}, err={}", callId, e.getMessage());
+        } finally {
+            redisTemplate.delete(sessionKey);
+        }
+    }
+
+    private static String formatCallDuration(int totalSeconds) {
+        int safe = Math.max(0, totalSeconds);
+        int hours = safe / 3600;
+        int minutes = (safe % 3600) / 60;
+        int seconds = safe % 60;
+        if (hours > 0) {
+            return String.format("%d:%02d:%02d", hours, minutes, seconds);
+        }
+        return String.format("%02d:%02d", minutes, seconds);
     }
 
     /**
@@ -451,6 +627,9 @@ public class MessageService {
         }
         if (!userId.equals(msg.getSenderId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "只能撤回自己发送的消息");
+        }
+        if ("CALL_RECORD".equals(msg.getMsgType())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "通话记录消息不可撤回");
         }
         if (Integer.valueOf(2).equals(msg.getStatus())) {
             return;
@@ -826,6 +1005,9 @@ public class MessageService {
         }
         if ("FORWARD_BUNDLE".equals(msgType)) {
             return "[聊天记录] " + (content.length() > 36 ? content.substring(0, 36) : content);
+        }
+        if ("CALL_RECORD".equals(msgType)) {
+            return "[通话] " + (content == null ? "" : content);
         }
         return content.length() > 60 ? content.substring(0, 60) + "..." : content;
     }

@@ -608,10 +608,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
                   : incoming.msgType === 'VIDEO'
                     ? '[视频]'
                     : incoming.msgType === 'FILE'
-                ? `[文件] ${incoming.content}`
-                : incoming.msgType === 'FORWARD_BUNDLE'
-                  ? '[合并转发聊天记录]'
-                  : incoming.content.slice(0, 80);
+                  ? `[文件] ${incoming.content}`
+                  : incoming.msgType === 'CALL_RECORD'
+                    ? `[通话] ${incoming.content}`
+                    : incoming.msgType === 'FORWARD_BUNDLE'
+                      ? '[合并转发聊天记录]'
+                      : incoming.content.slice(0, 80);
           showDesktopNotification({
             title: conv?.type === 2 ? `${conv.title} · ${incoming.senderNickname}` : incoming.senderNickname,
             body: bodyPreview,

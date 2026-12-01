@@ -28,6 +28,16 @@ public final class RedisKeys {
         return "im:upload:chunk:" + uploadId;
     }
 
+    /** WebRTC 1v1 通话会话状态（用于服务端权威计算通话时长与结果）：im:rtc:call:{callId} */
+    public static String rtcCallSession(String callId) {
+        return "im:rtc:call:" + callId;
+    }
+
+    /** WebRTC 通话记录落库幂等锁（防双端同时挂断重复写入）：im:rtc:call:rec:{callId} */
+    public static String rtcCallRecordLock(String callId) {
+        return "im:rtc:call:rec:" + callId;
+    }
+
     /** 会话级严格递增序列号：im:seq:conv:{conversationId} */
     public static String conversationSeq(Long conversationId) {
         return "im:seq:conv:" + conversationId;
