@@ -19,6 +19,8 @@ public class ImFileObject {
     private String storageType;
     private String objectKey;
     private String url;
+    private String thumbnailUrl;
+    private Integer durationSec;
     private Long uploaderId;
     private LocalDateTime createdAt;
 }

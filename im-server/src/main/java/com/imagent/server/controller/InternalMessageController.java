@@ -5,6 +5,7 @@ import com.imagent.common.protocol.payload.ServerAckPayload;
 import com.imagent.server.dto.InternalAgentReplyRequest;
 import com.imagent.server.dto.InternalChatSendRequest;
 import com.imagent.server.dto.InternalMsgAckRequest;
+import com.imagent.server.dto.InternalRtcSignalRequest;
 import com.imagent.server.dto.InternalTypingRequest;
 import com.imagent.server.service.MessageService;
 import jakarta.validation.Valid;
@@ -43,6 +44,12 @@ public class InternalMessageController {
     @PostMapping("/typing")
     public Result<Void> typing(@Valid @RequestBody InternalTypingRequest request) {
         messageService.broadcastTyping(request.getUserId(), request.getConversationId(), Boolean.TRUE.equals(request.getTyping()));
+        return Result.ok();
+    }
+
+    @PostMapping("/rtc-signal")
+    public Result<Void> rtcSignal(@Valid @RequestBody InternalRtcSignalRequest request) {
+        messageService.relayRtcSignal(request.getFromUserId(), request.getPayload());
         return Result.ok();
     }
 }

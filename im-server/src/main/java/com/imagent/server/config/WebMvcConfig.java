@@ -33,7 +33,9 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         "/api/auth/email-code",
                         "/api/auth/register",
                         "/api/auth/login",
+                        "/api/auth/refresh",
                         "/api/auth/password-reset/**",
+                        "/api/push/vapid-public-key",
                         "/api/health/**"
                 );
     }

@@ -30,9 +30,9 @@ public class GatewayPushConsumer {
             boolean forceLogout = event.getPacket().getType() == WsPacketType.FORCE_LOGOUT;
             for (Long userId : event.getTargetUserIds()) {
                 if (forceLogout) {
-                    channelManager.forceDisconnect(userId, jsonFrame);
+                    channelManager.forceDisconnect(userId, event.getTargetDeviceId(), jsonFrame);
                 } else {
-                    channelManager.pushToUser(userId, jsonFrame);
+                    channelManager.pushToUser(userId, jsonFrame, event.getTargetDeviceId(), event.getExcludeDeviceId());
                 }
             }
         } catch (Exception e) {

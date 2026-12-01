@@ -6,24 +6,40 @@ import com.imagent.agent.engine.AgentTool;
 import com.imagent.agent.engine.AgentToolContext;
 import com.imagent.agent.entity.ChatHistorySnippet;
 import com.imagent.agent.mapper.ConversationReadMapper;
-import lombok.RequiredArgsConstructor;
+import com.imagent.common.security.SecretCryptoUtil;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 /**
  * 权限隔离群聊记忆检索工具（只读工具，无需审批）
- * 安全关键点：查询范围强制取自可信上下文 context.getConversationId()，
- * 绝不采信大模型 Prompt 传入的 conversationId，防止提示词注入导致跨群越权泄漏隐私。
+ * 安全关键点：
+ * 1. 查询范围强制取自可信上下文 context.getConversationId()，绝不采信 Prompt 传入的 conversationId；
+ * 2. 自动透明解密服务端静态加密消息（ENC1:...），并严格跳过端到端加密消息（E2EE_TEXT）。
  */
 @Component
-@RequiredArgsConstructor
 public class SearchChatHistoryTool implements AgentTool {
 
     private final ConversationReadMapper conversationReadMapper;
     private final ObjectMapper objectMapper;
+    private String messageEncryptionKey = "";
+
+    public SearchChatHistoryTool(ConversationReadMapper conversationReadMapper, ObjectMapper objectMapper) {
+        this.conversationReadMapper = conversationReadMapper;
+        this.objectMapper = objectMapper;
+    }
+
+    @Autowired(required = false)
+    public void configureEncryptionKey(
+            @Value("${IM_MSG_ENC_KEY:}") String encKey,
+            @Value("${JWT_SECRET:im-agent-local-dev-jwt-secret-key-32bytes!}") String jwtSecret) {
+        this.messageEncryptionKey = (encKey != null && !encKey.isBlank()) ? encKey.trim() : jwtSecret;
+    }
 
     @Override
     public String name() {
@@ -76,12 +92,34 @@ public class SearchChatHistoryTool implements AgentTool {
                 ? conversationReadMapper.selectRecentMessages(context.getConversationId(), limit)
                 : conversationReadMapper.searchMessagesByKeyword(context.getConversationId(), keyword, limit);
 
-        if (rows.isEmpty()) {
+        // 若开启了服务端静态加密导致 SQL LIKE 未命中，回退拉取近期消息解密后在内存匹配
+        if (!keyword.isEmpty() && (rows == null || rows.isEmpty())) {
+            List<ChatHistorySnippet> recent = conversationReadMapper.selectRecentMessages(context.getConversationId(), 200);
+            if (recent != null && !recent.isEmpty()) {
+                String kwLower = keyword.toLowerCase(Locale.ROOT);
+                rows = recent.stream()
+                        .filter(r -> !"E2EE_TEXT".equals(r.getMsgType()))
+                        .filter(r -> decryptContent(r).toLowerCase(Locale.ROOT).contains(kwLower))
+                        .limit(limit)
+                        .collect(Collectors.toList());
+            }
+        }
+
+        if (rows == null || rows.isEmpty()) {
             return keyword.isEmpty() ? "当前会话暂无历史消息。" : ("在当前会话中未检索到包含「" + keyword + "」的历史消息。");
         }
         Collections.reverse(rows);
         return rows.stream()
-                .map(r -> String.format("[#%d %s]: %s", r.getSeq(), r.getSenderNickname(), r.getContent()))
+                .map(r -> String.format("[#%d %s]: %s", r.getSeq(), r.getSenderNickname(),
+                        "E2EE_TEXT".equals(r.getMsgType()) ? "[端到端加密消息，AI 不可见]" : decryptContent(r)))
                 .collect(Collectors.joining("\n"));
+    }
+
+    private String decryptContent(ChatHistorySnippet snippet) {
+        String raw = snippet.getContent() == null ? "" : snippet.getContent();
+        if (messageEncryptionKey == null || messageEncryptionKey.isBlank()) {
+            return raw;
+        }
+        return SecretCryptoUtil.decryptAtRest(raw, messageEncryptionKey);
     }
 }

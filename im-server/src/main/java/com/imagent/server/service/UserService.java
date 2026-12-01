@@ -11,6 +11,7 @@ import com.imagent.server.config.ServerSecurityProperties;
 import com.imagent.server.dto.AuthResponse;
 import com.imagent.server.dto.ChangePasswordRequest;
 import com.imagent.server.dto.LoginRequest;
+import com.imagent.server.dto.RefreshTokenRequest;
 import com.imagent.server.dto.RegisterRequest;
 import com.imagent.server.dto.ResetPasswordRequest;
 import com.imagent.server.dto.SendEmailCodeVO;
@@ -19,7 +20,7 @@ import com.imagent.server.dto.UpdateProfileRequest;
 import com.imagent.server.dto.UserProfileVO;
 import com.imagent.server.entity.ImUser;
 import com.imagent.server.mapper.ImUserMapper;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -31,7 +32,6 @@ import java.util.Objects;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class UserService {
 
     private static final Duration PROFILE_CACHE_TTL = Duration.ofMinutes(30);
@@ -44,6 +44,30 @@ public class UserService {
     private final TokenVersionService tokenVersionService;
     private final MessagePushHelper messagePushHelper;
     private final ServerSecurityProperties securityProperties;
+    private DeviceSessionService deviceSessionService;
+
+    public UserService(ImUserMapper userMapper,
+                       BCryptPasswordEncoder passwordEncoder,
+                       JwtTokenUtil jwtTokenUtil,
+                       StringRedisTemplate redisTemplate,
+                       AuthSecurityService authSecurityService,
+                       TokenVersionService tokenVersionService,
+                       MessagePushHelper messagePushHelper,
+                       ServerSecurityProperties securityProperties) {
+        this.userMapper = userMapper;
+        this.passwordEncoder = passwordEncoder;
+        this.jwtTokenUtil = jwtTokenUtil;
+        this.redisTemplate = redisTemplate;
+        this.authSecurityService = authSecurityService;
+        this.tokenVersionService = tokenVersionService;
+        this.messagePushHelper = messagePushHelper;
+        this.securityProperties = securityProperties;
+    }
+
+    @Autowired(required = false)
+    public void setDeviceSessionService(DeviceSessionService deviceSessionService) {
+        this.deviceSessionService = deviceSessionService;
+    }
 
     public AuthResponse register(RegisterRequest req, String clientIp) {
         ServerSecurityProperties.AuthPolicy auth = securityProperties.getAuth();
@@ -85,6 +109,18 @@ public class UserService {
         userMapper.insert(user);
 
         tokenVersionService.cacheState(user.getId(), 1, 1);
+        if (deviceSessionService != null && req.getDeviceId() != null && !req.getDeviceId().isBlank()) {
+            DeviceSessionService.IssuedSession issued = deviceSessionService.issueOrReplaceSession(
+                    user.getId(), req.getDeviceId(), req.getPlatform(), req.getDeviceName(), clientIp);
+            String token = jwtTokenUtil.generateToken(user.getId(), user.getUsername(), 1, issued.deviceId(), issued.platform());
+            return AuthResponse.builder()
+                    .token(token)
+                    .refreshToken(issued.refreshToken())
+                    .deviceId(issued.deviceId())
+                    .platform(issued.platform())
+                    .user(toVO(user, true))
+                    .build();
+        }
         String token = jwtTokenUtil.generateToken(user.getId(), user.getUsername(), 1);
         return AuthResponse.builder()
                 .token(token)
@@ -120,7 +156,25 @@ public class UserService {
         }
 
         authSecurityService.clearLoginFailures(account);
-        // 重复登录单点会话控制：递增 token_version 立即作废旧端 JWT，并主动通知旧网关踢下线旧连接
+
+        // 多端模式（客户端上报 deviceId）：同端互斥 + 跨端共存 + 签发 Refresh Token
+        if (deviceSessionService != null && req.getDeviceId() != null && !req.getDeviceId().isBlank()) {
+            int currentVersion = user.getTokenVersion() == null ? 1 : user.getTokenVersion();
+            tokenVersionService.cacheState(user.getId(), currentVersion, 1);
+            DeviceSessionService.IssuedSession issued = deviceSessionService.issueOrReplaceSession(
+                    user.getId(), req.getDeviceId(), req.getPlatform(), req.getDeviceName(), clientIp);
+            String token = jwtTokenUtil.generateToken(
+                    user.getId(), user.getUsername(), currentVersion, issued.deviceId(), issued.platform());
+            return AuthResponse.builder()
+                    .token(token)
+                    .refreshToken(issued.refreshToken())
+                    .deviceId(issued.deviceId())
+                    .platform(issued.platform())
+                    .user(toVO(user, true))
+                    .build();
+        }
+
+        // 向后兼容旧客户端单端登录：递增 token_version 立即作废旧端 JWT，并主动通知旧网关踢下线旧连接
         int nextVersion = (user.getTokenVersion() == null ? 1 : user.getTokenVersion()) + 1;
         ImUser versionUpdate = new ImUser();
         versionUpdate.setId(user.getId());
@@ -144,6 +198,32 @@ public class UserService {
         String token = jwtTokenUtil.generateToken(user.getId(), user.getUsername(), nextVersion);
         return AuthResponse.builder()
                 .token(token)
+                .user(toVO(user, true))
+                .build();
+    }
+
+    /**
+     * 双 Token 无感续期：轮换 Refresh Token 并签发新的短效 Access Token
+     */
+    public AuthResponse refreshSession(RefreshTokenRequest req, String clientIp) {
+        if (deviceSessionService == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "设备会话服务未初始化");
+        }
+        DeviceSessionService.RotatedSession rotated = deviceSessionService.rotateRefreshToken(
+                req.getRefreshToken(), req.getDeviceId(), clientIp);
+        ImUser user = userMapper.selectById(rotated.userId());
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "账号不可用，请重新登录");
+        }
+        int tv = user.getTokenVersion() == null ? 1 : user.getTokenVersion();
+        tokenVersionService.cacheState(user.getId(), tv, 1);
+        String newAccessToken = jwtTokenUtil.generateToken(
+                user.getId(), user.getUsername(), tv, rotated.deviceId(), rotated.platform());
+        return AuthResponse.builder()
+                .token(newAccessToken)
+                .refreshToken(rotated.newRefreshToken())
+                .deviceId(rotated.deviceId())
+                .platform(rotated.platform())
                 .user(toVO(user, true))
                 .build();
     }
@@ -319,6 +399,9 @@ public class UserService {
         userMapper.updateById(update);
 
         tokenVersionService.cacheState(user.getId(), nextVersion, 1);
+        if (deviceSessionService != null) {
+            deviceSessionService.revokeAllDevices(user.getId());
+        }
         authSecurityService.clearLoginFailures(email);
         if (user.getUsername() != null) {
             authSecurityService.clearLoginFailures(user.getUsername());
@@ -359,6 +442,9 @@ public class UserService {
         user.setTokenVersion(nextVersion);
         int status = user.getStatus() == null ? 1 : user.getStatus();
         tokenVersionService.cacheState(userId, nextVersion, status);
+        if (deviceSessionService != null) {
+            deviceSessionService.revokeAllDevices(userId);
+        }
 
         // 通知网关断开该用户所有旧 WebSocket 连接
         WsPacket<Map<String, Object>> forceLogout = WsPacket.of(
@@ -367,6 +453,21 @@ public class UserService {
         );
         messagePushHelper.pushAsync(List.of(userId), forceLogout);
 
+        String currentDeviceId = com.imagent.server.common.UserContext.getDeviceId();
+        String currentPlatform = com.imagent.server.common.UserContext.getPlatform();
+        if (deviceSessionService != null && currentDeviceId != null && !currentDeviceId.isBlank()) {
+            DeviceSessionService.IssuedSession issued = deviceSessionService.issueOrReplaceSession(
+                    userId, currentDeviceId, currentPlatform, null, "");
+            String refreshedToken = jwtTokenUtil.generateToken(
+                    userId, user.getUsername(), nextVersion, issued.deviceId(), issued.platform());
+            return AuthResponse.builder()
+                    .token(refreshedToken)
+                    .refreshToken(issued.refreshToken())
+                    .deviceId(issued.deviceId())
+                    .platform(issued.platform())
+                    .user(toVO(user, true))
+                    .build();
+        }
         String refreshedToken = jwtTokenUtil.generateToken(userId, user.getUsername(), nextVersion);
         return AuthResponse.builder()
                 .token(refreshedToken)

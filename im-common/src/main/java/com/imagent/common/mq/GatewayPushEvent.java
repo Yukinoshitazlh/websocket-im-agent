@@ -19,5 +19,9 @@ import java.util.List;
 public class GatewayPushEvent {
     private String targetNodeId;
     private List<Long> targetUserIds;
+    /** 可选：精准投递或踢下线某一台指定设备；为空时向用户全部在线设备投递/踢下线 */
+    private String targetDeviceId;
+    /** 可选：多端同步时跳过源设备自身，避免重复推送 */
+    private String excludeDeviceId;
     private WsPacket<?> packet;
 }

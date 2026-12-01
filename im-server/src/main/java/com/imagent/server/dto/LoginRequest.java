@@ -15,6 +15,11 @@ public class LoginRequest {
     private String captchaId;
     private String captchaCode;
 
+    /** 多端设备标识（桌面/Web/移动端跨端共存，同端互斥） */
+    private String deviceId;
+    private String platform;
+    private String deviceName;
+
     public String resolveLoginAccount() {
         if (account != null && !account.isBlank()) {
             return account.trim();

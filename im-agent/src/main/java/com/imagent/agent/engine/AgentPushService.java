@@ -48,18 +48,24 @@ public class AgentPushService {
             return;
         }
 
-        Map<String, List<Long>> nodeToUsers = new HashMap<>();
+        Map<String, java.util.Set<Long>> nodeToUsers = new HashMap<>();
         for (int i = 0; i < memberIds.size(); i++) {
-            String nodeId = nodeIds.get(i);
-            if (nodeId != null && !nodeId.isBlank()) {
-                nodeToUsers.computeIfAbsent(nodeId, k -> new ArrayList<>()).add(memberIds.get(i));
+            String rawNodes = nodeIds.get(i);
+            if (rawNodes == null || rawNodes.isBlank()) {
+                continue;
+            }
+            for (String part : rawNodes.split(",")) {
+                String nodeId = part.trim();
+                if (!nodeId.isEmpty()) {
+                    nodeToUsers.computeIfAbsent(nodeId, k -> new java.util.LinkedHashSet<>()).add(memberIds.get(i));
+                }
             }
         }
 
-        nodeToUsers.forEach((nodeId, userIds) -> {
+        nodeToUsers.forEach((nodeId, userSet) -> {
             GatewayPushEvent event = GatewayPushEvent.builder()
                     .targetNodeId(nodeId)
-                    .targetUserIds(userIds)
+                    .targetUserIds(new ArrayList<>(userSet))
                     .packet(packet)
                     .build();
             rabbitTemplate.convertAndSend(MqConstants.PUSH_EXCHANGE, nodeId, event);

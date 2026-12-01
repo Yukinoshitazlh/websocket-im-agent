@@ -340,14 +340,27 @@ public class AuthSecurityService {
     }
 
     /**
-     * 签发 30 秒一次性 WebSocket 握手票据
+     * 签发 30 秒一次性 WebSocket 握手票据（兼容无设备参数与多端 deviceId|platform|deviceName）
      */
     public WsTicketVO issueWsTicket(Long userId) {
+        return issueWsTicket(userId, null, null, null);
+    }
+
+    public WsTicketVO issueWsTicket(Long userId, String deviceId, String platform, String deviceName) {
         byte[] randomBytes = new byte[24];
         RANDOM.nextBytes(randomBytes);
         String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
         long ttl = Math.max(10L, securityProperties.getAuth().getWsTicketTtlSeconds());
-        redisTemplate.opsForValue().set(RedisKeys.wsTicket(ticket), String.valueOf(userId), Duration.ofSeconds(ttl));
+        String ticketValue = String.valueOf(userId);
+        if (deviceId != null && !deviceId.isBlank()) {
+            String safePlatform = (platform == null || platform.isBlank()) ? "WEB" : platform.trim().toUpperCase(Locale.ROOT);
+            String safeName = (deviceName == null ? "" : deviceName.trim().replace("|", " "));
+            if (safeName.length() > 64) {
+                safeName = safeName.substring(0, 64);
+            }
+            ticketValue = userId + "|" + deviceId.trim().replace("|", "") + "|" + safePlatform + "|" + safeName;
+        }
+        redisTemplate.opsForValue().set(RedisKeys.wsTicket(ticket), ticketValue, Duration.ofSeconds(ttl));
         return WsTicketVO.builder()
                 .ticket(ticket)
                 .expireSeconds(ttl)

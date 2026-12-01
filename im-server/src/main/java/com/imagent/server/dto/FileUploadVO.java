@@ -19,5 +19,7 @@ public class FileUploadVO {
     private Long fileSize;
     private String storageType;
     private String url;
+    private String thumbnailUrl;
+    private Integer durationSec;
     private boolean instantHit;
 }

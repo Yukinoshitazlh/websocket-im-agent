@@ -12,13 +12,17 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 
 /**
- * 统一跨网关在线推送器：通过 Redis MGET 按网关节点聚合投递 RabbitMQ Direct Exchange，
- * 并卸载至专用平台线程池避免 JDK 21 虚拟线程在 amqp-client 同步锁上的载体固定（Carrier Pinning）。
+ * 统一跨网关多端在线推送器：
+ * 1. 支持多端用户跨不同网关节点同时在线（im:route:user:{uid} 存逗号分隔节点列表）；
+ * 2. 支持单设备精准定向推送/踢下线（pushToDeviceSync）；
+ * 3. 卸载至专用平台线程池避免 JDK 21 虚拟线程在 amqp-client 同步锁上的载体固定（Carrier Pinning）。
  */
 @Slf4j
 @Component
@@ -54,26 +58,76 @@ public class MessagePushHelper {
             return;
         }
         List<String> routeKeys = memberIds.stream().map(RedisKeys::userRoute).toList();
-        List<String> nodeIds = redisTemplate.opsForValue().multiGet(routeKeys);
-        if (nodeIds == null) {
+        List<String> nodeEntries = redisTemplate.opsForValue().multiGet(routeKeys);
+        if (nodeEntries == null) {
             return;
         }
 
-        Map<String, List<Long>> nodeToUsers = new HashMap<>();
+        Map<String, Set<Long>> nodeToUsers = new HashMap<>();
         for (int i = 0; i < memberIds.size(); i++) {
-            String nodeId = nodeIds.get(i);
-            if (nodeId != null && !nodeId.isBlank()) {
-                nodeToUsers.computeIfAbsent(nodeId, k -> new ArrayList<>()).add(memberIds.get(i));
+            String rawNodes = nodeEntries.get(i);
+            if (rawNodes == null || rawNodes.isBlank()) {
+                continue;
+            }
+            for (String part : rawNodes.split(",")) {
+                String nodeId = part.trim();
+                if (!nodeId.isEmpty()) {
+                    nodeToUsers.computeIfAbsent(nodeId, k -> new LinkedHashSet<>()).add(memberIds.get(i));
+                }
             }
         }
 
-        nodeToUsers.forEach((nodeId, userIds) -> {
+        nodeToUsers.forEach((nodeId, userSet) -> {
             GatewayPushEvent event = GatewayPushEvent.builder()
                     .targetNodeId(nodeId)
-                    .targetUserIds(userIds)
+                    .targetUserIds(new ArrayList<>(userSet))
                     .packet(packet)
                     .build();
             rabbitTemplate.convertAndSend(MqConstants.PUSH_EXCHANGE, nodeId, event);
         });
+    }
+
+    /**
+     * 精准向用户的某一台指定设备投递信令（用于同端顶号或设备管理单独踢下线）
+     */
+    public void pushToDeviceSync(Long userId, String deviceId, WsPacket<?> packet) {
+        if (userId == null || deviceId == null || deviceId.isBlank()) {
+            return;
+        }
+        try {
+            Object raw = redisTemplate.opsForHash().get(RedisKeys.userDeviceRoutes(userId), deviceId);
+            if (raw != null) {
+                String str = String.valueOf(raw);
+                String nodeId = str.contains("|") ? str.substring(0, str.indexOf('|')).trim() : str.trim();
+                if (!nodeId.isEmpty()) {
+                    GatewayPushEvent event = GatewayPushEvent.builder()
+                            .targetNodeId(nodeId)
+                            .targetUserIds(List.of(userId))
+                            .targetDeviceId(deviceId)
+                            .packet(packet)
+                            .build();
+                    rabbitTemplate.convertAndSend(MqConstants.PUSH_EXCHANGE, nodeId, event);
+                    return;
+                }
+            }
+            // 兜底：若 Hash 中未命中，则向该用户当前全部活跃网关节点广播带 targetDeviceId 的事件
+            String rawNodes = redisTemplate.opsForValue().get(RedisKeys.userRoute(userId));
+            if (rawNodes != null && !rawNodes.isBlank()) {
+                for (String part : rawNodes.split(",")) {
+                    String nodeId = part.trim();
+                    if (!nodeId.isEmpty()) {
+                        GatewayPushEvent event = GatewayPushEvent.builder()
+                                .targetNodeId(nodeId)
+                                .targetUserIds(List.of(userId))
+                                .targetDeviceId(deviceId)
+                                .packet(packet)
+                                .build();
+                        rabbitTemplate.convertAndSend(MqConstants.PUSH_EXCHANGE, nodeId, event);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("精准投递单设备信令失败: userId={}, deviceId={}, err={}", userId, deviceId, e.getMessage());
+        }
     }
 }

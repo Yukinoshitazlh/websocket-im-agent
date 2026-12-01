@@ -5,9 +5,12 @@ import {
   Copy,
   Download,
   FileText,
+  Lock,
   MessageSquareText,
+  Mic,
   MoreHorizontal,
   Pin,
+  RefreshCw,
   Reply,
   Undo2
 } from 'lucide-react';
@@ -56,6 +59,7 @@ export interface MessageItemProps {
   onJumpToMsgId: (msgId: string) => void;
   onPreviewImage: (url: string) => void;
   onCopiedToast: (text: string) => void;
+  onRetryOutbox?: (clientMsgId: string) => void;
 }
 
 export function MessageItem({
@@ -82,7 +86,8 @@ export function MessageItem({
   onOpenProfile,
   onJumpToMsgId,
   onPreviewImage,
-  onCopiedToast
+  onCopiedToast,
+  onRetryOutbox
 }: MessageItemProps) {
   const isAi = message.msgType === 'AGENT_TEXT' || message.senderId === '10000';
   const isRecalled = message.status === 2;
@@ -332,8 +337,10 @@ export function MessageItem({
       className={`bubble${isMine ? ' bubble-mine' : ''}${isAi ? ' bubble-ai' : ''}${
         message.localStatus === 'failed' ? ' bubble-error' : ''
       }${
-        message.msgType === 'IMAGE' ? ' bubble-media' : ''
-      }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}`}
+        message.msgType === 'IMAGE' || message.msgType === 'VIDEO' ? ' bubble-media' : ''
+      }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}${
+        message.msgType === 'E2EE_TEXT' ? ' bubble-e2ee' : ''
+      }`}
       title={formatTimeShort(message.createdAt)}
     >
       {message.replyToContent ? (
@@ -375,7 +382,7 @@ export function MessageItem({
       ) : message.msgType === 'IMAGE' ? (
         <div className="image-wrap">
           <img
-            src={resolveAssetUrl(fileMeta?.url || message.content)}
+            src={resolveAssetUrl(fileMeta?.thumbnailUrl || fileMeta?.url || message.content)}
             alt={fileMeta?.fileName || '图片'}
             className="msg-image"
             loading="lazy"
@@ -385,6 +392,36 @@ export function MessageItem({
             }}
           />
           {demoMode && fileMeta?.instantHit ? <div className="media-tag">SHA-256 秒传</div> : null}
+        </div>
+      ) : message.msgType === 'AUDIO' ? (
+        <div className="audio-card" onClick={(e) => e.stopPropagation()}>
+          <div className="audio-head">
+            <Mic size={14} />
+            <span>语音消息</span>
+            {fileMeta?.durationSec ? <span className="tabular">{fileMeta.durationSec}&quot;</span> : null}
+          </div>
+          <audio
+            controls
+            preload="metadata"
+            src={resolveAssetUrl(fileMeta?.url)}
+            className="msg-audio"
+          />
+        </div>
+      ) : message.msgType === 'VIDEO' ? (
+        <div className="video-wrap" onClick={(e) => e.stopPropagation()}>
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            src={resolveAssetUrl(fileMeta?.url)}
+            className="msg-video"
+          />
+          {fileMeta?.fileName ? (
+            <div className="video-caption">
+              <span>{fileMeta.fileName}</span>
+              {fileMeta.fileSize ? <span className="tabular">{formatFileSize(fileMeta.fileSize)}</span> : null}
+            </div>
+          ) : null}
         </div>
       ) : message.msgType === 'FILE' ? (
         <a
@@ -414,6 +451,13 @@ export function MessageItem({
           </div>
           <Download size={16} style={{ flexShrink: 0, opacity: 0.8 }} />
         </a>
+      ) : message.msgType === 'E2EE_TEXT' ? (
+        <div className="e2ee-body">
+          <span className="e2ee-msg-badge" title="双方设备端到端加密消息，服务端与 AI 均不可见">
+            <Lock size={10} /> 端到端加密
+          </span>
+          <div className="text-body">{message.content}</div>
+        </div>
       ) : isAi ? (
         <div
           className="md-body"
@@ -566,6 +610,23 @@ export function MessageItem({
               </div>
             ) : null}
           </div>
+
+          {isMine && message.localStatus === 'failed' && message.clientMsgId && onRetryOutbox ? (
+            <button
+              type="button"
+              className="outbox-retry-btn"
+              title="发送失败或处于离线发件箱，点击立即重发"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRetryOutbox(message.clientMsgId!);
+              }}
+            >
+              <RefreshCw size={12} />
+              <span>重发</span>
+            </button>
+          ) : isMine && message.localStatus === 'sending' ? (
+            <span className="outbox-sending-tag">发送中...</span>
+          ) : null}
 
           {readStats && !multiSelect ? (
             <button

@@ -31,15 +31,24 @@ public class JwtTokenUtil {
     }
 
     public String generateToken(Long userId, String username, int tokenVersion) {
+        return generateToken(userId, username, tokenVersion, null, null);
+    }
+
+    public String generateToken(Long userId, String username, int tokenVersion, String deviceId, String platform) {
         Instant now = Instant.now();
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("username", username)
                 .claim("tv", tokenVersion)
                 .issuedAt(Date.from(now))
-                .expiration(Date.from(now.plusSeconds(expireSeconds)))
-                .signWith(secretKey)
-                .compact();
+                .expiration(Date.from(now.plusSeconds(expireSeconds)));
+        if (deviceId != null && !deviceId.isBlank()) {
+            builder.claim("did", deviceId.trim());
+        }
+        if (platform != null && !platform.isBlank()) {
+            builder.claim("pf", platform.trim().toUpperCase());
+        }
+        return builder.signWith(secretKey).compact();
     }
 
     public Claims parseAndValidate(String token) {
@@ -53,6 +62,16 @@ public class JwtTokenUtil {
     public Long extractUserId(String token) {
         Claims claims = parseAndValidate(token);
         return Long.valueOf(claims.getSubject());
+    }
+
+    public String extractDeviceId(Claims claims) {
+        Object v = claims.get("did");
+        return v == null ? null : String.valueOf(v);
+    }
+
+    public String extractPlatform(Claims claims) {
+        Object v = claims.get("pf");
+        return v == null ? null : String.valueOf(v);
     }
 
     public int extractTokenVersion(Claims claims) {

@@ -5155,3 +5155,589 @@ body:has(dialog[open]) .auth-shell {
     animation: none !important;
   }
 }
+
+
+/* ==========================================================
+   PulseIM v4.0 — Desktop Titlebar, GPU Power Saving, E2EE,
+   Multi-Device Sessions, Global Search, Voice/Video & WebRTC
+   ========================================================== */
+
+/* 1. 窗口失焦 / 最小化后台 GPU 降频节电 */
+html.is-window-inactive .liquid-bg .blob,
+html.is-window-inactive .brand-pulse,
+html.is-window-inactive .brand-dot,
+html.is-window-inactive .presence-pill.online .dot::after,
+html.is-window-inactive .radar-sweep-beam {
+  animation-play-state: paused !important;
+}
+html.is-window-inactive .liquid-bg {
+  opacity: 0.72;
+}
+
+/* 2. 桌面端无边框原生 Liquid Glass 标题栏 */
+.desktop-titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 0 14px;
+  background: color-mix(in srgb, var(--lg-material-thin) 78%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dt-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.dt-brand svg {
+  color: var(--accent);
+}
+.dt-ver {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+  background: var(--lg-fill-tertiary);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.dt-spacer {
+  flex: 1;
+  height: 100%;
+}
+
+.dt-search-pill {
+  border: 1px solid var(--border);
+  background: var(--lg-fill-quaternary);
+  color: var(--ink-secondary);
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+.dt-search-pill:hover {
+  background: var(--lg-fill-tertiary);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--ink);
+}
+.dt-search-pill kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--lg-fill-tertiary);
+  color: var(--ink-muted);
+}
+
+.dt-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.dt-win-btn {
+  width: 32px;
+  height: 26px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.dt-win-btn:hover {
+  background: var(--lg-fill-tertiary);
+  color: var(--ink);
+}
+.dt-win-btn.close:hover {
+  background: rgba(239, 68, 68, 0.9);
+  color: #fff;
+}
+
+.workbench.has-desktop-titlebar {
+  padding-top: 46px;
+}
+.desktop-auth-offset {
+  padding-top: 36px;
+  min-height: 100vh;
+}
+
+/* 3. 登录设备管理弹窗 */
+.devices-list-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.device-session-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--lg-fill-quaternary);
+  border: 1px solid var(--border);
+  transition: border-color 0.16s, background 0.16s;
+}
+.device-session-card.is-current {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--lg-fill-quaternary));
+}
+.device-session-icon {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--lg-fill-tertiary);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.device-online-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  border: 2px solid var(--surface-strong);
+}
+.device-online-dot.online {
+  background: #1fc46a;
+}
+.device-session-meta {
+  flex: 1;
+  min-width: 0;
+}
+.device-session-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink);
+}
+.device-platform-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--lg-fill-tertiary);
+  color: var(--ink-secondary);
+}
+.device-current-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  color: var(--ok);
+}
+.device-session-sub {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  flex-wrap: wrap;
+}
+.e2ee-fingerprint-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ok) 9%, var(--lg-fill-quaternary));
+  border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
+  color: var(--ok);
+}
+
+/* 4. 全局聚合搜索弹窗 */
+.global-search-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.global-search-results {
+  max-height: 410px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
+}
+.global-search-empty {
+  padding: 36px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+.gs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gs-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  padding: 0 4px;
+}
+.gs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.gs-row {
+  width: 100%;
+  border: 1px solid transparent;
+  background: var(--lg-fill-quaternary);
+  border-radius: 12px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--ink);
+  transition: background 0.14s, border-color 0.14s, transform 0.16s var(--ease-spring);
+}
+.gs-row:hover {
+  background: var(--lg-fill-tertiary);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  transform: translateX(2px);
+}
+.gs-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gs-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gs-row-main strong {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gs-row-main small {
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gs-time {
+  font-size: 11px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.gs-file-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* 5. E2EE 端到端加密开关与消息标识 */
+.e2ee-active-btn {
+  color: var(--ok) !important;
+}
+.bubble-e2ee {
+  border-color: color-mix(in srgb, var(--ok) 36%, rgba(255, 255, 255, 0.7)) !important;
+}
+.e2ee-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.e2ee-msg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ok);
+  opacity: 0.9;
+}
+.bubble-mine .e2ee-msg-badge {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+/* 6. 语音录制控件、音频气泡、视频气泡与大文件上传进度条 */
+.voice-rec-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+}
+.voice-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: ping 1.2s ease-in-out infinite;
+}
+.voice-rec-timer {
+  font-family: var(--font-mono);
+  min-width: 36px;
+}
+.voice-rec-btn {
+  border: none;
+  border-radius: 999px;
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.voice-rec-btn.cancel {
+  background: var(--lg-fill-tertiary);
+  color: var(--ink-secondary);
+}
+.voice-rec-btn.send {
+  background: var(--accent);
+  color: #fff;
+}
+
+.audio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+}
+.audio-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+.msg-audio {
+  width: 240px;
+  max-width: 100%;
+  height: 34px;
+}
+
+.video-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 340px;
+}
+.msg-video {
+  width: 100%;
+  max-height: 260px;
+  border-radius: 14px;
+  background: #000;
+  display: block;
+}
+.video-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 0;
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+
+.upload-progress-bar {
+  padding: 8px 12px;
+  margin-bottom: 6px;
+}
+.upload-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-bottom: 5px;
+}
+.upload-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--lg-fill-tertiary);
+  overflow: hidden;
+}
+.upload-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-grad);
+  transition: width 0.2s var(--ease-out);
+}
+
+/* 7. 离线发件箱重发按钮 */
+.outbox-retry-btn {
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, transform 0.15s;
+}
+.outbox-retry-btn:hover {
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  transform: scale(1.04);
+}
+.outbox-sending-tag {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* 8. WebRTC 1v1 音视频与屏幕共享通话浮层 */
+.rtc-call-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(8, 12, 24, 0.56);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.rtc-call-card {
+  width: min(680px, 94vw);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.rtc-audio-stage {
+  padding: 28px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.rtc-avatar-ring {
+  padding: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.rtc-avatar-ring.pulsing {
+  animation: pop-in 1.4s ease-in-out infinite alternate;
+}
+.rtc-video-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #0b1020;
+}
+.rtc-remote-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.rtc-local-video {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 168px;
+  max-width: 34%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  background: #161d30;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+.rtc-video-overlay-bar {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(10, 15, 28, 0.56);
+  color: #fff;
+  font-size: 12px;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.rtc-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rtc-btn-danger {
+  color: var(--danger) !important;
+}
+.rtc-btn-accept {
+  --lg-accent: #16a34a;
+}

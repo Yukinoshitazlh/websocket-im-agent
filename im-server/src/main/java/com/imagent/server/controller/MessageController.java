@@ -2,6 +2,7 @@ package com.imagent.server.controller;
 
 import com.imagent.common.model.Result;
 import com.imagent.server.common.UserContext;
+import com.imagent.server.dto.GlobalSearchVO;
 import com.imagent.server.dto.MessageVO;
 import com.imagent.server.dto.ReactionGroupVO;
 import com.imagent.server.dto.ToggleReactionRequest;
@@ -47,6 +48,16 @@ public class MessageController {
             @RequestParam String keyword,
             @RequestParam(defaultValue = "30") int limit) {
         return Result.ok(messageService.searchMessages(UserContext.getUserId(), conversationId, keyword, limit));
+    }
+
+    /**
+     * 跨会话全局搜索（一次检索好友、群聊/会话、全部历史消息与文件名）
+     */
+    @GetMapping("/global-search")
+    public Result<GlobalSearchVO> globalSearch(
+            @RequestParam String keyword,
+            @RequestParam(defaultValue = "20") int limit) {
+        return Result.ok(messageService.globalSearch(UserContext.getUserId(), keyword, limit));
     }
 
     /**

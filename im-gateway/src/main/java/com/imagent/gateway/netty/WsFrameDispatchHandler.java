@@ -11,6 +11,7 @@ import com.imagent.common.protocol.payload.AgentApprovalDecisionPayload;
 import com.imagent.common.protocol.payload.AgentCancelPayload;
 import com.imagent.common.protocol.payload.ChatSendPayload;
 import com.imagent.common.protocol.payload.MsgAckPayload;
+import com.imagent.common.protocol.payload.RtcSignalPayload;
 import com.imagent.common.protocol.payload.ServerAckPayload;
 import com.imagent.common.protocol.payload.TypingPayload;
 import io.netty.channel.Channel;
@@ -93,7 +94,8 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
 
             switch (packet.getType()) {
                 case PING -> {
-                    channelManager.renewRoute(userId);
+                    String deviceId = ctx.channel().attr(LocalChannelManager.ATTR_DEVICE_ID).get();
+                    channelManager.renewRoute(userId, deviceId);
                     writePacket(ctx.channel(), WsPacket.of(WsPacketType.PONG, packet.getRequestId(), Map.of()));
                 }
                 case CHAT_SEND -> {
@@ -115,6 +117,10 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                 case AGENT_APPROVAL -> {
                     AgentApprovalDecisionPayload payload = objectMapper.treeToValue(packet.getData(), AgentApprovalDecisionPayload.class);
                     handleAgentApprovalAsync(ctx.channel(), userId, packet.getRequestId(), payload);
+                }
+                case RTC_SIGNAL -> {
+                    RtcSignalPayload payload = objectMapper.treeToValue(packet.getData(), RtcSignalPayload.class);
+                    handleRtcSignalAsync(ctx.channel(), userId, packet.getRequestId(), payload);
                 }
                 default -> writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, packet.getRequestId(),
                         Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "当前阶段暂不支持信令: " + packet.getType())));
@@ -249,6 +255,29 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                 log.error("转发 AGENT_APPROVAL 失败: userId={}, approvalId={}", userId, payload.getApprovalId(), e);
                 writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
                         Map.of("code", ErrorCode.INTERNAL_ERROR.getCode(), "message", "审批提交失败，请重试")));
+            }
+        });
+    }
+
+    private void handleRtcSignalAsync(Channel channel, Long userId, String requestId, RtcSignalPayload payload) {
+        if (payload == null || payload.getToUserId() == null || payload.getSignalType() == null) {
+            return;
+        }
+        businessExecutor.execute(() -> {
+            try {
+                Result<Void> resp = imServerRestClient.post()
+                        .uri("/internal/messages/rtc-signal")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("fromUserId", userId, "payload", payload))
+                        .retrieve()
+                        .body(new ParameterizedTypeReference<>() {});
+                if (resp != null && resp.getCode() != 200) {
+                    writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                            Map.of("code", resp.getCode(), "message", resp.getMessage())));
+                }
+            } catch (Exception e) {
+                log.warn("转发 RTC_SIGNAL 失败: fromUserId={}, toUserId={}, err={}",
+                        userId, payload.getToUserId(), e.getMessage());
             }
         });
     }

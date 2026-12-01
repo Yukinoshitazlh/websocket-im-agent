@@ -51,11 +51,11 @@ public class JwtHandshakeAuthHandler extends ChannelInboundHandlerAdapter {
             return;
         }
 
-        Long userId = null;
+        TicketIdentity identity = null;
         List<String> tickets = decoder.parameters().get("ticket");
         if (tickets != null && !tickets.isEmpty() && !tickets.get(0).isBlank()) {
-            userId = consumeWsTicket(tickets.get(0).trim());
-            if (userId == null) {
+            identity = consumeWsTicket(tickets.get(0).trim());
+            if (identity == null) {
                 log.warn("WebSocket 一次性票据无效或已过期");
                 sendUnauthorized(ctx, request, "Invalid or expired ws ticket");
                 return;
@@ -66,8 +66,8 @@ public class JwtHandshakeAuthHandler extends ChannelInboundHandlerAdapter {
                 sendUnauthorized(ctx, request, "Missing ticket or token");
                 return;
             }
-            userId = verifyLegacyJwt(tokens.get(0).trim());
-            if (userId == null) {
+            identity = verifyLegacyJwt(tokens.get(0).trim());
+            if (identity == null) {
                 sendUnauthorized(ctx, request, "Invalid or expired token");
                 return;
             }
@@ -76,31 +76,50 @@ public class JwtHandshakeAuthHandler extends ChannelInboundHandlerAdapter {
             return;
         }
 
-        ctx.channel().attr(LocalChannelManager.ATTR_USER_ID).set(userId);
+        ctx.channel().attr(LocalChannelManager.ATTR_USER_ID).set(identity.userId());
+        if (identity.deviceId() != null && !identity.deviceId().isBlank()) {
+            ctx.channel().attr(LocalChannelManager.ATTR_DEVICE_ID).set(identity.deviceId());
+        }
+        if (identity.platform() != null && !identity.platform().isBlank()) {
+            ctx.channel().attr(LocalChannelManager.ATTR_PLATFORM).set(identity.platform());
+        }
+        if (identity.deviceName() != null && !identity.deviceName().isBlank()) {
+            ctx.channel().attr(LocalChannelManager.ATTR_DEVICE_NAME).set(identity.deviceName());
+        }
         // 剥离 query 参数，确保后续 WebSocketServerProtocolHandler 精确匹配 /ws
         request.setUri(properties.getWsPath());
         ctx.fireChannelRead(request);
         ctx.pipeline().remove(this);
     }
 
-    private Long consumeWsTicket(String ticket) {
+    private record TicketIdentity(Long userId, String deviceId, String platform, String deviceName) {
+    }
+
+    private TicketIdentity consumeWsTicket(String ticket) {
         try {
-            String rawUserId = redisTemplate.opsForValue().getAndDelete(RedisKeys.wsTicket(ticket));
-            if (rawUserId == null || rawUserId.isBlank()) {
+            String raw = redisTemplate.opsForValue().getAndDelete(RedisKeys.wsTicket(ticket));
+            if (raw == null || raw.isBlank()) {
                 return null;
             }
-            return Long.valueOf(rawUserId);
+            String[] parts = raw.split("\\|", 4);
+            Long userId = Long.valueOf(parts[0].trim());
+            String deviceId = parts.length > 1 ? parts[1].trim() : null;
+            String platform = parts.length > 2 ? parts[2].trim() : "WEB";
+            String deviceName = parts.length > 3 ? parts[3].trim() : "";
+            return new TicketIdentity(userId, deviceId, platform, deviceName);
         } catch (Exception e) {
             log.warn("校验一次性 WS Ticket 失败: {}", e.getMessage());
             return null;
         }
     }
 
-    private Long verifyLegacyJwt(String token) {
+    private TicketIdentity verifyLegacyJwt(String token) {
         try {
             Claims claims = jwtTokenUtil.parseAndValidate(token);
             Long userId = Long.valueOf(claims.getSubject());
             int tokenVersion = jwtTokenUtil.extractTokenVersion(claims);
+            String deviceId = jwtTokenUtil.extractDeviceId(claims);
+            String platform = jwtTokenUtil.extractPlatform(claims);
 
             String cachedState = redisTemplate.opsForValue().get(RedisKeys.userTokenVersion(userId));
             if (cachedState != null && cachedState.contains(":")) {
@@ -113,7 +132,7 @@ public class JwtHandshakeAuthHandler extends ChannelInboundHandlerAdapter {
                     return null;
                 }
             }
-            return userId;
+            return new TicketIdentity(userId, deviceId, platform == null ? "WEB" : platform, "");
         } catch (Exception e) {
             log.warn("WebSocket JWT 握手鉴权失败: {}", e.getMessage());
             return null;

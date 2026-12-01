@@ -32,4 +32,9 @@ public class RegisterRequest {
 
     /** 可选内测邀请码（服务端配置了邀请码时必填） */
     private String inviteCode;
+
+    /** 多端设备标识 */
+    private String deviceId;
+    private String platform;
+    private String deviceName;
 }

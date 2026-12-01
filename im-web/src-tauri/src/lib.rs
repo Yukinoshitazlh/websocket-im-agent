@@ -1,10 +1,13 @@
+use std::fs;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, WebviewWindow, WindowEvent,
 };
+use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 const TRAY_ID: &str = "pulseim-tray";
+const KEYRING_SERVICE: &str = "com.pulseim.desktop";
 
 fn reveal_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -39,22 +42,114 @@ fn sync_unread_badge(window: WebviewWindow, app: AppHandle, count: u32) {
     }
 }
 
+/// 将敏感凭证（Refresh Token）写入操作系统原生密钥链
+/// Windows Credential Manager / macOS Keychain / Linux Secret Service
+#[tauri::command]
+fn store_secure_secret(key: String, value: String) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|e| e.to_string())?;
+    entry.set_password(&value).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_secure_secret(key: String) -> Result<Option<String>, String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|e| e.to_string())?;
+    match entry.get_password() {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+fn delete_secure_secret(key: String) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|e| e.to_string())?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// 读取最近滚动日志尾部内容用于「导出诊断日志」
+#[tauri::command]
+fn collect_diagnostic_logs(app: AppHandle) -> Result<String, String> {
+    let log_dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
+    if !log_dir.exists() {
+        return Ok(String::new());
+    }
+    let mut files: Vec<_> = fs::read_dir(&log_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|res| res.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("log"))
+        .collect();
+
+    files.sort_by_key(|p| {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+    });
+    files.reverse();
+
+    let mut out = String::new();
+    const MAX_CHARS: usize = 32_000;
+    for path in files.into_iter().take(2) {
+        if let Ok(bytes) = fs::read(&path) {
+            let text = String::from_utf8_lossy(&bytes);
+            let tail: String = if text.chars().count() > MAX_CHARS {
+                let skip = text.chars().count() - MAX_CHARS;
+                text.chars().skip(skip).collect()
+            } else {
+                text.into_owned()
+            };
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                out.push_str(&format!("--- {name} ---\n"));
+            }
+            out.push_str(&tail);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default().plugin(
+        tauri_plugin_log::Builder::new()
+            .level(log::LevelFilter::Info)
+            .max_file_size(2_000_000)
+            .rotation_strategy(RotationStrategy::KeepSome(3))
+            .targets([
+                Target::new(TargetKind::Stdout),
+                Target::new(TargetKind::LogDir {
+                    file_name: Some("pulseim".to_string()),
+                }),
+            ])
+            .build(),
+    );
 
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            reveal_main_window(app);
-        }));
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+                reveal_main_window(app);
+            }))
+            .plugin(tauri_plugin_updater::Builder::new().build());
     }
 
     builder
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![sync_unread_badge])
+        .invoke_handler(tauri::generate_handler![
+            sync_unread_badge,
+            store_secure_secret,
+            read_secure_secret,
+            delete_secure_secret,
+            collect_diagnostic_logs
+        ])
         .setup(|app| {
+            log::info!("PulseIM v4.0 desktop runtime initialized");
+
             let show_item = MenuItem::with_id(app, "show", "打开脉信主界面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出脉信", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;

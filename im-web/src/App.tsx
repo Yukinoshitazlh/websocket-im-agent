@@ -17,14 +17,18 @@ import {
   ChevronDown,
   FileText,
   Forward,
+  Lock,
+  LockOpen,
   MoreHorizontal,
   Paperclip,
+  Phone,
   Pin,
   Send,
   Smile,
   Sparkles,
   Upload,
   Users,
+  Video,
   X
 } from 'lucide-react';
 import {
@@ -60,10 +64,14 @@ import {
 } from './stores/chat';
 import type { ChatMessage } from './types/im';
 import { formatDateDivider, formatFileSize } from './utils/format';
-import { resolveAssetUrl, syncDesktopUnreadCount } from './utils/runtime';
+import { isTauriRuntime, resolveAssetUrl, syncDesktopUnreadCount } from './utils/runtime';
 import { AuthView } from './components/AuthView';
+import { DesktopTitlebar } from './components/DesktopTitlebar';
+import { DevicesModal } from './components/DevicesModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { NavRail } from './components/NavRail';
 import { PearlGlassDock } from './components/PearlGlassDock';
+import { RtcCallModal, type OutgoingCallRequest } from './components/RtcCallModal';
 import { SidebarRail } from './components/SidebarRail';
 import { ContactsPanel } from './components/ContactsPanel';
 import { MessageItem } from './components/MessageItem';
@@ -78,6 +86,7 @@ import { ProfileModal } from './components/ProfileModal';
 import { PresenceModal } from './components/PresenceModal';
 import { StealthHeaderBanner } from './components/StealthHeaderBanner';
 import { UserAvatar } from './components/UserAvatar';
+import { VoiceRecorderButton } from './components/VoiceRecorderButton';
 
 interface MentionOption {
   id: string;
@@ -167,6 +176,9 @@ function WorkbenchShell() {
   const presenceSettings = useChatStore((s) => s.presenceSettings);
   const agentStreams = useChatStore((s) => s.agentStreams);
   const approvalCards = useChatStore((s) => s.approvalCards);
+  const e2eeEnabledConvs = useChatStore((s) => s.e2eeEnabledConvs);
+  const peerE2eeKeys = useChatStore((s) => s.peerE2eeKeys);
+  const uploadProgress = useChatStore((s) => s.uploadProgress);
 
   const activeStreamsList = useMemo(
     () =>
@@ -208,6 +220,10 @@ function WorkbenchShell() {
   const sendTypingSignal = useChatStore((s) => s.sendTypingSignal);
   const sendChatMessage = useChatStore((s) => s.sendChatMessage);
   const sendFileMessage = useChatStore((s) => s.sendFileMessage);
+  const sendAudioMessage = useChatStore((s) => s.sendAudioMessage);
+  const retryOutboxMessage = useChatStore((s) => s.retryOutboxMessage);
+  const toggleConvE2ee = useChatStore((s) => s.toggleConvE2ee);
+  const selectConversation = useChatStore((s) => s.selectConversation);
   const cancelAgentTask = useChatStore((s) => s.cancelAgentTask);
   const submitApproval = useChatStore((s) => s.submitApproval);
   const setDraftStore = useChatStore((s) => s.setDraft);
@@ -256,6 +272,9 @@ function WorkbenchShell() {
 
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [showForwardModal, setShowForwardModal] = useState(false);
+  const [showDevicesModal, setShowDevicesModal] = useState(false);
+  const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
+  const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
   const [pinsOpen, setPinsOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
@@ -317,10 +336,17 @@ function WorkbenchShell() {
     }
   }, [demoMode, activeConversation?.id]);
 
-  // 定时刷新当前时间戳用于 2 分钟可撤回校验 & Esc 快捷键处理
+  // 定时刷新当前时间戳用于 2 分钟可撤回校验 & Ctrl+K / Esc 快捷键处理
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 5000);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (useChatStore.getState().token) {
+          e.preventDefault();
+          setShowGlobalSearchModal((open) => !open);
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         if (useChatStore.getState().lightboxUrl) setLightboxUrl(null);
         else if (mentionOpen) setMentionOpen(false);
@@ -515,6 +541,20 @@ function WorkbenchShell() {
     [jumpToSeq, loadOlderMessages, pushToast]
   );
 
+  const handleJumpToConversationSeq = useCallback(
+    async (conversationId: string, seq: number) => {
+      if (useChatStore.getState().activeConvId !== conversationId) {
+        await selectConversation(conversationId);
+      }
+      if (seq > 0) {
+        window.setTimeout(() => {
+          void jumpToSeq(seq);
+        }, 180);
+      }
+    },
+    [jumpToSeq, selectConversation]
+  );
+
   const triggerLoadOlder = async () => {
     const el = msgListRef.current;
     const prevHeight = el ? el.scrollHeight : 0;
@@ -594,8 +634,8 @@ function WorkbenchShell() {
   const stageFilesForConfirm = (files: File[]) => {
     const staged: PendingFile[] = [];
     for (const file of files) {
-      if (file.size > 20 * 1024 * 1024) {
-        pushToast(`「${file.name}」超过 20MB 限制`, 'error');
+      if (file.size > 100 * 1024 * 1024) {
+        pushToast(`「${file.name}」超过 100MB 限制`, 'error');
         continue;
       }
       const isImage = file.type.startsWith('image/');
@@ -788,6 +828,17 @@ function WorkbenchShell() {
     (activeConversation!.unreadCount > 0 ||
       (activeConversation!.currentSeq || 0) > (activeConversation!.lastReadSeq || 0));
 
+  const isDesktop = isTauriRuntime();
+  const isE2eeActive = Boolean(
+    activeConversation?.type === 1 &&
+      activeConversation.peerUserId &&
+      e2eeEnabledConvs[activeConversation.id]
+  );
+  const activePeerE2eeKey =
+    activeConversation?.type === 1 && activeConversation.peerUserId
+      ? peerE2eeKeys[activeConversation.peerUserId]
+      : null;
+
   return (
     <>
       {/* 保留动态流体背景，让 Liquid Glass 折射出柔美环境光 */}
@@ -799,13 +850,28 @@ function WorkbenchShell() {
         <div className="grain" />
       </div>
 
+      {/* 桌面客户端原生液态玻璃无边框标题栏 */}
+      <DesktopTitlebar
+        loggedIn={Boolean(token && currentUser)}
+        onOpenGlobalSearch={() => setShowGlobalSearchModal(true)}
+      />
+
       {!token || !currentUser ? (
-        <AuthView />
+        <div className={isDesktop ? 'desktop-auth-offset' : undefined}>
+          <AuthView />
+        </div>
       ) : (
-        <div className={`workbench${navTab === 'chats' && Boolean(activeConvId) ? ' mobile-in-chat' : ''}`}>
-          <NavRail />
+        <div
+          className={`workbench${navTab === 'chats' && Boolean(activeConvId) ? ' mobile-in-chat' : ''}${
+            isDesktop ? ' has-desktop-titlebar' : ''
+          }`}
+        >
+          <NavRail onOpenDevicesModal={() => setShowDevicesModal(true)} />
           {navTab === 'chats' ? (
-            <SidebarRail onOpenGroupModal={() => setShowGroupModal(true)} />
+            <SidebarRail
+              onOpenGroupModal={() => setShowGroupModal(true)}
+              onOpenGlobalSearch={() => setShowGlobalSearchModal(true)}
+            />
           ) : (
             <ContactsPanel />
           )}
@@ -827,7 +893,7 @@ function WorkbenchShell() {
                   <Upload size={34} className="drop-icon" />
                   <div>释放文件加入待发送区</div>
                   <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
-                    支持图片与文档（最大 20MB，确认后按 Enter 发送）
+                    支持图片、音频、视频与大文档（最大 100MB 分片上传，按 Enter 发送）
                   </Text>
                 </div>
               </div>
@@ -916,9 +982,70 @@ function WorkbenchShell() {
                       refraction={24}
                       lensRefraction={32}
                       className="header-dock-pill"
-                      syncKey={`${activeConversation.id}-${showInspector && currentDrawerTab === 'info' ? 'info' : 'none'}-${activeMembers.length}`}
+                      syncKey={`${activeConversation.id}-${showInspector && currentDrawerTab === 'info' ? 'info' : 'none'}-${activeMembers.length}-${isE2eeActive ? 'e2ee' : 'std'}`}
                       aria-label={activeConversation.type === 2 ? '群聊快捷操作' : '会话快捷操作'}
                     >
+                      {activeConversation.type === 1 && activeConversation.peerUserId ? (
+                        <>
+                          <Tooltip
+                            content={
+                              isE2eeActive
+                                ? `私密端到端加密已开启${activePeerE2eeKey?.fingerprint ? ` · 对方指纹 ${activePeerE2eeKey.fingerprint.slice(0, 14)}` : ''}（点击关闭）`
+                                : '开启单聊端到端私密加密（服务端与 AI 不可见）'
+                            }
+                          >
+                            <button
+                              type="button"
+                              data-dock-item
+                              data-active={isE2eeActive ? 'true' : undefined}
+                              className={`pearl-dock-icon-btn${isE2eeActive ? ' e2ee-active-btn' : ''}`}
+                              aria-label={isE2eeActive ? '关闭端到端加密' : '开启端到端加密'}
+                              onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
+                            >
+                              {isE2eeActive ? <Lock size={15} /> : <LockOpen size={15} />}
+                            </button>
+                          </Tooltip>
+                          <Tooltip content="发起 1v1 语音通话">
+                            <button
+                              type="button"
+                              data-dock-item
+                              className="pearl-dock-icon-btn"
+                              aria-label="发起语音通话"
+                              onClick={() =>
+                                setOutgoingCall({
+                                  conversationId: activeConversation.id,
+                                  peerUserId: activeConversation.peerUserId!,
+                                  peerNickname: activeConversation.title,
+                                  peerAvatar: activeConversation.peerAvatar || undefined,
+                                  callType: 'AUDIO'
+                                })
+                              }
+                            >
+                              <Phone size={15} />
+                            </button>
+                          </Tooltip>
+                          <Tooltip content="发起 1v1 视频通话 / 共享屏幕">
+                            <button
+                              type="button"
+                              data-dock-item
+                              className="pearl-dock-icon-btn"
+                              aria-label="发起视频通话"
+                              onClick={() =>
+                                setOutgoingCall({
+                                  conversationId: activeConversation.id,
+                                  peerUserId: activeConversation.peerUserId!,
+                                  peerNickname: activeConversation.title,
+                                  peerAvatar: activeConversation.peerAvatar || undefined,
+                                  callType: 'VIDEO'
+                                })
+                              }
+                            >
+                              <Video size={16} />
+                            </button>
+                          </Tooltip>
+                        </>
+                      ) : null}
+
                       {activeConversation.type === 2 ? (
                         <Tooltip content="查看群成员与群聊信息">
                           <button
@@ -1158,6 +1285,7 @@ function WorkbenchShell() {
                           onJumpToMsgId={(mid) => void jumpToMsgId(mid)}
                           onPreviewImage={setLightboxUrl}
                           onCopiedToast={(t) => pushToast(t)}
+                          onRetryOutbox={(cid) => void retryOutboxMessage(cid)}
                         />
                       </div>
                     ))}
@@ -1316,6 +1444,22 @@ function WorkbenchShell() {
                         </GlassSurface>
                       ) : null}
 
+                      {/* 大文件分片上传实时进度条 */}
+                      {uploadProgress ? (
+                        <GlassSurface size="small" radius={14} refraction={16} className="upload-progress-bar">
+                          <div className="upload-progress-meta">
+                            <span>正在上传：{uploadProgress.fileName}</span>
+                            <strong className="tabular">{uploadProgress.percent}%</strong>
+                          </div>
+                          <div className="upload-progress-track">
+                            <div
+                              className="upload-progress-fill"
+                              style={{ width: `${Math.max(4, Math.min(100, uploadProgress.percent))}%` }}
+                            />
+                          </div>
+                        </GlassSurface>
+                      ) : null}
+
                       {/* 图二同款升级：通透液态玻璃悬浮工具胶囊 + 可拖拽滑动光学折射透镜 */}
                       <div className="composer-toolbar">
                         <div className="toolbar-left">
@@ -1362,7 +1506,7 @@ function WorkbenchShell() {
                               </div>
                             </GlassPopover>
 
-                            <Tooltip content="发送图片或文件（也支持 Ctrl+V 粘贴与拖拽）">
+                            <Tooltip content="发送图片、视频或大文档（最大 100MB，支持 Ctrl+V 粘贴与拖拽）">
                               <button
                                 type="button"
                                 data-dock-item
@@ -1374,6 +1518,12 @@ function WorkbenchShell() {
                                 <span>附件</span>
                               </button>
                             </Tooltip>
+
+                            <VoiceRecorderButton
+                              disabled={!activeConversation}
+                              onSendAudio={sendAudioMessage}
+                              onError={(msg) => pushToast(msg, 'error')}
+                            />
 
                             <GlassMenu
                               open={aiMenuOpen}
@@ -1453,7 +1603,11 @@ function WorkbenchShell() {
                               rows="auto"
                               label="消息输入框"
                               labelHidden
-                              placeholder="发送消息（Enter 发送，Shift+Enter 换行，输入 @ 提醒成员）"
+                              placeholder={
+                                isE2eeActive
+                                  ? '🔒 端到端私密加密已开启（仅双方设备可解密，服务端与 AI 不可见）'
+                                  : '发送消息（Enter 发送，Shift+Enter 换行，输入 @ 提醒成员）'
+                              }
                               value={draft}
                               onChange={handleComposerChange}
                               onKeyDown={handleComposerKeyDown}
@@ -1499,9 +1653,16 @@ function WorkbenchShell() {
       <GroupModal open={showGroupModal} onClose={() => setShowGroupModal(false)} />
       <ProfileModal profile={viewingProfile} onClose={() => setViewingProfile(null)} />
       <PresenceModal open={showPresenceModal} onClose={() => setShowPresenceModal(false)} />
+      <DevicesModal open={showDevicesModal} onClose={() => setShowDevicesModal(false)} />
+      <GlobalSearchModal
+        open={showGlobalSearchModal}
+        onClose={() => setShowGlobalSearchModal(false)}
+        onJumpToConversationSeq={(cid, seq) => void handleJumpToConversationSeq(cid, seq)}
+      />
       <ReadDetailModal message={readDetailMsg} members={activeMembers} onClose={() => setReadDetailMsg(null)} />
       <ForwardModal open={showForwardModal} onClose={() => setShowForwardModal(false)} />
       <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} />
+      <RtcCallModal outgoingRequest={outgoingCall} onClearOutgoing={() => setOutgoingCall(null)} />
 
       {/* 全局二次确认弹窗（替代浏览器原生 window.confirm，使用 Liquid Glass GlassAlert） */}
       <GlassAlert

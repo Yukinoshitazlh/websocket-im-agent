@@ -8,9 +8,24 @@ public final class RedisKeys {
     private RedisKeys() {
     }
 
-    /** 在线用户路由：im:route:user:{userId} -> gatewayNodeId */
+    /** 在线用户网关路由聚合：im:route:user:{userId} -> 逗号分隔活跃 gatewayNodeId（单端/多端向后兼容） */
     public static String userRoute(Long userId) {
         return "im:route:user:" + userId;
+    }
+
+    /** 多端设备在线路由 Hash：im:route:devices:{userId} (field=deviceId, value="nodeId|platform|deviceName|connectedAtMs") */
+    public static String userDeviceRoutes(Long userId) {
+        return "im:route:devices:" + userId;
+    }
+
+    /** 单设备吊销标记（踢下线单台设备后立即拦截该设备旧 AccessToken，TTL 与短效 Token 一致） */
+    public static String revokedDevice(Long userId, String deviceId) {
+        return "im:auth:revoked-dev:" + userId + ":" + deviceId;
+    }
+
+    /** 大文件分片上传元数据（1小时过期）：im:upload:chunk:{uploadId} */
+    public static String chunkUploadMeta(String uploadId) {
+        return "im:upload:chunk:" + uploadId;
     }
 
     /** 会话级严格递增序列号：im:seq:conv:{conversationId} */

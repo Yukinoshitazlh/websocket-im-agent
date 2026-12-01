@@ -9,8 +9,11 @@ import {
 import {
   Bell,
   BellOff,
+  DownloadCloud,
   EyeOff,
+  FileCode2,
   FlaskConical,
+  Laptop,
   LogOut,
   MessageSquare,
   Moon,
@@ -42,7 +45,11 @@ import {
   selectPresenceSummaryText,
   useChatStore
 } from '../stores/chat';
-import { isTauriRuntime } from '../utils/runtime';
+import {
+  checkDesktopUpdate,
+  exportDiagnosticLogs,
+  isTauriRuntime
+} from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 
 function getLensOrigin(lens: HTMLElement | null) {
@@ -80,11 +87,17 @@ function syncLensLight(lens: HTMLElement | null, clientX: number, clientY: numbe
   lens.style.setProperty('--lg-light-angle', `${angle.toFixed(1)}deg`);
 }
 
-export function NavRail() {
+interface NavRailProps {
+  onOpenDevicesModal?: () => void;
+}
+
+export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const currentUser = useChatStore((s) => s.currentUser);
   const conversations = useChatStore((s) => s.conversations);
+  const devices = useChatStore((s) => s.devices);
   const navTab = useChatStore((s) => s.navTab);
   const wsState = useChatStore((s) => s.wsState);
+  const wsStatusText = useChatStore((s) => s.wsStatusText);
   const theme = useChatStore((s) => s.theme);
   const demoMode = useChatStore((s) => s.demoMode);
   const soundEnabled = useChatStore((s) => s.soundEnabled);
@@ -101,9 +114,57 @@ export function NavRail() {
   const toggleSound = useChatStore((s) => s.toggleSound);
   const toggleDesktopNotify = useChatStore((s) => s.toggleDesktopNotify);
   const toggleDemoMode = useChatStore((s) => s.toggleDemoMode);
+  const requestConfirm = useChatStore((s) => s.requestConfirm);
+  const pushToast = useChatStore((s) => s.pushToast);
   const logout = useChatStore((s) => s.logout);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await checkDesktopUpdate();
+      if (!res.available) {
+        pushToast('当前已是最新版本', 'success');
+        return;
+      }
+      const ok = await requestConfirm({
+        title: `发现新版本 v${res.version}`,
+        message: res.body
+          ? `${res.body.slice(0, 260)}\n\n是否立即下载并安装更新？完成后将自动重启客户端。`
+          : `发现 PulseIM 新版本 v${res.version}，是否立即下载并安装更新？`,
+        confirmLabel: '立即更新并重启'
+      });
+      if (!ok || !res.install) return;
+      pushToast('正在下载更新安装包，请稍候...', 'info');
+      await res.install((pct) => {
+        if (pct === 100) {
+          pushToast('下载完成，正在安装并重启客户端...', 'success');
+        }
+      });
+    } catch (e: any) {
+      pushToast('检查更新失败：' + (e?.message || '请确认网络连接或发布仓库配置'), 'error');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleExportLogs = async () => {
+    try {
+      const filename = await exportDiagnosticLogs({
+        userId: currentUser?.id,
+        wsState,
+        wsStatusText,
+        conversationCount: conversations.length,
+        deviceCount: devices.length
+      });
+      pushToast(`诊断日志已导出：${filename}`, 'success');
+    } catch (e: any) {
+      pushToast('导出日志失败：' + (e?.message || '未知错误'), 'error');
+    }
+  };
 
   const policy = useGlassPolicy();
   const isCompact = useMediaQuery('(max-width: 768px)');
@@ -420,6 +481,18 @@ export function NavRail() {
                       setShowPresenceModal(true);
                     }}
                   />
+                  {onOpenDevicesModal ? (
+                    <ListRow
+                      label="登录设备与安全"
+                      value={devices.length > 0 ? `${devices.length} 台` : undefined}
+                      leading={<Laptop size={15} />}
+                      disclosure
+                      onSelect={() => {
+                        setSettingsOpen(false);
+                        onOpenDevicesModal();
+                      }}
+                    />
+                  ) : null}
                 </ListSection>
 
                 <ListSection>
@@ -474,6 +547,26 @@ export function NavRail() {
                 </ListSection>
 
                 <ListSection>
+                  {isTauriRuntime() ? (
+                    <ListRow
+                      label={checkingUpdate ? '正在检查更新...' : '检查客户端更新'}
+                      leading={<DownloadCloud size={15} />}
+                      disclosure
+                      onSelect={() => {
+                        setSettingsOpen(false);
+                        void handleCheckUpdate();
+                      }}
+                    />
+                  ) : null}
+                  <ListRow
+                    label="导出诊断日志"
+                    leading={<FileCode2 size={15} />}
+                    disclosure
+                    onSelect={() => {
+                      setSettingsOpen(false);
+                      void handleExportLogs();
+                    }}
+                  />
                   <ListRow
                     label="退出登录"
                     leading={<LogOut size={15} />}

@@ -51,7 +51,76 @@ export interface PresenceSettings {
 
 export interface AuthResponse {
   token: string;
+  refreshToken?: string;
+  deviceId?: string;
+  platform?: 'DESKTOP' | 'WEB' | 'MOBILE' | string;
   user: UserProfile;
+}
+
+export interface DeviceSessionItem {
+  deviceId: string;
+  platform: 'DESKTOP' | 'WEB' | 'MOBILE' | string;
+  deviceName: string;
+  clientIp: string;
+  online: boolean;
+  current: boolean;
+  lastActiveAt?: number | null;
+  createdAt?: number | null;
+}
+
+export interface E2eeKeyInfo {
+  userId: string;
+  algorithm: string;
+  publicKeyJwk: string;
+  fingerprint: string;
+  updatedAt?: number;
+}
+
+export interface GlobalMessageHit {
+  id: string;
+  conversationId: string;
+  conversationTitle: string;
+  conversationType: number;
+  seq: number;
+  senderNickname: string;
+  msgType: string;
+  content: string;
+  extra?: string | null;
+  createdAt: number;
+}
+
+export interface GlobalSearchResult {
+  friends: UserProfile[];
+  conversations: Conversation[];
+  messages: GlobalMessageHit[];
+  files: GlobalMessageHit[];
+}
+
+export interface RtcSignalPayload {
+  callId: string;
+  conversationId: string;
+  fromUserId?: string;
+  fromNickname?: string;
+  fromAvatar?: string;
+  toUserId: string;
+  signalType: 'OFFER' | 'ANSWER' | 'ICE' | 'HANGUP' | 'REJECT' | 'BUSY' | 'RENEGOTIATE';
+  mediaType: 'AUDIO' | 'VIDEO' | 'SCREEN';
+  sdp?: string;
+  candidate?: string;
+  reason?: string;
+}
+
+export interface OutboxItem {
+  clientMsgId: string;
+  userId: string;
+  conversationId: string;
+  msgType: string;
+  content: string;
+  extra?: string;
+  replyToMsgId?: string | null;
+  atUserIds?: string[];
+  mentionAgent?: boolean;
+  createdAt: number;
 }
 
 export interface AuthConfig {
@@ -162,6 +231,8 @@ export interface PinnedMessage {
 
 export interface FileMeta {
   url: string;
+  thumbnailUrl?: string;
+  durationSec?: number;
   fileName: string;
   fileSize: number;
   contentType: string;
@@ -191,7 +262,10 @@ export interface ChatMessage {
   seq: number;
   msgType:
     | 'TEXT'
+    | 'E2EE_TEXT'
     | 'IMAGE'
+    | 'AUDIO'
+    | 'VIDEO'
     | 'FILE'
     | 'FORWARD_BUNDLE'
     | 'AGENT_TEXT'
@@ -273,6 +347,8 @@ export interface FileUploadResp {
   fileSize: number;
   storageType: string;
   url: string;
+  thumbnailUrl?: string;
+  durationSec?: number;
   instantHit: boolean;
 }
 
@@ -295,6 +371,8 @@ export type WsPacketType =
   | 'AGENT_APPROVAL'
   | 'FRIEND_EVENT'
   | 'FORCE_LOGOUT'
+  | 'DEVICE_EVENT'
+  | 'RTC_SIGNAL'
   | 'ERROR';
 
 export interface WsPacket<T = unknown> {

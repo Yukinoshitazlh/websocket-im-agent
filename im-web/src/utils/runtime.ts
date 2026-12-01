@@ -1,14 +1,13 @@
 /**
- * 脉信 PulseIM 运行时环境检测、服务器地址解耦与桌面端桥接工具
- * - Web 浏览器同源部署：默认空 BaseUrl（走同源相对路径 /api、/uploads），零侵入现有部署；
- * - Tauri 2 桌面客户端：自动识别 tauri:// / tauri.localhost，支持可配置云端/私有服务器地址，
- *   并将登录态持久化到 localStorage（重开软件免重登）。
+ * 脉信 PulseIM 运行时环境检测、多端设备标识、系统密钥链桥接、无边框窗口控制与更新/日志工具
  */
 
 const SERVER_URL_STORAGE_KEY = 'pulseim_server_url';
 const CUSTOM_WS_URL_STORAGE_KEY = 'pulseim_ws_url';
 const AUTH_TOKEN_KEY = 'im_token';
+const AUTH_REFRESH_KEY = 'im_refresh_token';
 const AUTH_USER_KEY = 'im_user';
+const DEVICE_ID_KEY = 'pulseim_device_id';
 
 export const DEFAULT_DESKTOP_SERVER_URL = 'http://127.0.0.1:8080';
 
@@ -27,6 +26,52 @@ export function isTauriRuntime(): boolean {
       window.location.protocol === 'tauri:' ||
       window.location.hostname === 'tauri.localhost'
   );
+}
+
+export interface ClientDeviceIdentity {
+  deviceId: string;
+  platform: 'DESKTOP' | 'WEB' | 'MOBILE';
+  deviceName: string;
+}
+
+export function getOrCreateDeviceIdentity(): ClientDeviceIdentity {
+  const isDesktop = isTauriRuntime();
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isMobile = !isDesktop && /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const platform: 'DESKTOP' | 'WEB' | 'MOBILE' = isDesktop ? 'DESKTOP' : isMobile ? 'MOBILE' : 'WEB';
+
+  let deviceId = '';
+  try {
+    // Web 端使用 sessionStorage 优先允许同浏览器多标签页模拟不同设备，Desktop 用 localStorage 持久固定设备 ID
+    const store = isDesktop ? window.localStorage : window.localStorage;
+    deviceId = store.getItem(DEVICE_ID_KEY) || '';
+    if (!deviceId) {
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+          : Math.random().toString(36).slice(2) + Date.now().toString(36);
+      deviceId = `${platform.toLowerCase()}-${rand}`;
+      store.setItem(DEVICE_ID_KEY, deviceId);
+    }
+  } catch {
+    deviceId = `${platform.toLowerCase()}-${Date.now()}`;
+  }
+
+  let deviceName = 'Web 浏览器';
+  if (isDesktop) {
+    if (/Windows/i.test(ua)) deviceName = 'PulseIM Windows 桌面端';
+    else if (/Macintosh|Mac OS/i.test(ua)) deviceName = 'PulseIM macOS 桌面端';
+    else deviceName = 'PulseIM Linux 桌面端';
+  } else if (isMobile) {
+    deviceName = /iPhone|iPad/i.test(ua) ? 'iOS 移动浏览器' : 'Android 移动浏览器';
+  } else {
+    if (/Edg\//i.test(ua)) deviceName = 'Edge 浏览器';
+    else if (/Chrome\//i.test(ua)) deviceName = 'Chrome 浏览器';
+    else if (/Firefox\//i.test(ua)) deviceName = 'Firefox 浏览器';
+    else if (/Safari\//i.test(ua)) deviceName = 'Safari 浏览器';
+  }
+
+  return { deviceId, platform, deviceName };
 }
 
 export function normalizeBaseUrl(raw: string): string {
@@ -134,7 +179,6 @@ export function deriveWsUrlFromServerBase(serverBase: string): string {
     const parsed = new URL(serverBase);
     const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
     const isLocalHost = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
-    // 本地开发态 im-server 运行在 :8080，Netty 网关默认运行在 :9001
     if (isLocalHost && (parsed.port === '8080' || parsed.port === '5173')) {
       return `ws://${parsed.hostname}:9001/ws`;
     }
@@ -164,10 +208,6 @@ export function resolveDefaultWsUrl(): string {
   return 'ws://127.0.0.1:9001/ws';
 }
 
-/**
- * 桌面端持久化登录态到 localStorage（重启应用免重登）；
- * 浏览器端沿用 sessionStorage（支持同浏览器多标签页登录不同账号联调）。
- */
 function getAuthStorage(): Storage | null {
   if (typeof window === 'undefined') return null;
   return isTauriRuntime() ? window.localStorage : window.sessionStorage;
@@ -178,6 +218,69 @@ export function readStoredToken(): string {
     return getAuthStorage()?.getItem(AUTH_TOKEN_KEY) || '';
   } catch {
     return '';
+  }
+}
+
+export function readStoredRefreshTokenSync(): string {
+  try {
+    return getAuthStorage()?.getItem(AUTH_REFRESH_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 桌面端优先从系统密钥链（Windows 凭据管理器 / macOS Keychain）读取 Refresh Token
+ */
+export async function loadSecureRefreshToken(): Promise<string> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const secret = await invoke<string | null>('read_secure_secret', { key: AUTH_REFRESH_KEY });
+      if (secret && secret.trim()) {
+        return secret.trim();
+      }
+    } catch {
+      // fallback to localStorage if OS keyring unavailable
+    }
+  }
+  return readStoredRefreshTokenSync();
+}
+
+export async function persistSecureRefreshToken(refreshToken: string): Promise<void> {
+  if (!refreshToken) return;
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('store_secure_secret', { key: AUTH_REFRESH_KEY, value: refreshToken });
+      // 成功写入系统密钥链后，不在 localStorage 保留明文 Refresh Token
+      window.localStorage.removeItem(AUTH_REFRESH_KEY);
+      return;
+    } catch {
+      // fallback silently if keyring unavailable
+    }
+  }
+  try {
+    getAuthStorage()?.setItem(AUTH_REFRESH_KEY, refreshToken);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function clearSecureRefreshToken(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('delete_secure_secret', { key: AUTH_REFRESH_KEY });
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    window.localStorage.removeItem(AUTH_REFRESH_KEY);
+    window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+  } catch {
+    // ignore
   }
 }
 
@@ -210,19 +313,19 @@ export function clearStoredAuthSession(): void {
     if (isTauriRuntime()) {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);
       window.localStorage.removeItem(AUTH_USER_KEY);
+      window.localStorage.removeItem(AUTH_REFRESH_KEY);
     } else {
       window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
       window.sessionStorage.removeItem(AUTH_USER_KEY);
+      window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
       window.sessionStorage.removeItem('im_ws_url');
     }
   } catch {
     // ignore storage errors
   }
+  void clearSecureRefreshToken();
 }
 
-/**
- * 在 Tauri 桌面端将主窗口唤起到前台聚焦
- */
 export async function focusDesktopWindow(): Promise<void> {
   if (!isTauriRuntime()) {
     if (typeof window !== 'undefined') window.focus();
@@ -235,26 +338,57 @@ export async function focusDesktopWindow(): Promise<void> {
     await win.show();
     await win.setFocus();
   } catch {
-    // ignore when window API unavailable
+    // ignore
   }
 }
 
-/**
- * 同步未读消息数到桌面端窗口标题 / 任务栏角标与托盘提示
- */
+export async function minimizeDesktopWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().minimize();
+  } catch {
+    // ignore
+  }
+}
+
+export async function toggleMaximizeDesktopWindow(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const win = getCurrentWindow();
+    const maximized = await win.isMaximized();
+    if (maximized) {
+      await win.unmaximize();
+      return false;
+    }
+    await win.maximize();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function closeDesktopWindow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().close();
+  } catch {
+    // ignore
+  }
+}
+
 export async function syncDesktopUnreadCount(count: number): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('sync_unread_badge', { count });
   } catch {
-    // fallback silently if native command not present
+    // ignore
   }
 }
 
-/**
- * 使用系统默认浏览器打开外部链接或附件下载 URL
- */
 export async function openExternalResource(url: string): Promise<boolean> {
   const resolved = resolveAssetUrl(url);
   if (!resolved) return false;
@@ -269,5 +403,104 @@ export async function openExternalResource(url: string): Promise<boolean> {
   } catch {
     window.open(resolved, '_blank', 'noopener,noreferrer');
     return true;
+  }
+}
+
+export async function getDesktopAppVersion(): Promise<string> {
+  if (!isTauriRuntime()) return '4.0.0-web';
+  try {
+    const { getVersion } = await import('@tauri-apps/api/app');
+    return await getVersion();
+  } catch {
+    return '4.0.0';
+  }
+}
+
+export interface DesktopUpdateResult {
+  available: boolean;
+  version?: string;
+  body?: string;
+  install?: (onProgress?: (percent: number) => void) => Promise<void>;
+}
+
+/**
+ * 复用官方 tauri-plugin-updater 检查 GitHub Releases 最新版本并支持热更新重启
+ */
+export async function checkDesktopUpdate(): Promise<DesktopUpdateResult> {
+  if (!isTauriRuntime()) return { available: false };
+  const { check } = await import('@tauri-apps/plugin-updater');
+  const update = await check();
+  if (!update) {
+    return { available: false };
+  }
+  return {
+    available: true,
+    version: update.version,
+    body: update.body || '',
+    install: async (onProgress) => {
+      let downloaded = 0;
+      let total = 0;
+      await update.downloadAndInstall((event) => {
+        if (event.event === 'Started') {
+          total = event.data.contentLength || 0;
+        } else if (event.event === 'Progress') {
+          downloaded += event.data.chunkLength;
+          if (total > 0 && onProgress) {
+            onProgress(Math.min(100, Math.round((downloaded / total) * 100)));
+          }
+        } else if (event.event === 'Finished' && onProgress) {
+          onProgress(100);
+        }
+      });
+      const { relaunch } = await import('@tauri-apps/plugin-process');
+      await relaunch();
+    }
+  };
+}
+
+/**
+ * 导出客户端诊断日志（桌面端打包本地 tauri-plugin-log 滚动日志；Web 端导出运行时环境报告）
+ */
+export async function exportDiagnosticLogs(extraSummary: Record<string, unknown> = {}): Promise<string> {
+  let nativeLogs = '';
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      nativeLogs = (await invoke<string>('collect_diagnostic_logs')) || '';
+    } catch {
+      nativeLogs = '(无法读取原生日志文件)';
+    }
+  }
+  const report = [
+    '=== PulseIM Diagnostic Report ===',
+    `Time: ${new Date().toISOString()}`,
+    `Runtime: ${isTauriRuntime() ? 'Tauri 2 Desktop' : 'Web Browser'}`,
+    `UserAgent: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown'}`,
+    `ServerBaseUrl: ${getConfiguredServerBaseUrl() || '(same-origin)'}`,
+    `Summary: ${JSON.stringify(extraSummary, null, 2)}`,
+    '',
+    '=== Native Logs (tail) ===',
+    nativeLogs || '(暂无原生日志记录)'
+  ].join('\n');
+
+  const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `pulseim-diagnostic-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return a.download;
+}
+
+export async function logDesktopInfo(msg: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { info } = await import('@tauri-apps/plugin-log');
+    await info(msg);
+  } catch {
+    // ignore
   }
 }

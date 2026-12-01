@@ -15,7 +15,27 @@ public class ServerSecurityProperties {
     private String internalToken = "im-agent-local-dev-internal-token-32bytes!";
     /** 逗号分隔的允许跨域来源列表（生产环境严格配置为正式域名与桌面端 Tauri WebView Origin） */
     private String corsAllowedOrigins = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080,http://tauri.localhost,https://tauri.localhost,tauri://localhost";
+    /** 是否启用服务端消息静态 AES-256-GCM 加密落库（对标 Telegram 默认云端加密，保留 AI 总结与搜索） */
+    private boolean messageEncryptionEnabled = true;
+    /** 服务端消息静态加密主密钥（留空默认复用 jwtSecret） */
+    private String messageEncryptionKey = "";
+    /** 本地附件下载是否强制要求 HMAC 签名参数（生产建议 true；为 false 时依然会校验携带的签名并签发带签 URL） */
+    private boolean fileSignRequired = false;
+    /** 本地附件下载 HMAC 签名有效期（秒，默认 24 小时） */
+    private long fileSignTtlSeconds = 86400L;
+    /** 多端 Refresh Token 有效期（天，默认 30 天） */
+    private long refreshTokenExpireDays = 30L;
+    /** Web Push VAPID 密钥对（留空时仅不主动推送，配置后自动启用标准浏览器/桌面离线推送） */
+    private String vapidPublicKey = "";
+    private String vapidPrivateKey = "";
+    private String vapidSubject = "mailto:admin@pulseim.local";
     private AuthPolicy auth = new AuthPolicy();
+
+    public String resolveMessageEncryptionKey() {
+        return (messageEncryptionKey != null && !messageEncryptionKey.isBlank())
+                ? messageEncryptionKey.trim()
+                : jwtSecret;
+    }
 
     public List<String> resolveCorsAllowedOriginList() {
         if (corsAllowedOrigins == null || corsAllowedOrigins.isBlank()) {

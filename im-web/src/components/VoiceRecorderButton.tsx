@@ -1,0 +1,176 @@
+import { useEffect, useRef, useState } from 'react';
+import { Mic, Send, X } from 'lucide-react';
+import { Tooltip } from '@ttqtt/liquid-glass-react';
+
+interface VoiceRecorderButtonProps {
+  disabled?: boolean;
+  onSendAudio: (blob: Blob, durationSec: number) => Promise<void>;
+  onError: (msg: string) => void;
+}
+
+const MAX_RECORD_SECONDS = 60;
+
+function pickAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4'
+  ];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return '';
+}
+
+export function VoiceRecorderButton({ disabled, onSendAudio, onError }: VoiceRecorderButtonProps) {
+  const [recording, setRecording] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [sending, setSending] = useState(false);
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const startMsRef = useRef<number>(0);
+  const cancelledRef = useRef<boolean>(false);
+
+  const cleanup = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    recorderRef.current = null;
+    chunksRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelledRef.current = true;
+      cleanup();
+    };
+  }, []);
+
+  const startRecording = async () => {
+    if (disabled || recording || sending) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      onError('当前环境不支持麦克风录音（需 HTTPS 或本地桌面端）');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = pickAudioMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      chunksRef.current = [];
+      cancelledRef.current = false;
+      streamRef.current = stream;
+      recorderRef.current = recorder;
+      startMsRef.current = Date.now();
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const wasCancelled = cancelledRef.current;
+        const durationSec = Math.max(1, Math.round((Date.now() - startMsRef.current) / 1000));
+        const chunks = [...chunksRef.current];
+        const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+        cleanup();
+        setRecording(false);
+        setSeconds(0);
+
+        if (wasCancelled || chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: finalMime });
+        setSending(true);
+        void onSendAudio(blob, durationSec).finally(() => setSending(false));
+      };
+
+      recorder.start(250);
+      setRecording(true);
+      setSeconds(0);
+      timerRef.current = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - startMsRef.current) / 1000);
+        setSeconds(elapsed);
+        if (elapsed >= MAX_RECORD_SECONDS) {
+          recorder.stop();
+        }
+      }, 300);
+    } catch (err: any) {
+      cleanup();
+      onError(err?.name === 'NotAllowedError' ? '请允许麦克风权限后再录制语音消息' : '无法启动麦克风录音');
+    }
+  };
+
+  const cancelRecording = () => {
+    cancelledRef.current = true;
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    } else {
+      cleanup();
+      setRecording(false);
+      setSeconds(0);
+    }
+  };
+
+  const finishAndSend = () => {
+    cancelledRef.current = false;
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    }
+  };
+
+  if (recording) {
+    const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
+    const ss = String(seconds % 60).padStart(2, '0');
+    return (
+      <div className="voice-rec-active" role="status" aria-label="正在录制语音">
+        <span className="voice-rec-dot" />
+        <span className="voice-rec-timer tabular">{mm}:{ss}</span>
+        <button
+          type="button"
+          className="voice-rec-btn cancel"
+          title="取消录音"
+          onClick={cancelRecording}
+        >
+          <X size={13} />
+        </button>
+        <button
+          type="button"
+          className="voice-rec-btn send"
+          title="发送语音"
+          onClick={finishAndSend}
+        >
+          <Send size={12} />
+          <span>发送</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <Tooltip content="录制并发送语音消息（最长 60 秒）">
+      <button
+        type="button"
+        data-dock-item
+        className="pearl-dock-item"
+        aria-label="录制语音消息"
+        disabled={disabled || sending}
+        onClick={() => void startRecording()}
+      >
+        <Mic size={16} />
+        <span>{sending ? '发送中' : '语音'}</span>
+      </button>
+    </Tooltip>
+  );
+}

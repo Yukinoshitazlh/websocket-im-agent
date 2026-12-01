@@ -7,6 +7,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Search,
   Trash2,
   Wifi,
   WifiOff
@@ -35,9 +36,10 @@ import { UserAvatar } from './UserAvatar';
 
 interface SidebarRailProps {
   onOpenGroupModal: () => void;
+  onOpenGlobalSearch?: () => void;
 }
 
-export function SidebarRail({ onOpenGroupModal }: SidebarRailProps) {
+export function SidebarRail({ onOpenGroupModal, onOpenGlobalSearch }: SidebarRailProps) {
   const conversations = useChatStore((s) => s.conversations);
   const activeConvId = useChatStore((s) => s.activeConvId);
   const drafts = useChatStore((s) => s.drafts);
@@ -213,6 +215,19 @@ export function SidebarRail({ onOpenGroupModal }: SidebarRailProps) {
             }}
           />
         </div>
+        {onOpenGlobalSearch ? (
+          <Tooltip content="全局聚合搜索（Ctrl+K）">
+            <GlassIconButton
+              aria-label="全局聚合搜索"
+              variant="glass"
+              refraction={18}
+              className="floating-crystal-pill"
+              onClick={onOpenGlobalSearch}
+            >
+              <Search size={15} />
+            </GlassIconButton>
+          </Tooltip>
+        ) : null}
         <Tooltip content="新建群聊">
           <GlassIconButton
             aria-label="新建群聊"
