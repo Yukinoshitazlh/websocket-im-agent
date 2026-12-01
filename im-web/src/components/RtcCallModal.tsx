@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  GripHorizontal,
+  Maximize2,
   Mic,
   MicOff,
+  Minimize2,
   MonitorUp,
   Phone,
   PhoneOff,
   Video,
   VideoOff
 } from 'lucide-react';
-import { GlassButton, GlassSurface, Text } from '@ttqtt/liquid-glass-react';
+import { GlassButton, GlassSurface, Text, Tooltip } from '@ttqtt/liquid-glass-react';
 import { registerRtcSignalListener, useChatStore } from '../stores/chat';
 import type { RtcSignalPayload } from '../types/im';
+import { isTauriRuntime } from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 
 export interface OutgoingCallRequest {
@@ -79,6 +83,12 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
   const [cameraOff, setCameraOff] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [minimized, setMinimized] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
 
   // 所有外部回调与状态同时镜像到 Ref，确保 WebRTC 生命周期绝不因父组件重渲染而被误挂断
   const currentUserRef = useRef(currentUser);
@@ -191,6 +201,9 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
       setCameraOff(false);
       setScreenSharing(false);
       setElapsedSec(0);
+      setMinimized(false);
+      setPos(null);
+      setDragging(false);
     },
     [clearCallTimers]
   );
@@ -527,10 +540,30 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
     });
   }, [attachStreams, flushPendingIce, teardownCall]);
 
-  // 计时器与音视频 DOM 绑定
+  // 计时器与音视频 DOM 绑定（切换展开/小窗时立即重新绑定视频流，音频节点常驻零中断）
   useEffect(() => {
     attachStreams();
-  }, [status, callType, screenSharing, cameraOff, attachStreams]);
+  }, [status, callType, screenSharing, cameraOff, minimized, attachStreams]);
+
+  // 窗口缩放时自动把悬浮窗约束在可见视口内
+  useEffect(() => {
+    if (!pos) return;
+    const onResize = () => {
+      const el = shellRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const minTop = isTauriRuntime() ? 44 : 12;
+      setPos((prev) => {
+        if (!prev) return prev;
+        return {
+          left: Math.max(12, Math.min(window.innerWidth - rect.width - 12, prev.left)),
+          top: Math.max(minTop, Math.min(window.innerHeight - rect.height - 12, prev.top))
+        };
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [pos, minimized]);
 
   useEffect(() => {
     if (status !== 'connected') {
@@ -685,6 +718,7 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
 
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const ss = String(elapsedSec % 60).padStart(2, '0');
+  const timeClock = `${mm}:${ss}`;
 
   const statusText =
     status === 'ringing-out'
@@ -692,106 +726,336 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
       : status === 'ringing-in'
         ? `${peerInfo.nickname} 邀请你进行${callType === 'VIDEO' ? '视频' : '语音'}通话`
         : status === 'connecting'
-          ? '正在建立点对点加密通话通道...'
-          : `${callType === 'VIDEO' ? '视频通话中' : '语音通话中'} · ${mm}:${ss}`;
+          ? '正在建立加密通话通道...'
+          : `${screenSharing ? '屏幕共享中' : callType === 'VIDEO' ? '视频通话中' : '语音通话中'} · ${timeClock}`;
+
+  const shortStatus =
+    status === 'connected'
+      ? timeClock
+      : status === 'ringing-out'
+        ? '呼叫中...'
+        : status === 'ringing-in'
+          ? '来电中...'
+          : '连接中...';
+
+  const handleDragPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest('button, a, input')) return;
+    const el = shellRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top
+    };
+    setDragging(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDragPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const ds = dragStateRef.current;
+    const el = shellRef.current;
+    if (!ds || ds.pointerId !== e.pointerId || !el) return;
+    const rect = el.getBoundingClientRect();
+    const minTop = isTauriRuntime() ? 44 : 12;
+    const nextLeft = Math.max(12, Math.min(window.innerWidth - rect.width - 12, e.clientX - ds.offsetX));
+    const nextTop = Math.max(minTop, Math.min(window.innerHeight - rect.height - 12, e.clientY - ds.offsetY));
+    setPos({ left: nextLeft, top: nextTop });
+  };
+
+  const handleDragPointerUp = (e: ReactPointerEvent<HTMLElement>) => {
+    const ds = dragStateRef.current;
+    if (!ds || ds.pointerId !== e.pointerId) return;
+    dragStateRef.current = null;
+    setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const defaultTop = isTauriRuntime() ? 52 : 18;
+  const shellStyle = pos
+    ? { left: pos.left, top: pos.top }
+    : { right: 20, top: defaultTop };
+
+  const showVideoStage =
+    callType === 'VIDEO' && (status === 'connected' || status === 'connecting' || status === 'ringing-out');
+
+  const dotClass =
+    status === 'connected'
+      ? 'rtc-live-dot connected'
+      : status === 'ringing-in' || status === 'ringing-out'
+        ? 'rtc-live-dot ringing'
+        : 'rtc-live-dot';
 
   return (
-    <div className="rtc-call-backdrop" role="dialog" aria-modal="true" aria-label="实时音视频通话">
-      <GlassSurface size="large" radius={28} refraction={28} chroma className="rtc-call-card">
-        <audio
-          ref={remoteAudioRef}
-          autoPlay
-          playsInline
-          style={{ width: 0, height: 0, position: 'absolute', opacity: 0, pointerEvents: 'none' }}
-        />
+    <div
+      ref={shellRef}
+      className={`rtc-floating-shell${dragging ? ' is-dragging' : ''}`}
+      style={shellStyle}
+      role="region"
+      aria-label="实时音视频通话浮窗"
+    >
+      {/* 音频播放节点常驻根部，展开与收起小窗时音频零中断 */}
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        style={{ width: 0, height: 0, position: 'absolute', opacity: 0, pointerEvents: 'none' }}
+      />
 
-        {callType === 'VIDEO' && (status === 'connected' || status === 'connecting' || status === 'ringing-out') ? (
-          <div className="rtc-video-stage">
-            <video ref={remoteVideoRef} autoPlay playsInline className="rtc-remote-video" />
-            <video ref={localVideoRef} autoPlay playsInline muted className="rtc-local-video" />
-            <div className="rtc-video-overlay-bar">
-              <strong>{peerInfo.nickname}</strong>
-              <span className="tabular">{statusText}</span>
+      {minimized ? (
+        showVideoStage ? (
+          /* 视频/屏幕共享画中画（PiP）悬浮小窗 */
+          <GlassSurface
+            size="large"
+            radius={18}
+            refraction={24}
+            chroma
+            className="rtc-pip-card"
+            onPointerDown={handleDragPointerDown}
+            onPointerMove={handleDragPointerMove}
+            onPointerUp={handleDragPointerUp}
+            onPointerCancel={handleDragPointerUp}
+          >
+            <div
+              className="rtc-pip-video-box"
+              title="拖拽移动位置 · 双击展开大窗"
+              onDoubleClick={() => setMinimized(false)}
+            >
+              <video ref={remoteVideoRef} autoPlay playsInline className="rtc-remote-video" />
+              <div className="rtc-pip-badge">
+                <span className={dotClass} />
+                <span className="tabular">{shortStatus}</span>
+              </div>
             </div>
-          </div>
+            <div className="rtc-pip-footer">
+              <span className="rtc-pip-name">{peerInfo.nickname}</span>
+              <div className="rtc-mini-actions">
+                <Tooltip content={muted ? '取消静音' : '静音'}>
+                  <button
+                    type="button"
+                    className={`rtc-float-icon-btn${muted ? ' active' : ''}`}
+                    aria-label={muted ? '取消静音' : '静音'}
+                    onClick={toggleMute}
+                  >
+                    {muted ? <MicOff size={13} /> : <Mic size={13} />}
+                  </button>
+                </Tooltip>
+                <Tooltip content="展开通话窗口">
+                  <button
+                    type="button"
+                    className="rtc-float-icon-btn"
+                    aria-label="展开通话窗口"
+                    onClick={() => setMinimized(false)}
+                  >
+                    <Maximize2 size={13} />
+                  </button>
+                </Tooltip>
+                <Tooltip content="挂断通话">
+                  <button
+                    type="button"
+                    className="rtc-float-icon-btn danger"
+                    aria-label="挂断通话"
+                    onClick={() => teardownCall(true, 'HANGUP')}
+                  >
+                    <PhoneOff size={13} />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+          </GlassSurface>
         ) : (
-          <div className="rtc-audio-stage">
-            <div className={`rtc-avatar-ring${status === 'ringing-in' || status === 'ringing-out' ? ' pulsing' : ''}`}>
-              <UserAvatar name={peerInfo.nickname} src={peerInfo.avatar} size="lg" />
+          /* 语音通话悬浮小胶囊 */
+          <GlassSurface
+            size="small"
+            radius="pill"
+            refraction={24}
+            chroma
+            className="rtc-mini-pill"
+            onPointerDown={handleDragPointerDown}
+            onPointerMove={handleDragPointerMove}
+            onPointerUp={handleDragPointerUp}
+            onPointerCancel={handleDragPointerUp}
+            onDoubleClick={() => setMinimized(false)}
+          >
+            <UserAvatar name={peerInfo.nickname} src={peerInfo.avatar} size="xs" />
+            <div className="rtc-mini-meta">
+              <strong>{peerInfo.nickname}</strong>
+              <span className="tabular">{shortStatus}</span>
             </div>
-            <h3 style={{ margin: '10px 0 4px', fontSize: 19 }}>{peerInfo.nickname}</h3>
-            <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
-              {statusText}
-            </Text>
+            <div className="rtc-mini-actions">
+              <Tooltip content={muted ? '取消静音' : '静音'}>
+                <button
+                  type="button"
+                  className={`rtc-float-icon-btn${muted ? ' active' : ''}`}
+                  aria-label={muted ? '取消静音' : '静音'}
+                  onClick={toggleMute}
+                >
+                  {muted ? <MicOff size={13} /> : <Mic size={13} />}
+                </button>
+              </Tooltip>
+              <Tooltip content="展开通话窗口">
+                <button
+                  type="button"
+                  className="rtc-float-icon-btn"
+                  aria-label="展开通话窗口"
+                  onClick={() => setMinimized(false)}
+                >
+                  <Maximize2 size={13} />
+                </button>
+              </Tooltip>
+              <Tooltip content="挂断通话">
+                <button
+                  type="button"
+                  className="rtc-float-icon-btn danger"
+                  aria-label="挂断通话"
+                  onClick={() => teardownCall(true, status === 'ringing-in' ? 'REJECT' : 'HANGUP')}
+                >
+                  <PhoneOff size={13} />
+                </button>
+              </Tooltip>
+            </div>
+          </GlassSurface>
+        )
+      ) : (
+        /* 展开态非阻塞可拖拽悬浮通话窗（主界面其余区域全程可点击操作） */
+        <GlassSurface
+          size="large"
+          radius={24}
+          refraction={28}
+          chroma
+          className={`rtc-call-card${showVideoStage ? ' is-video' : ''}`}
+        >
+          <div
+            className="rtc-float-header"
+            title="按住拖移通话窗口位置，窗口外可正常操作聊天"
+            onPointerDown={handleDragPointerDown}
+            onPointerMove={handleDragPointerMove}
+            onPointerUp={handleDragPointerUp}
+            onPointerCancel={handleDragPointerUp}
+          >
+            <div className="rtc-float-title">
+              <GripHorizontal size={14} style={{ opacity: 0.6, flexShrink: 0 }} />
+              <span className={dotClass} />
+              <span>{screenSharing ? '屏幕共享' : callType === 'VIDEO' ? '视频通话' : '语音通话'}</span>
+              {status === 'connected' ? <span className="tabular">· {timeClock}</span> : null}
+            </div>
+            {status !== 'ringing-in' ? (
+              <Tooltip content="收起为悬浮小窗（边聊边看）">
+                <button
+                  type="button"
+                  className="rtc-float-icon-btn"
+                  aria-label="收起为悬浮小窗"
+                  onClick={() => setMinimized(true)}
+                >
+                  <Minimize2 size={13} />
+                </button>
+              </Tooltip>
+            ) : null}
           </div>
-        )}
 
-        <div className="rtc-controls">
-          {status === 'ringing-in' ? (
-            <>
-              <GlassButton
-                variant="glass"
-                refraction={16}
-                className="rtc-btn-danger"
-                icon={<PhoneOff size={17} />}
-                onClick={() => teardownCall(true, 'REJECT')}
-              >
-                拒绝
-              </GlassButton>
-              <GlassButton
-                variant="glassProminent"
-                refraction={18}
-                chroma
-                className="rtc-btn-accept"
-                icon={callType === 'VIDEO' ? <Video size={17} /> : <Phone size={17} />}
-                onClick={() => void handleAcceptIncoming()}
-              >
-                接听
-              </GlassButton>
-            </>
+          {showVideoStage ? (
+            <div className="rtc-video-stage">
+              <video ref={remoteVideoRef} autoPlay playsInline className="rtc-remote-video" />
+              <video ref={localVideoRef} autoPlay playsInline muted className="rtc-local-video" />
+              <div className="rtc-video-overlay-bar">
+                <strong>{peerInfo.nickname}</strong>
+                <span className="tabular">{shortStatus}</span>
+              </div>
+            </div>
           ) : (
-            <>
-              <GlassButton
-                variant="glass"
-                refraction={16}
-                icon={muted ? <MicOff size={16} /> : <Mic size={16} />}
-                onClick={toggleMute}
-              >
-                {muted ? '取消静音' : '静音'}
-              </GlassButton>
-              {callType === 'VIDEO' ? (
+            <div className="rtc-audio-stage">
+              <div className={`rtc-avatar-ring${status === 'ringing-in' || status === 'ringing-out' ? ' pulsing' : ''}`}>
+                <UserAvatar name={peerInfo.nickname} src={peerInfo.avatar} size="lg" />
+              </div>
+              <h3 style={{ margin: '10px 0 4px', fontSize: 17 }}>{peerInfo.nickname}</h3>
+              <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
+                {statusText}
+              </Text>
+            </div>
+          )}
+
+          <div className="rtc-controls">
+            {status === 'ringing-in' ? (
+              <>
                 <GlassButton
                   variant="glass"
+                  controlSize="small"
                   refraction={16}
-                  icon={cameraOff ? <VideoOff size={16} /> : <Video size={16} />}
-                  onClick={toggleCamera}
+                  className="rtc-btn-danger"
+                  icon={<PhoneOff size={15} />}
+                  onClick={() => teardownCall(true, 'REJECT')}
                 >
-                  {cameraOff ? '开摄像头' : '关摄像头'}
+                  拒绝
                 </GlassButton>
-              ) : null}
-              {status === 'connected' ? (
                 <GlassButton
-                  variant={screenSharing ? 'glassProminent' : 'glass'}
-                  refraction={16}
-                  icon={<MonitorUp size={16} />}
-                  onClick={() => void toggleScreenShare()}
+                  variant="glassProminent"
+                  controlSize="small"
+                  refraction={18}
+                  chroma
+                  className="rtc-btn-accept"
+                  icon={callType === 'VIDEO' ? <Video size={15} /> : <Phone size={15} />}
+                  onClick={() => void handleAcceptIncoming()}
                 >
-                  {screenSharing ? '停止共享' : '共享屏幕'}
+                  接听
                 </GlassButton>
-              ) : null}
-              <GlassButton
-                variant="glass"
-                refraction={16}
-                className="rtc-btn-danger"
-                icon={<PhoneOff size={16} />}
-                onClick={() => teardownCall(true, 'HANGUP')}
-              >
-                挂断
-              </GlassButton>
-            </>
-          )}
-        </div>
-      </GlassSurface>
+              </>
+            ) : (
+              <>
+                <GlassButton
+                  variant="glass"
+                  controlSize="small"
+                  refraction={16}
+                  icon={muted ? <MicOff size={15} /> : <Mic size={15} />}
+                  onClick={toggleMute}
+                >
+                  {muted ? '取消静音' : '静音'}
+                </GlassButton>
+                {callType === 'VIDEO' ? (
+                  <GlassButton
+                    variant="glass"
+                    controlSize="small"
+                    refraction={16}
+                    icon={cameraOff ? <VideoOff size={15} /> : <Video size={15} />}
+                    onClick={toggleCamera}
+                  >
+                    {cameraOff ? '开摄像头' : '关摄像头'}
+                  </GlassButton>
+                ) : null}
+                {status === 'connected' ? (
+                  <GlassButton
+                    variant={screenSharing ? 'glassProminent' : 'glass'}
+                    controlSize="small"
+                    refraction={16}
+                    icon={<MonitorUp size={15} />}
+                    onClick={() => void toggleScreenShare()}
+                  >
+                    {screenSharing ? '停止共享' : '共享屏幕'}
+                  </GlassButton>
+                ) : null}
+                <GlassButton
+                  variant="glass"
+                  controlSize="small"
+                  refraction={16}
+                  className="rtc-btn-danger"
+                  icon={<PhoneOff size={15} />}
+                  onClick={() => teardownCall(true, 'HANGUP')}
+                >
+                  挂断
+                </GlassButton>
+              </>
+            )}
+          </div>
+        </GlassSurface>
+      )}
     </div>
   );
 }
