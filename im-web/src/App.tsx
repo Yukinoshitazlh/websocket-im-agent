@@ -275,6 +275,7 @@ function WorkbenchShell() {
   const [showDevicesModal, setShowDevicesModal] = useState(false);
   const [showGlobalSearchModal, setShowGlobalSearchModal] = useState(false);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
+  const clearOutgoingCall = useCallback(() => setOutgoingCall(null), []);
   const [pinsOpen, setPinsOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
@@ -1662,7 +1663,7 @@ function WorkbenchShell() {
       <ReadDetailModal message={readDetailMsg} members={activeMembers} onClose={() => setReadDetailMsg(null)} />
       <ForwardModal open={showForwardModal} onClose={() => setShowForwardModal(false)} />
       <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} />
-      <RtcCallModal outgoingRequest={outgoingCall} onClearOutgoing={() => setOutgoingCall(null)} />
+      <RtcCallModal outgoingRequest={outgoingCall} onClearOutgoing={clearOutgoingCall} />
 
       {/* 全局二次确认弹窗（替代浏览器原生 window.confirm，使用 Liquid Glass GlassAlert） */}
       <GlassAlert

@@ -337,11 +337,29 @@ public class MessageService {
         payload.setFromNickname(userService.getNicknameCached(fromUserId));
         payload.setFromAvatar(userService.getAvatarCached(fromUserId));
 
+        String sig = payload.getSignalType().toUpperCase();
+        if ("OFFER".equals(sig)) {
+            String peerRoute = redisTemplate.opsForValue().get(RedisKeys.userRoute(toUserId));
+            if (peerRoute == null || peerRoute.isBlank()) {
+                RtcSignalPayload offlineReject = RtcSignalPayload.builder()
+                        .callId(payload.getCallId())
+                        .conversationId(payload.getConversationId())
+                        .fromUserId(toUserId)
+                        .toUserId(fromUserId)
+                        .signalType("REJECT")
+                        .mediaType(payload.getMediaType())
+                        .reason("对方当前不在线，请待对方上线后再发起通话")
+                        .build();
+                pushDispatchExecutor.execute(() ->
+                        dispatchPushToMembers(List.of(fromUserId), WsPacket.of(WsPacketType.RTC_SIGNAL, offlineReject)));
+                return;
+            }
+        }
+
         WsPacket<RtcSignalPayload> packet = WsPacket.of(WsPacketType.RTC_SIGNAL, payload);
         pushDispatchExecutor.execute(() -> {
             dispatchPushToMembers(List.of(toUserId), packet);
             // 接听/拒接/挂断同时同步给自己的其他在线端，自动停止其他端振铃
-            String sig = payload.getSignalType().toUpperCase();
             if ("ANSWER".equals(sig) || "REJECT".equals(sig) || "HANGUP".equals(sig)) {
                 dispatchPushToMembers(List.of(fromUserId), packet);
             }

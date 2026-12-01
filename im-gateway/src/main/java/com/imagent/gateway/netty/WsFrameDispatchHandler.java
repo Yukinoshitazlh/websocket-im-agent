@@ -278,6 +278,8 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
             } catch (Exception e) {
                 log.warn("转发 RTC_SIGNAL 失败: fromUserId={}, toUserId={}, err={}",
                         userId, payload.getToUserId(), e.getMessage());
+                writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                        Map.of("code", ErrorCode.INTERNAL_ERROR.getCode(), "message", "音视频信令转发失败，请检查网络或重启后端服务")));
             }
         });
     }
