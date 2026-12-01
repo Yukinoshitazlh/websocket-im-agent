@@ -1,18 +1,36 @@
 package com.imagent.server.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.imagent.common.constant.MqConstants;
+import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
+import com.imagent.common.mq.GatewayPushEvent;
+import com.imagent.common.protocol.WsPacketType;
 import com.imagent.common.protocol.payload.RtcSignalPayload;
 import com.imagent.common.security.SecretCryptoUtil;
 import com.imagent.server.config.ServerSecurityProperties;
+import com.imagent.server.mapper.ImConversationMapper;
+import com.imagent.server.mapper.ImMessageMapper;
+import com.imagent.server.mapper.ImUserMapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.Executor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class V4SecurityAndMediaTest {
 
@@ -96,5 +114,72 @@ class V4SecurityAndMediaTest {
         assertEquals(convId, parsed.getConversationId());
         assertEquals(fromUid, parsed.getFromUserId());
         assertEquals(toUid, parsed.getToUserId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void relayRtcSignalShouldRejectOfferWhenPeerIsStealthToCaller() {
+        long callerId = 1001L;
+        long stealthPeerId = 1002L;
+        long convId = 9001L;
+
+        UserService userService = mock(UserService.class);
+        ConversationService conversationService = mock(ConversationService.class);
+        FriendService friendService = mock(FriendService.class);
+        PresenceService presenceService = mock(PresenceService.class);
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+
+        when(conversationService.listMemberIds(convId)).thenReturn(List.of(callerId, stealthPeerId));
+        when(userService.getNicknameCached(callerId)).thenReturn("Alice");
+        when(userService.getAvatarCached(callerId)).thenReturn("");
+        // 关键：对方其实在线，但对 caller 隐身，因此 isOnlineVisibleTo 返回 false
+        when(presenceService.isOnlineVisibleTo(stealthPeerId, callerId)).thenReturn(false);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.multiGet(List.of(RedisKeys.userRoute(callerId)))).thenReturn(List.of("gateway-1"));
+
+        Executor directExecutor = Runnable::run;
+        MessageService messageService = new MessageService(
+                mock(ImMessageMapper.class),
+                mock(ImConversationMapper.class),
+                mock(ImUserMapper.class),
+                userService,
+                conversationService,
+                friendService,
+                presenceService,
+                mock(SeqGeneratorService.class),
+                mock(UnreadService.class),
+                mock(AgentBridgeService.class),
+                mock(RateLimitService.class),
+                mock(MessageCollabService.class),
+                redisTemplate,
+                rabbitTemplate,
+                mock(TransactionTemplate.class),
+                new ObjectMapper(),
+                directExecutor
+        );
+
+        RtcSignalPayload offer = RtcSignalPayload.builder()
+                .callId("call-stealth-1")
+                .conversationId(convId)
+                .toUserId(stealthPeerId)
+                .signalType("OFFER")
+                .mediaType("AUDIO")
+                .sdp("v=0")
+                .build();
+
+        messageService.relayRtcSignal(callerId, offer);
+
+        ArgumentCaptor<GatewayPushEvent> captor = ArgumentCaptor.forClass(GatewayPushEvent.class);
+        verify(rabbitTemplate).convertAndSend(eq(MqConstants.PUSH_EXCHANGE), eq("gateway-1"), captor.capture());
+
+        GatewayPushEvent pushed = captor.getValue();
+        // 绝不能推送给隐身的被叫方，而是向主叫方回推统一的离线拒接信令
+        assertEquals(List.of(callerId), pushed.getTargetUserIds());
+        assertEquals(WsPacketType.RTC_SIGNAL, pushed.getPacket().getType());
+        RtcSignalPayload rejectPayload = (RtcSignalPayload) pushed.getPacket().getData();
+        assertEquals("REJECT", rejectPayload.getSignalType());
+        assertEquals("对方当前不在线，暂时无法发起通话", rejectPayload.getReason());
     }
 }

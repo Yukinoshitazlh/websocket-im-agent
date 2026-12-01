@@ -339,8 +339,15 @@ public class MessageService {
 
         String sig = payload.getSignalType().toUpperCase();
         if ("OFFER".equals(sig)) {
-            String peerRoute = redisTemplate.opsForValue().get(RedisKeys.userRoute(toUserId));
-            if (peerRoute == null || peerRoute.isBlank()) {
+            boolean peerReachable;
+            if (presenceService != null) {
+                // 同时校验真实在线路由与隐身隐私策略（全员隐身 / 不给谁看 / 部分可见未在白名单均视作不可呼叫，防探测在线状态）
+                peerReachable = presenceService.isOnlineVisibleTo(toUserId, fromUserId);
+            } else {
+                String peerRoute = redisTemplate.opsForValue().get(RedisKeys.userRoute(toUserId));
+                peerReachable = peerRoute != null && !peerRoute.isBlank();
+            }
+            if (!peerReachable) {
                 RtcSignalPayload offlineReject = RtcSignalPayload.builder()
                         .callId(payload.getCallId())
                         .conversationId(payload.getConversationId())
@@ -348,7 +355,7 @@ public class MessageService {
                         .toUserId(fromUserId)
                         .signalType("REJECT")
                         .mediaType(payload.getMediaType())
-                        .reason("对方当前不在线，请待对方上线后再发起通话")
+                        .reason("对方当前不在线，暂时无法发起通话")
                         .build();
                 pushDispatchExecutor.execute(() ->
                         dispatchPushToMembers(List.of(fromUserId), WsPacket.of(WsPacketType.RTC_SIGNAL, offlineReject)));
