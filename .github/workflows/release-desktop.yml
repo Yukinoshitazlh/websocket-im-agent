@@ -85,11 +85,12 @@ jobs:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('PulseIM {0}', github.ref_name) || '' }}
           releaseBody: |
-            ## 脉信 PulseIM v4.1 桌面客户端（Tauri 2）
-            - 全新液态玻璃（Liquid Glass）视觉重构、液态变形输入栏与丝滑会话切换动效
-            - 微信式多会话独立窗口：鼠标拖出联系人/群聊即可开启多个原生独立系统窗口（支持置顶与共享单条 WebSocket）
-            - 视频通话独立系统窗口：默认独立系统窗口打开，支持自由调节大小、一键/双击全屏与屏幕共享
-            - 端到端加密、多端同步、离线发件箱、系统密钥链、无边框液态玻璃标题栏与自动更新
+            ## 脉信 PulseIM v4.1.2 桌面客户端（Tauri 2）
+            - 自定义 18 根可拖拽定位波形语音播放器，支持 1x/1.5x/2x 倍速与微信式菜单「转文字 / 收起文字」
+            - 文件消息升级为按后缀自动着色的独立高质感文档卡片（PPT / PDF / DOC / XLS / ZIP 等）
+            - 亮色模式采用 iMessage 冰雾灰对方气泡方案，深色模式重构为暗夜烟熏黑曜石材质与石墨明度阶梯
+            - 修复 Windows 独立会话小窗与独立视频通话窗异步创建、移除顶栏冗余锁图标与搜索框蓝框
+            - 支持微信式拖拽多会话独立窗、可自由缩放全屏独立视频通话窗、端到端加密与自动更新
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

@@ -233,6 +233,7 @@ export interface FileMeta {
   url: string;
   thumbnailUrl?: string;
   durationSec?: number;
+  transcript?: string;
   fileName: string;
   fileSize: number;
   contentType: string;

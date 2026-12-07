@@ -403,7 +403,7 @@ export function SidebarRail({
     >
       {/* 统一搜索入口（集合本地会话、用户搜索、跨会话消息与文件全局检索）+ 发起群聊 */}
       <div className="search-row">
-        <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-sh-border bg-background px-2.5 shadow-[inset_0_1px_2px_hsla(226,41%,7%,0.07)] transition-colors focus-within:border-ring focus-within:outline-2 focus-within:outline-offset-0 focus-within:outline-ring/30">
+        <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-sh-border bg-background px-2.5 shadow-[inset_0_1px_2px_hsla(226,41%,7%,0.07)] transition-colors">
           {isSearching ? (
             <Loader2 size={14} className="shrink-0 animate-spin text-primary" />
           ) : (
@@ -422,7 +422,7 @@ export function SidebarRail({
                 searchInputRef.current?.blur();
               }
             }}
-            className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none"
+            className="sidebar-search-input min-w-0 flex-1 border-0 bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none"
           />
           {searchKeyword ? (
             <button
@@ -433,9 +433,7 @@ export function SidebarRail({
             >
               <X size={13} />
             </button>
-          ) : (
-            <Kbd className="shrink-0">⌘K</Kbd>
-          )}
+          ) : null}
         </div>
 
         <Button

@@ -8,6 +8,7 @@ import com.imagent.server.dto.ReactionGroupVO;
 import com.imagent.server.dto.ToggleReactionRequest;
 import com.imagent.server.service.MessageCollabService;
 import com.imagent.server.service.MessageService;
+import com.imagent.server.service.VoiceTranscribeService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/messages")
@@ -27,6 +29,7 @@ public class MessageController {
 
     private final MessageService messageService;
     private final MessageCollabService messageCollabService;
+    private final VoiceTranscribeService voiceTranscribeService;
 
     /**
      * 游标分页历史记录：不传 beforeSeq 拉取最新；传入 beforeSeq 向上加载更早消息（无 OFFSET 深分页问题）
@@ -97,5 +100,14 @@ public class MessageController {
             @PathVariable Long msgId,
             @Valid @RequestBody ToggleReactionRequest request) {
         return Result.ok(messageCollabService.toggleReaction(UserContext.getUserId(), msgId, request.getEmoji()));
+    }
+
+    /**
+     * 语音消息转文字（优先命中 extra.transcript 缓存，未命中则调用 STT 转写并回写缓存）
+     */
+    @PostMapping("/{msgId}/transcribe")
+    public Result<Map<String, String>> transcribeAudio(@PathVariable Long msgId) {
+        String transcript = voiceTranscribeService.transcribe(UserContext.getUserId(), msgId);
+        return Result.ok(Map.of("transcript", transcript));
     }
 }

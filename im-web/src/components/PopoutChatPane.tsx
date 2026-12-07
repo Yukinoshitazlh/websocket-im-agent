@@ -513,7 +513,7 @@ export function PopoutChatPane({
             <VoiceRecorderButton
               variant="orb"
               disabled={!currentUser}
-              onSendAudio={(blob, sec) => sendAudioMessage(blob, sec, convId)}
+              onSendAudio={(blob, sec, transcript) => sendAudioMessage(blob, sec, transcript, convId)}
               onError={(msg) => pushToast(msg, 'error')}
             />
 

@@ -303,8 +303,9 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
       size="large"
       material="clear"
       radius="pill"
-      refraction={34}
-      chroma
+      renderer={theme === 'dark' ? 'css' : 'auto'}
+      refraction={theme === 'dark' ? 0 : 34}
+      chroma={theme !== 'dark'}
       className="pane-surface nav-rail nav-rail-crystal crystal-glass-shell"
       role="navigation"
       aria-label="主导航"
@@ -368,7 +369,8 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
             material="clear"
             size="small"
             radius="pill"
-            refraction={34}
+            renderer={theme === 'dark' ? 'css' : 'auto'}
+            refraction={theme === 'dark' ? 0 : 34}
             chroma={false}
             aria-hidden="true"
             className="lg-selection-lens nav-dock-lens liquid-crystal-lens"

@@ -13,6 +13,7 @@ import {
   useGlassPolicy,
   usePull
 } from '@ttqtt/liquid-glass-react';
+import { useChatStore } from '../stores/chat';
 
 export interface PearlGlassDockProps {
   children: ReactNode;
@@ -92,6 +93,8 @@ export function PearlGlassDock({
   onCommitDrag,
   'aria-label': ariaLabel
 }: PearlGlassDockProps) {
+  const theme = useChatStore((s) => s.theme);
+  const isDark = theme === 'dark';
   const policy = useGlassPolicy();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lensRef = useRef<HTMLDivElement | null>(null);
@@ -331,8 +334,9 @@ export function PearlGlassDock({
       size="large"
       material="clear"
       radius="pill"
-      refraction={refraction}
-      chroma={chroma}
+      renderer={isDark ? 'css' : 'auto'}
+      refraction={isDark ? 0 : refraction}
+      chroma={isDark ? false : chroma}
       className={`floating-crystal-pill crystal-glass-shell pearl-dock-surface ${className}`.trim()}
     >
       <div
@@ -352,7 +356,8 @@ export function PearlGlassDock({
           material="clear"
           size="small"
           radius="pill"
-          refraction={lensRefraction}
+          renderer={isDark ? 'css' : 'auto'}
+          refraction={isDark ? 0 : lensRefraction}
           chroma={false}
           aria-hidden="true"
           className="lg-selection-lens pearl-dock-lens liquid-crystal-lens"

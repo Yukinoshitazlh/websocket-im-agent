@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   Bell,
+  Captions,
   CheckSquare,
   Copy,
-  Download,
-  FileText,
+  Loader2,
   Lock,
   MessageSquareText,
-  Mic,
   MoreHorizontal,
   Phone,
   Pin,
@@ -24,6 +23,7 @@ import {
   Tooltip,
   type GlassMenuItem
 } from '@ttqtt/liquid-glass-react';
+import { useChatStore } from '../stores/chat';
 import type { ChatMessage, ConversationMember, ForwardBundleMeta } from '../types/im';
 import {
   formatCallRecordLabel,
@@ -34,9 +34,11 @@ import {
   parseForwardBundle
 } from '../utils/format';
 import { renderMarkdownSafe } from '../utils/markdown';
-import { isTauriRuntime, openExternalResource, resolveAssetUrl } from '../utils/runtime';
+import { resolveAssetUrl } from '../utils/runtime';
+import { FileMessageCard } from './FileMessageCard';
 import { PearlGlassDock } from './PearlGlassDock';
 import { UserAvatar } from './UserAvatar';
+import { VoiceMessageBubble } from './VoiceMessageBubble';
 
 const QUICK_REACT_EMOJIS = ['👍', '❤️', '😂', '🔥', '🎉', '👌', '👀'];
 
@@ -188,7 +190,54 @@ export function MessageItem({
 
   const actionsVisible = !multiSelect && Boolean(message.id) && (actionsOpen || menuOpen);
 
+  const transcribeAudioMessage = useChatStore((s) => s.transcribeAudioMessage);
+
   const fileMeta = useMemo(() => parseFileMeta(message.extra), [message.extra]);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [transcriptText, setTranscriptText] = useState<string | null>(() => fileMeta?.transcript || null);
+  const [transcriptError, setTranscriptError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (fileMeta?.transcript) {
+      setTranscriptText(fileMeta.transcript);
+    }
+  }, [fileMeta?.transcript]);
+
+  const handleToggleTranscribe = useCallback(async () => {
+    if (transcriptOpen) {
+      setTranscriptOpen(false);
+      return;
+    }
+    setTranscriptOpen(true);
+    setTranscriptError(null);
+
+    const cached = (fileMeta?.transcript || transcriptText || '').trim();
+    if (cached) {
+      setTranscriptText(cached);
+      return;
+    }
+
+    if (!message.id) {
+      setTranscriptError('该语音尚未同步完成，请稍后重试');
+      return;
+    }
+
+    setTranscriptLoading(true);
+    try {
+      const text = await transcribeAudioMessage(message.id);
+      setTranscriptText(text);
+    } catch (e: any) {
+      const raw = String(e?.message || '');
+      if (raw.includes('404') || raw.includes('Not Found')) {
+        setTranscriptError('该历史语音未附带识别文本；重启后端或新录制语音即可自动转文字');
+      } else {
+        setTranscriptError(raw || '语音转文字失败，请稍后重试');
+      }
+    } finally {
+      setTranscriptLoading(false);
+    }
+  }, [fileMeta?.transcript, message.id, transcribeAudioMessage, transcriptOpen, transcriptText]);
   const bundleMeta = useMemo(
     () => (message.msgType === 'FORWARD_BUNDLE' ? parseForwardBundle(message.extra) : null),
     [message.msgType, message.extra]
@@ -244,7 +293,18 @@ export function MessageItem({
   }, [isMine, message.seq, message.senderId, isRecalled, isSystem, members]);
 
   const menuItems = useMemo<GlassMenuItem[]>(() => {
-    const items: GlassMenuItem[] = [
+    const items: GlassMenuItem[] = [];
+    if (message.msgType === 'AUDIO') {
+      items.push({
+        key: 'transcribe',
+        label: transcriptOpen ? '收起文字' : '转文字',
+        icon: <Captions size={14} />,
+        onSelect: () => {
+          void handleToggleTranscribe();
+        }
+      });
+    }
+    items.push(
       {
         key: 'reply',
         label: '引用回复',
@@ -257,7 +317,7 @@ export function MessageItem({
         icon: <Copy size={14} />,
         onSelect: () => onCopy(message)
       }
-    ];
+    );
     if (message.id) {
       const msgId = message.id;
       items.push(
@@ -286,7 +346,7 @@ export function MessageItem({
       }
     }
     return items;
-  }, [message, canRecall, onReply, onCopy, onPin, onEnterMultiSelect, onRecall]);
+  }, [message, canRecall, onReply, onCopy, onPin, onEnterMultiSelect, onRecall, handleToggleTranscribe, transcriptOpen]);
 
   const handleMarkdownClick = async (ev: MouseEvent<HTMLDivElement>) => {
     const target = ev.target as HTMLElement | null;
@@ -355,7 +415,9 @@ export function MessageItem({
         message.msgType === 'IMAGE' || message.msgType === 'VIDEO' ? ' bubble-media' : ''
       }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}${
         message.msgType === 'E2EE_TEXT' ? ' bubble-e2ee' : ''
-      }${message.msgType === 'CALL_RECORD' ? ' bubble-call' : ''}`}
+      }${message.msgType === 'CALL_RECORD' ? ' bubble-call' : ''}${
+        message.msgType === 'AUDIO' ? ' bubble-audio' : ''
+      }${message.msgType === 'FILE' ? ' bubble-file' : ''}`}
       title={formatTimeShort(message.createdAt)}
     >
       {message.replyToContent ? (
@@ -409,19 +471,12 @@ export function MessageItem({
           {demoMode && fileMeta?.instantHit ? <div className="media-tag">SHA-256 秒传</div> : null}
         </div>
       ) : message.msgType === 'AUDIO' ? (
-        <div className="audio-card" onClick={(e) => e.stopPropagation()}>
-          <div className="audio-head">
-            <Mic size={14} />
-            <span>语音消息</span>
-            {fileMeta?.durationSec ? <span className="tabular">{fileMeta.durationSec}&quot;</span> : null}
-          </div>
-          <audio
-            controls
-            preload="metadata"
-            src={resolveAssetUrl(fileMeta?.url)}
-            className="msg-audio"
-          />
-        </div>
+        <VoiceMessageBubble
+          src={resolveAssetUrl(fileMeta?.url)}
+          durationSec={fileMeta?.durationSec}
+          seedKey={message.id || message.clientMsgId || fileMeta?.url}
+          isMine={isMine}
+        />
       ) : message.msgType === 'VIDEO' ? (
         <div className="video-wrap" onClick={(e) => e.stopPropagation()}>
           <video
@@ -439,33 +494,15 @@ export function MessageItem({
           ) : null}
         </div>
       ) : message.msgType === 'FILE' ? (
-        <a
-          className="file-card"
-          href={resolveAssetUrl(fileMeta?.url) || '#'}
-          download={fileMeta?.fileName || message.content}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (isTauriRuntime() && fileMeta?.url) {
-              e.preventDefault();
-              void openExternalResource(fileMeta.url);
-            }
-          }}
-        >
-          <div className="file-icon">
-            <FileText size={20} />
-          </div>
-          <div className="file-info">
-            <div className="file-name">{fileMeta?.fileName || message.content}</div>
-            <div className="file-sub">
-              <span>{formatFileSize(fileMeta?.fileSize)}</span>
-              {demoMode && fileMeta?.storageType ? <span>{fileMeta.storageType}</span> : null}
-              {demoMode && fileMeta?.instantHit ? <strong>秒传</strong> : null}
-            </div>
-          </div>
-          <Download size={16} style={{ flexShrink: 0, opacity: 0.8 }} />
-        </a>
+        <FileMessageCard
+          fileName={fileMeta?.fileName || message.content}
+          fileSize={fileMeta?.fileSize}
+          url={fileMeta?.url}
+          storageType={fileMeta?.storageType}
+          instantHit={fileMeta?.instantHit}
+          demoMode={demoMode}
+          isMine={isMine}
+        />
       ) : message.msgType === 'CALL_RECORD' ? (
         <button
           type="button"
@@ -717,6 +754,62 @@ export function MessageItem({
             <span className="hover-time tabular">{formatTimeShort(message.createdAt)}</span>
           ) : null}
         </div>
+
+        {message.msgType === 'AUDIO' && transcriptOpen ? (
+          <div
+            className={`voice-transcript-card${isMine ? ' is-mine' : ''}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {transcriptLoading ? (
+              <div className="voice-transcript-loading">
+                <Loader2 size={13} className="spin" />
+                <span>正在转文字...</span>
+              </div>
+            ) : transcriptError ? (
+              <div className="voice-transcript-error">
+                <span>{transcriptError}</span>
+                <button
+                  type="button"
+                  className="voice-transcript-btn"
+                  onClick={() => setTranscriptOpen(false)}
+                >
+                  收起
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="voice-transcript-text">{transcriptText}</div>
+                <div className="voice-transcript-foot">
+                  <span className="voice-transcript-tag">
+                    <Captions size={11} />
+                    <span>语音转文字</span>
+                  </span>
+                  <div className="voice-transcript-actions">
+                    <button
+                      type="button"
+                      className="voice-transcript-btn"
+                      onClick={() => {
+                        if (!transcriptText) return;
+                        void navigator.clipboard?.writeText(transcriptText).then(() => {
+                          onCopiedToast('已复制语音文字');
+                        });
+                      }}
+                    >
+                      复制
+                    </button>
+                    <button
+                      type="button"
+                      className="voice-transcript-btn"
+                      onClick={() => setTranscriptOpen(false)}
+                    >
+                      收起
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
 
         {message.reactions && message.reactions.length > 0 && message.id ? (
           <div className="reaction-bar" onClick={(e) => e.stopPropagation()}>

@@ -1348,24 +1348,6 @@ function WorkbenchShell() {
                     >
                       {activeConversation.type === 1 && activeConversation.peerUserId ? (
                         <>
-                          <Tooltip
-                            content={
-                              isE2eeActive
-                                ? `私密端到端加密已开启${activePeerE2eeKey?.fingerprint ? ` · 对方指纹 ${activePeerE2eeKey.fingerprint.slice(0, 14)}` : ''}（点击关闭）`
-                                : '开启单聊端到端私密加密（服务端与 AI 不可见）'
-                            }
-                          >
-                            <button
-                              type="button"
-                              data-dock-item
-                              data-active={isE2eeActive ? 'true' : undefined}
-                              className={`pearl-dock-icon-btn${isE2eeActive ? ' e2ee-active-btn' : ''}`}
-                              aria-label={isE2eeActive ? '关闭端到端加密' : '开启端到端加密'}
-                              onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
-                            >
-                              {isE2eeActive ? <Lock size={15} /> : <LockOpen size={15} />}
-                            </button>
-                          </Tooltip>
                           <Tooltip content="发起 1v1 语音通话">
                             <button
                               type="button"

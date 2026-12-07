@@ -1,6 +1,6 @@
 [package]
 name = "pulseim-desktop"
-version = "4.1.1"
+version = "4.1.2"
 description = "脉信 PulseIM 桌面客户端 — 即时通信与 AI Agent 协同工作台"
 authors = ["PulseIM"]
 edition = "2021"

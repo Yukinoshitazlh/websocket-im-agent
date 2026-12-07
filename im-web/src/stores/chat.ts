@@ -487,9 +487,15 @@ export interface ChatStoreState {
   ) => boolean;
   sendFileMessage: (
     file: File,
-    opts?: { durationSec?: number; forceMsgType?: 'AUDIO' | 'VIDEO' | 'IMAGE' | 'FILE'; conversationId?: string }
+    opts?: {
+      durationSec?: number;
+      forceMsgType?: 'AUDIO' | 'VIDEO' | 'IMAGE' | 'FILE';
+      conversationId?: string;
+      transcript?: string;
+    }
   ) => Promise<void>;
-  sendAudioMessage: (blob: Blob, durationSec: number, conversationId?: string) => Promise<void>;
+  sendAudioMessage: (blob: Blob, durationSec: number, transcript?: string, conversationId?: string) => Promise<void>;
+  transcribeAudioMessage: (msgId: string) => Promise<string>;
   registerPopoutConv: (convId: string) => void;
   unregisterPopoutConv: (convId: string) => void;
   loadPopoutThread: (convId: string) => Promise<void>;
@@ -2748,7 +2754,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           contentType: uploaded.contentType,
           storageType: uploaded.storageType,
           instantHit: uploaded.instantHit,
-          durationSec: uploaded.durationSec ?? opts?.durationSec
+          durationSec: uploaded.durationSec ?? opts?.durationSec,
+          transcript: opts?.transcript?.trim() || undefined
         };
 
         const bodyContent =
@@ -2777,7 +2784,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
-    sendAudioMessage: async (blob, durationSec, conversationId) => {
+    sendAudioMessage: async (blob, durationSec, transcript, conversationId) => {
       const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
       const file = new File([blob], `voice-${Date.now()}.${ext}`, {
         type: blob.type || 'audio/webm'
@@ -2785,8 +2792,42 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       await get().sendFileMessage(file, {
         durationSec: Math.max(1, Math.round(durationSec)),
         forceMsgType: 'AUDIO',
-        conversationId
+        conversationId,
+        transcript
       });
+    },
+
+    transcribeAudioMessage: async (msgId) => {
+      const resp = await apiRequest<{ transcript: string }>(
+        `/api/messages/${encodeURIComponent(msgId)}/transcribe`,
+        get().token,
+        { method: 'POST' }
+      );
+      const transcript = (resp?.transcript || '').trim();
+      if (!transcript) {
+        throw new Error('未能识别出有效语音内容');
+      }
+      // 同步回填本地消息 extra 缓存，后续再次展开零延迟
+      const patchMsg = (m: ChatMessage): ChatMessage => {
+        if (String(m.id) !== String(msgId)) return m;
+        try {
+          const parsed = m.extra ? JSON.parse(m.extra) : {};
+          return { ...m, extra: JSON.stringify({ ...parsed, transcript }) };
+        } catch {
+          return m;
+        }
+      };
+      set((s) => {
+        const nextPopouts: Record<string, ChatMessage[]> = {};
+        for (const [cid, list] of Object.entries(s.popoutMessagesByConv)) {
+          nextPopouts[cid] = list.map(patchMsg);
+        }
+        return {
+          messages: s.messages.map(patchMsg),
+          popoutMessagesByConv: nextPopouts
+        };
+      });
+      return transcript;
     },
 
     registerPopoutConv: (convId) => {
