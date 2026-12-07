@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Minus, Search, Square, X } from 'lucide-react';
+import { Minus, Square, X } from 'lucide-react';
 import {
   closeDesktopWindow,
   getDesktopAppVersion,
@@ -9,11 +9,10 @@ import {
 } from '../utils/runtime';
 
 interface DesktopTitlebarProps {
-  loggedIn: boolean;
-  onOpenGlobalSearch: () => void;
+  loggedIn?: boolean;
 }
 
-export function DesktopTitlebar({ loggedIn, onOpenGlobalSearch }: DesktopTitlebarProps) {
+export function DesktopTitlebar(_props: DesktopTitlebarProps) {
   const [version, setVersion] = useState('4.0.0');
 
   useEffect(() => {
@@ -55,20 +54,8 @@ export function DesktopTitlebar({ loggedIn, onOpenGlobalSearch }: DesktopTitleba
         <span className="dt-ver">v{version}</span>
       </div>
 
-      {loggedIn ? (
-        <button
-          type="button"
-          className="dt-search-pill"
-          onClick={onOpenGlobalSearch}
-          title="全局搜索联系人、会话、聊天记录与文件 (Ctrl+K)"
-        >
-          <Search size={12} />
-          <span>全局搜索消息、联系人与文件...</span>
-          <kbd>Ctrl K</kbd>
-        </button>
-      ) : (
-        <div className="dt-spacer" data-tauri-drag-region />
-      )}
+      {/* 顶部全局搜索框已整合至左侧「搜索会话和用户」统一入口，保持标题栏极致简洁 */}
+      <div className="dt-spacer" data-tauri-drag-region />
 
       <div className="dt-win-controls">
         <button

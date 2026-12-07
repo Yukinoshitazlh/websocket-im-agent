@@ -84,7 +84,12 @@ jobs:
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('PulseIM {0}', github.ref_name) || '' }}
-          releaseBody: '脉信 PulseIM v4.0 桌面客户端安装包（Tauri 2，含端到端加密、多端同步、离线发件箱、语音/视频/WebRTC 通话、系统密钥链、无边框液态玻璃标题栏与自动更新）。'
+          releaseBody: |
+            ## 脉信 PulseIM v4.1 桌面客户端（Tauri 2）
+            - 全新液态玻璃（Liquid Glass）视觉重构、液态变形输入栏与丝滑会话切换动效
+            - 微信式多会话独立窗口：鼠标拖出联系人/群聊即可开启多个原生独立系统窗口（支持置顶与共享单条 WebSocket）
+            - 视频通话独立系统窗口：默认独立系统窗口打开，支持自由调节大小、一键/双击全屏与屏幕共享
+            - 端到端加密、多端同步、离线发件箱、系统密钥链、无边框液态玻璃标题栏与自动更新
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

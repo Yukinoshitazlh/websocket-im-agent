@@ -379,6 +379,131 @@ export async function closeDesktopWindow(): Promise<void> {
   }
 }
 
+export function getPopoutConversationIdFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('popout');
+    return id && id.trim() ? id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isRtcWindowFromUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('rtc') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export async function openDesktopRtcWindow(
+  title = '脉信视频通话',
+  width = 840,
+  height = 560
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_rtc_call_window', { title, width, height });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setDesktopWindowFullscreen(fullscreen: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().setFullscreen(fullscreen);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isDesktopWindowFullscreen(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    return await getCurrentWindow().isFullscreen();
+  } catch {
+    return false;
+  }
+}
+
+export async function openDesktopChatPopout(
+  convId: string,
+  title: string,
+  screenX?: number,
+  screenY?: number
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_chat_popout', {
+      convId,
+      title,
+      x: typeof screenX === 'number' && Number.isFinite(screenX) ? Math.round(screenX) : null,
+      y: typeof screenY === 'number' && Number.isFinite(screenY) ? Math.round(screenY) : null
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setDesktopWindowAlwaysOnTop(pinned: boolean): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().setAlwaysOnTop(pinned);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function startDesktopWindowDragging(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().startDragging();
+  } catch {
+    // ignore
+  }
+}
+
+export async function emitDesktopEvent(event: string, payload: unknown): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { emit } = await import('@tauri-apps/api/event');
+    await emit(event, payload);
+  } catch {
+    // ignore
+  }
+}
+
+export async function listenDesktopEvent<T>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    const unlisten = await listen<T>(event, (ev) => {
+      handler(ev.payload);
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
 export async function syncDesktopUnreadCount(count: number): Promise<void> {
   if (!isTauriRuntime()) return;
   try {

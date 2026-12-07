@@ -400,7 +400,7 @@ export function MessageItem({
             src={resolveAssetUrl(fileMeta?.thumbnailUrl || fileMeta?.url || message.content)}
             alt={fileMeta?.fileName || '图片'}
             className="msg-image"
-            loading="lazy"
+            decoding="async"
             onClick={(e) => {
               e.stopPropagation();
               onPreviewImage(resolveAssetUrl(fileMeta?.url || message.content));

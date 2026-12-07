@@ -1,51 +1,33 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import {
   Bell,
-  BellOff,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   Crown,
   LogOut,
-  Megaphone,
   Minus,
-  PenLine,
-  Pin,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
-  Tag,
-  Trash2,
-  User,
   UserCheck,
-  Users,
   X
 } from 'lucide-react';
 import {
-  Banner,
-  Card,
-  Divider,
-  GlassBadge,
-  GlassButton,
-  GlassCheckbox,
-  GlassIconButton,
-  GlassSegmentedControl,
-  GlassSurface,
-  GlassSwitch,
-  List,
-  ListRow,
-  ListSection,
   MaterialView,
   NavigationStack,
-  SearchField,
-  Text,
-  TextField,
-  Tooltip,
   useNavigationStack,
   type NavigationPage
 } from '@ttqtt/liquid-glass-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
 import { selectActiveConversation, useChatStore } from '../stores/chat';
 import type { ConversationMember, UserProfile } from '../types/im';
 import { formatIsoDateTime, formatTimeShort } from '../utils/format';
@@ -65,7 +47,7 @@ interface InspectorDrawerProps {
 
 const MEMBER_COLLAPSE_LIMIT = 14;
 
-/** Bridges NavigationStack push/pop API out to parent handlers so every secondary page gets native iOS directional animations. */
+/** Bridges NavigationStack push/pop API out to parent handlers so every secondary page gets smooth directional animations. */
 function StackBridge({
   apiRef
 }: {
@@ -145,6 +127,7 @@ export function InspectorDrawer({
   };
 
   const [keyword, setKeyword] = useState('');
+  const [memberSearchOpen, setMemberSearchOpen] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
   const [membersExpanded, setMembersExpanded] = useState(false);
   const [removeMode, setRemoveMode] = useState(false);
@@ -240,6 +223,7 @@ export function InspectorDrawer({
 
   useEffect(() => {
     setInfoSubView('main');
+    setMemberSearchOpen(false);
     setMemberSearch('');
     setMembersExpanded(false);
     setRemoveMode(false);
@@ -481,90 +465,140 @@ export function InspectorDrawer({
     onClose();
   };
 
+  const closeDrawerButton = (
+    <Button
+      variant="ghost"
+      size="iconSm"
+      aria-label="关闭面板"
+      title="关闭面板"
+      onClick={onClose}
+    >
+      <X size={16} />
+    </Button>
+  );
+
   const renderSearchBody = (placeholder: string, emptyPrompt: string) => (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <SearchField
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground" />
+          <Input
             aria-label={placeholder}
             placeholder={placeholder}
             value={keyword}
-            onValueChange={setKeyword}
-            onSubmitQuery={(val) => {
-              void searchConversationHistory(val);
+            onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void searchConversationHistory(keyword);
             }}
+            className="h-9 pl-8"
           />
         </div>
-        <GlassButton
-          variant="glassProminent"
-          controlSize="small"
+        <Button
+          variant="default"
+          size="default"
           loading={searchLoading}
           onClick={() => void searchConversationHistory(keyword)}
+          className="h-9 shrink-0 px-3.5"
         >
           搜索
-        </GlassButton>
+        </Button>
       </div>
 
       {searchResults.length > 0 ? (
-        <List variant="insetGrouped" className="glass-options-list">
-          <ListSection>
-            {searchResults.map((m) => (
-              <ListRow
-                key={m.id || m.seq}
-                label={m.senderNickname}
-                secondaryLabel={m.content}
-                value={formatTimeShort(m.createdAt)}
-                onSelect={() => onJumpToSeq(m.seq)}
-              />
-            ))}
-          </ListSection>
-        </List>
+        <div className="flex flex-col gap-1.5">
+          {searchResults.map((m) => (
+            <button
+              key={m.id || m.seq}
+              type="button"
+              onClick={() => onJumpToSeq(m.seq)}
+              className="flex w-full cursor-pointer flex-col gap-1 rounded-[10px] border border-sh-border bg-muted px-3 py-2.5 text-left transition-colors hover:border-sh-border-strong hover:bg-secondary"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-[12px] font-semibold text-foreground">{m.senderNickname}</span>
+                <span className="tabular shrink-0 text-[12px] text-muted-foreground">
+                  {formatTimeShort(m.createdAt)}
+                </span>
+              </div>
+              <span className="line-clamp-2 text-[12px] leading-normal text-muted-foreground">
+                {m.content}
+              </span>
+            </button>
+          ))}
+        </div>
       ) : (
-        <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '12px 0' }}>
+        <p className="py-6 text-center text-[12px] text-muted-foreground">
           {keyword.trim() ? '未搜索到匹配消息' : emptyPrompt}
-        </Text>
+        </p>
       )}
     </div>
   );
 
-  const closeDrawerButton = (
-    <Tooltip content="关闭面板">
-      <GlassIconButton
-        aria-label="关闭面板"
-        variant="glass"
-        refraction={18}
-        className="floating-crystal-pill"
-        controlSize="small"
-        onClick={onClose}
-      >
-        <X size={14} />
-      </GlassIconButton>
-    </Tooltip>
-  );
-
   const renderGroupMainContent = () => {
     if (!activeConversation) return null;
+    const totalCount = activeMembers.length || activeConversation.memberCount || 0;
+
     return (
-      <div className="inspector-stack-content">
-        <SearchField
-          aria-label="搜索群成员"
-          placeholder="搜索群成员"
-          value={memberSearch}
-          onValueChange={setMemberSearch}
-        />
+      <div className="flex flex-col gap-4 px-4 pt-3 pb-5">
+        {/* 1. 群成员区（无外框，直接铺在洁净表面上，焦点直达人像） */}
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-muted-foreground">群成员</span>
+            <div className="flex items-center gap-1.5">
+              <span className="tabular text-[12px] font-semibold text-foreground">{totalCount} 人</span>
+              <Button
+                variant={memberSearchOpen || memberSearch ? 'secondary' : 'ghost'}
+                size="iconSm"
+                aria-label="搜索群成员"
+                title="搜索群成员"
+                className="size-6"
+                onClick={() => {
+                  setMemberSearchOpen((v) => {
+                    if (v) setMemberSearch('');
+                    return !v;
+                  });
+                }}
+              >
+                <Search size={13} />
+              </Button>
+            </div>
+          </div>
 
-        {removeMode ? (
-          <Banner
-            title="移出成员模式"
-            message="点击抖动成员头像右上角 - 移出群聊"
-            tone="warning"
-            action={{ label: '完成', onSelect: () => setRemoveMode(false) }}
-          />
-        ) : null}
+          {memberSearchOpen ? (
+            <div className="relative flex items-center">
+              <Search size={13} className="pointer-events-none absolute left-2.5 text-muted-foreground" />
+              <Input
+                aria-label="搜索群成员"
+                placeholder="输入昵称或账号筛选成员..."
+                value={memberSearch}
+                onChange={(e) => setMemberSearch(e.target.value)}
+                className="h-8 pl-8 pr-7 text-[12px]"
+                autoFocus
+              />
+              {memberSearch ? (
+                <button
+                  type="button"
+                  aria-label="清除筛选"
+                  onClick={() => setMemberSearch('')}
+                  className="absolute right-2 cursor-pointer text-muted-foreground hover:text-foreground"
+                >
+                  <X size={13} />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
-        {/* 4 列群成员液态玻璃卡片（移出模式附带 iPhone 主屏微幅抖动动效） */}
-        <GlassSurface size="large" radius={22} refraction={20} className="drawer-glass-card">
-          <div className="wx-member-grid">
+          {removeMode ? (
+            <div className="flex items-center justify-between gap-2 rounded-[10px] border border-sh-border bg-warning-subtle px-3 py-2">
+              <span className="text-[12px] font-semibold text-warning-subtle-ink">
+                点击抖动头像右上角 - 移出成员
+              </span>
+              <Button variant="outline" size="sm" className="h-6 px-2 text-[12px]" onClick={() => setRemoveMode(false)}>
+                完成
+              </Button>
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-4 gap-x-2 gap-y-3">
             {displayedMembers.map((m) => {
               const removable = canRemoveMember(m);
               const name = displayMemberName(m);
@@ -578,8 +612,8 @@ export function InspectorDrawer({
                   title={removeMode && removable ? `点击移出 ${name}` : `查看 ${name} 资料`}
                   onClick={() => handleMemberTileClick(m)}
                 >
-                  <div className="wx-avatar-box">
-                    <UserAvatar name={name} seed={m.username} src={m.avatar} online={m.online} size="lg" />
+                  <div className="relative flex size-10 items-center justify-center">
+                    <UserAvatar name={name} seed={m.username} src={m.avatar} online={m.online} size="md" />
                     {m.role === 3 && !removeMode ? (
                       <span className="wx-owner-dot" title="群主">
                         <Crown size={9} />
@@ -591,7 +625,7 @@ export function InspectorDrawer({
                       </span>
                     ) : null}
                   </div>
-                  <span className="wx-member-name">{name}</span>
+                  <span className="max-w-full truncate text-[12px] text-foreground/85">{name}</span>
                 </button>
               );
             })}
@@ -603,10 +637,10 @@ export function InspectorDrawer({
                 title="邀请好友加入群聊"
                 onClick={() => void openInviteView()}
               >
-                <span className="wx-dashed-box">
-                  <Plus size={18} />
+                <span className="flex size-10 items-center justify-center rounded-full border border-dashed border-sh-border-strong bg-muted text-muted-foreground transition-colors hover:border-primary hover:text-primary">
+                  <Plus size={16} />
                 </span>
-                <span className="wx-member-name">添加</span>
+                <span className="text-[12px] text-muted-foreground">邀请</span>
               </button>
             ) : null}
 
@@ -617,100 +651,115 @@ export function InspectorDrawer({
                 title={removeMode ? '退出移出模式' : '移出群成员'}
                 onClick={() => setRemoveMode((v) => !v)}
               >
-                <span className="wx-dashed-box">
-                  <Minus size={18} />
+                <span
+                  className={`flex size-10 items-center justify-center rounded-full border border-dashed transition-colors ${
+                    removeMode
+                      ? 'border-destructive-ink bg-destructive-subtle text-destructive-ink'
+                      : 'border-sh-border-strong bg-muted text-muted-foreground hover:border-destructive-ink hover:text-destructive-ink'
+                  }`}
+                >
+                  <Minus size={16} />
                 </span>
-                <span className="wx-member-name">{removeMode ? '完成' : '移出'}</span>
+                <span className="text-[12px] text-muted-foreground">{removeMode ? '完成' : '移出'}</span>
               </button>
             ) : null}
           </div>
 
           {memberSearch.trim() && filteredMembers.length === 0 ? (
-            <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '10px 0 0' }}>
-              未找到匹配的群成员
-            </Text>
+            <p className="py-2 text-center text-[12px] text-muted-foreground">未找到匹配的群成员</p>
           ) : null}
 
           {hasHiddenMembers ? (
-            <div style={{ marginTop: 12 }}>
-              <GlassButton
-                variant="glass"
-                controlSize="small"
-                trailingIcon={membersExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                onClick={() => setMembersExpanded((v) => !v)}
-                style={{ width: '100%' }}
-              >
-                {membersExpanded ? '收起群成员' : `查看更多群成员 (${filteredMembers.length})`}
-              </GlassButton>
-            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full text-muted-foreground"
+              onClick={() => setMembersExpanded((v) => !v)}
+            >
+              <span>{membersExpanded ? '收起群成员' : `查看更多群成员 (${filteredMembers.length})`}</span>
+              {membersExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </Button>
           ) : null}
-        </GlassSurface>
 
-        {isAdminOrOwner && pendingJoinCount > 0 ? (
-          <List variant="insetGrouped" className="glass-options-list">
-            <ListSection>
-              <ListRow
-                label="待确认的入群申请"
-                leading={<UserCheck size={15} />}
-                accessory={
-                  <GlassBadge count={pendingJoinCount} tone="notification" aria-label={`${pendingJoinCount} 条待确认申请`} />
-                }
-                disclosure
-                onSelect={() => void openJoinRequestsView()}
-              />
-            </ListSection>
-          </List>
-        ) : null}
+          {isAdminOrOwner && pendingJoinCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => void openJoinRequestsView()}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-[10px] border border-sh-border bg-brand-subtle/60 px-3 py-2 text-left transition-colors hover:bg-brand-subtle"
+            >
+              <UserCheck size={14} className="shrink-0 text-brand-subtle-ink" />
+              <span className="flex-1 text-[12px] font-semibold text-brand-subtle-ink">待确认的入群申请</span>
+              <Badge variant="danger">{pendingJoinCount}</Badge>
+              <ChevronRight size={14} className="text-brand-subtle-ink" />
+            </button>
+          ) : null}
+        </section>
 
-        {/* 群信息项（每个选项独立液态玻璃胶囊） */}
-        <List variant="insetGrouped" className="glass-options-list">
-          <ListSection header="群聊信息">
+        <Separator />
+
+        {/* 2. 核心信息字段区（外置弱化标签 + 浅底圆角字段盒，主次一目了然） */}
+        <section className="flex flex-col gap-3">
+          {/* 群聊名称 */}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-muted-foreground">群聊名称</span>
             {editingField === 'title' ? (
-              <div className="glass-inline-editor">
-                <TextField
-                  ref={fieldInputRef}
-                  label="群聊名称"
-                  controlSize="small"
-                  maxLength={40}
-                  placeholder="输入群聊名称"
-                  value={fieldDraft}
-                  onChange={(e) => setFieldDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void commitEditField();
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      cancelEditField();
-                    }
-                  }}
-                  onBlur={() => void commitEditField()}
-                />
-              </div>
-            ) : (
-              <ListRow
-                label="群聊名称"
-                secondaryLabel={activeConversation.title}
-                leading={<PenLine size={15} />}
-                disclosure
-                onSelect={() => startEditField('title')}
+              <Input
+                ref={fieldInputRef}
+                aria-label="群聊名称"
+                maxLength={40}
+                placeholder="输入群聊名称"
+                value={fieldDraft}
+                onChange={(e) => setFieldDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void commitEditField();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelEditField();
+                  }
+                }}
+                onBlur={() => void commitEditField()}
               />
+            ) : (
+              <button
+                type="button"
+                onClick={() => startEditField('title')}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] border border-sh-border bg-muted px-3 py-2.5 text-left text-[14px] text-foreground transition-colors hover:border-sh-border-strong hover:bg-secondary"
+              >
+                <span className="truncate">{activeConversation.title}</span>
+                <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+              </button>
             )}
+          </div>
 
-            <ListRow
-              label="群公告"
-              secondaryLabel={activeConversation.announcement || '发布后会通知全部群成员'}
-              leading={<Megaphone size={15} />}
-              disclosure
-              onSelect={openAnnouncementView}
-            />
+          {/* 群公告 */}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-muted-foreground">群公告</span>
+            <button
+              type="button"
+              onClick={openAnnouncementView}
+              className="flex w-full cursor-pointer items-start justify-between gap-2 rounded-[10px] border border-sh-border bg-muted px-3 py-2.5 text-left transition-colors hover:border-sh-border-strong hover:bg-secondary"
+            >
+              <span
+                className={`line-clamp-3 flex-1 text-[12px] leading-relaxed ${
+                  activeConversation.announcement ? 'text-foreground/85' : 'text-muted-foreground'
+                }`}
+              >
+                {activeConversation.announcement || '暂无群公告，点击查看或发布'}
+              </span>
+              <ChevronRight size={14} className="mt-0.5 shrink-0 text-muted-foreground" />
+            </button>
+          </div>
 
-            {editingField === 'remark' ? (
-              <div className="glass-inline-editor">
-                <TextField
+          {/* 备注 & 我在本群的昵称（双列紧凑字段盒，编辑态自动撑满一行） */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className={`flex flex-col gap-1.5${editingField === 'remark' ? ' col-span-2' : ''}`}>
+              <span className="text-[12px] text-muted-foreground">群聊备注</span>
+              {editingField === 'remark' ? (
+                <Input
                   ref={fieldInputRef}
-                  label="群聊备注"
-                  controlSize="small"
+                  aria-label="群聊备注"
                   maxLength={64}
                   placeholder="仅自己可见（留空恢复原名）"
                   value={fieldDraft}
@@ -726,23 +775,30 @@ export function InspectorDrawer({
                   }}
                   onBlur={() => void commitEditField()}
                 />
-              </div>
-            ) : (
-              <ListRow
-                label="备注"
-                secondaryLabel={activeConversation.groupRemark || '群聊的备注仅自己可见'}
-                leading={<Tag size={15} />}
-                disclosure
-                onSelect={() => startEditField('remark')}
-              />
-            )}
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => startEditField('remark')}
+                  className="flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[10px] border border-sh-border bg-muted px-2.5 py-2 text-left text-[12px] transition-colors hover:border-sh-border-strong hover:bg-secondary"
+                >
+                  <span
+                    className={`truncate ${
+                      activeConversation.groupRemark ? 'text-foreground' : 'text-muted-foreground'
+                    }`}
+                  >
+                    {activeConversation.groupRemark || '未设置'}
+                  </span>
+                  <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
+                </button>
+              )}
+            </div>
 
-            {editingField === 'groupNickname' ? (
-              <div className="glass-inline-editor">
-                <TextField
+            <div className={`flex flex-col gap-1.5${editingField === 'groupNickname' ? ' col-span-2' : ''}`}>
+              <span className="text-[12px] text-muted-foreground">我在本群的昵称</span>
+              {editingField === 'groupNickname' ? (
+                <Input
                   ref={fieldInputRef}
-                  label="我在本群的昵称"
-                  controlSize="small"
+                  aria-label="我在本群的昵称"
                   maxLength={64}
                   placeholder="留空恢复默认昵称"
                   value={fieldDraft}
@@ -758,89 +814,106 @@ export function InspectorDrawer({
                   }}
                   onBlur={() => void commitEditField()}
                 />
-              </div>
-            ) : (
-              <ListRow
-                label="我在本群的昵称"
-                secondaryLabel={activeConversation.myGroupNickname || currentUser?.nickname || '未设置'}
-                leading={<User size={15} />}
-                disclosure
-                onSelect={() => startEditField('groupNickname')}
-              />
-            )}
-          </ListSection>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => startEditField('groupNickname')}
+                  className="flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-[10px] border border-sh-border bg-muted px-2.5 py-2 text-left text-[12px] text-foreground transition-colors hover:border-sh-border-strong hover:bg-secondary"
+                >
+                  <span className="truncate">
+                    {activeConversation.myGroupNickname || currentUser?.nickname || '未设置'}
+                  </span>
+                  <ChevronRight size={13} className="shrink-0 text-muted-foreground" />
+                </button>
+              )}
+            </div>
+          </div>
 
-          <ListSection>
-            <ListRow
-              label="查找聊天内容"
-              leading={<Search size={15} />}
-              disclosure
-              onSelect={() => pushInfoSubView('search', '查找聊天内容')}
-            />
-          </ListSection>
+          {/* 快捷入口（无边框轻量行，与上方资料字段盒形成清晰层级区分） */}
+          <div className="flex flex-col gap-0.5 pt-1">
+            <button
+              type="button"
+              onClick={() => pushInfoSubView('search', '查找聊天内容')}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Search size={15} className="text-muted-foreground" />
+                <span>查找聊天内容</span>
+              </span>
+              <ChevronRight size={14} className="text-muted-foreground" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onEnterMultiSelect();
+                onClose();
+              }}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+            >
+              <span className="inline-flex items-center gap-2">
+                <CheckSquare size={15} className="text-muted-foreground" />
+                <span>批量选择消息</span>
+              </span>
+              <ChevronRight size={14} className="text-muted-foreground" />
+            </button>
+          </div>
+        </section>
 
-          <ListSection header="群设置">
-            <ListRow
-              label="进群需要管理员确认"
-              leading={<ShieldCheck size={15} />}
-              accessory={
-                <GlassSwitch
-                  aria-label="进群需要管理员确认"
-                  checked={Boolean(activeConversation.joinApprovalRequired)}
-                  disabled={!isAdminOrOwner || togglingKey === 'joinApproval'}
-                  onCheckedChange={(v) => void toggleJoinApproval(v)}
-                />
-              }
-            />
-            <ListRow
-              label="消息免打扰"
-              leading={<BellOff size={15} />}
-              accessory={
-                <GlassSwitch
-                  aria-label="消息免打扰"
-                  checked={Boolean(activeConversation.muted)}
-                  disabled={togglingKey === 'muted'}
-                  onCheckedChange={(v) => void togglePref('muted', v)}
-                />
-              }
-            />
-            <ListRow
-              label="置顶聊天"
-              leading={<Pin size={15} />}
-              accessory={
-                <GlassSwitch
-                  aria-label="置顶聊天"
-                  checked={Boolean(activeConversation.pinned)}
-                  disabled={togglingKey === 'pinned'}
-                  onCheckedChange={(v) => void togglePref('pinned', v)}
-                />
-              }
-            />
-            <ListRow
-              label="显示群成员昵称"
-              leading={<Users size={15} />}
-              accessory={
-                <GlassSwitch
-                  aria-label="显示群成员昵称"
-                  checked={showMemberNicknameOn}
-                  disabled={togglingKey === 'showMemberNickname'}
-                  onCheckedChange={(v) => void togglePref('showMemberNickname', v)}
-                />
-              }
-            />
-          </ListSection>
-        </List>
+        <Separator />
 
-        <GlassButton
-          variant="glass"
-          refraction={20}
-          className="floating-crystal-pill glass-destructive-btn"
-          icon={<LogOut size={15} />}
-          onClick={() => void handleLeave()}
-          style={{ width: '100%' }}
-        >
-          退出群聊
-        </GlassButton>
+        {/* 3. 开关设置区（纯净无框排版：左标题 + 右 shadcn Switch） */}
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 text-[14px] text-foreground">
+            <span>置顶聊天</span>
+            <Switch
+              aria-label="置顶聊天"
+              checked={Boolean(activeConversation.pinned)}
+              disabled={togglingKey === 'pinned'}
+              onCheckedChange={(v) => void togglePref('pinned', v)}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 text-[14px] text-foreground">
+            <span>消息免打扰</span>
+            <Switch
+              aria-label="消息免打扰"
+              checked={Boolean(activeConversation.muted)}
+              disabled={togglingKey === 'muted'}
+              onCheckedChange={(v) => void togglePref('muted', v)}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 text-[14px] text-foreground">
+            <span>显示群成员昵称</span>
+            <Switch
+              aria-label="显示群成员昵称"
+              checked={showMemberNicknameOn}
+              disabled={togglingKey === 'showMemberNickname'}
+              onCheckedChange={(v) => void togglePref('showMemberNickname', v)}
+            />
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-3 text-[14px] text-foreground"
+            title={!isAdminOrOwner ? '仅群主或管理员可修改' : undefined}
+          >
+            <span className={!isAdminOrOwner ? 'text-muted-foreground' : undefined}>进群需管理员确认</span>
+            <Switch
+              aria-label="进群需要管理员确认"
+              checked={Boolean(activeConversation.joinApprovalRequired)}
+              disabled={!isAdminOrOwner || togglingKey === 'joinApproval'}
+              onCheckedChange={(v) => void toggleJoinApproval(v)}
+            />
+          </div>
+        </section>
+
+        <Separator />
+
+        {/* 4. 危险操作（严格降级为柔和浅红，确认弹窗再升格实心红） */}
+        <Button variant="destructiveSubtle" className="w-full" onClick={() => void handleLeave()}>
+          <LogOut size={14} />
+          <span>退出群聊</span>
+        </Button>
       </div>
     );
   };
@@ -854,10 +927,17 @@ export function InspectorDrawer({
         : '当前离线';
 
     return (
-      <div className="inspector-stack-content">
-        {/* 顶部 4 列液态玻璃成员卡片：对方头像 + 发起群聊（与群聊信息视觉一致） */}
-        <GlassSurface size="large" radius={22} refraction={20} className="drawer-glass-card">
-          <div className="wx-member-grid">
+      <div className="flex flex-col gap-4 px-4 pt-3 pb-5">
+        {/* 1. 成员头像区（无外框，4 列对齐，虚线圆形 + 建群） */}
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-semibold text-muted-foreground">聊天成员</span>
+            <Badge variant={activeConversation.peerOnline ? 'success' : 'default'}>
+              {activeConversation.peerOnline ? '在线' : '离线'}
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-4 gap-x-2 gap-y-3">
             <button
               type="button"
               className="wx-member-tile"
@@ -868,15 +948,17 @@ export function InspectorDrawer({
                 }
               }}
             >
-              <div className="wx-avatar-box">
+              <div className="relative flex size-10 items-center justify-center">
                 <UserAvatar
                   name={activeConversation.title}
                   src={activeConversation.peerAvatar}
                   online={Boolean(activeConversation.peerOnline)}
-                  size="lg"
+                  size="md"
                 />
               </div>
-              <span className="wx-member-name">{activeConversation.title}</span>
+              <span className="max-w-full truncate text-[12px] text-foreground/85">
+                {activeConversation.title}
+              </span>
             </button>
 
             <button
@@ -888,82 +970,107 @@ export function InspectorDrawer({
                 onOpenGroupModal();
               }}
             >
-              <span className="wx-dashed-box">
-                <Plus size={18} />
+              <span className="flex size-10 items-center justify-center rounded-full border border-dashed border-sh-border-strong bg-muted text-muted-foreground transition-colors hover:border-primary hover:text-primary">
+                <Plus size={16} />
               </span>
-              <span className="wx-member-name">建群</span>
+              <span className="text-[12px] text-muted-foreground">建群</span>
             </button>
           </div>
-        </GlassSurface>
+        </section>
 
-        {/* 聊天信息与操作（每个选项独立液态玻璃胶囊） */}
-        <List variant="insetGrouped" className="glass-options-list">
-          <ListSection header="聊天信息">
-            {activeConversation.peerUserId ? (
-              <ListRow
-                label="查看对方资料"
-                secondaryLabel={peerStatusSummary}
-                leading={<User size={15} />}
-                disclosure
-                onSelect={() => void openProfile(activeConversation.peerUserId!)}
-              />
-            ) : null}
-            <ListRow
-              label="查找聊天内容"
-              leading={<Search size={15} />}
-              disclosure
-              onSelect={() => pushInfoSubView('search', '查找聊天内容')}
-            />
-            <ListRow
-              label="批量选择消息"
-              secondaryLabel="合并转发或交给 AI 提炼纪要"
-              leading={<CheckSquare size={15} />}
-              disclosure
-              onSelect={() => {
+        <Separator />
+
+        {/* 2. 对方资料字段盒 + 快捷操作 */}
+        <section className="flex flex-col gap-3">
+          {activeConversation.peerUserId ? (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] text-muted-foreground">对方资料与状态</span>
+              <button
+                type="button"
+                onClick={() => void openProfile(activeConversation.peerUserId!)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] border border-sh-border bg-muted px-3 py-2.5 text-left transition-colors hover:border-sh-border-strong hover:bg-secondary"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[14px] font-semibold text-foreground">
+                    {activeConversation.title}
+                  </div>
+                  <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                    {peerStatusSummary}
+                  </div>
+                </div>
+                <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
+              </button>
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-0.5">
+            <button
+              type="button"
+              onClick={() => pushInfoSubView('search', '查找聊天内容')}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Search size={15} className="text-muted-foreground" />
+                <span>查找聊天内容</span>
+              </span>
+              <ChevronRight size={14} className="text-muted-foreground" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 onEnterMultiSelect();
                 onClose();
               }}
-            />
-          </ListSection>
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-secondary"
+            >
+              <span className="inline-flex items-center gap-2 text-[14px] text-foreground">
+                <CheckSquare size={15} className="text-muted-foreground" />
+                <span>批量选择消息</span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-[12px] text-muted-foreground">
+                <span>转发 / AI 提炼</span>
+                <ChevronRight size={14} />
+              </span>
+            </button>
+          </div>
+        </section>
 
-          <ListSection header="聊天设置">
-            <ListRow
-              label="消息免打扰"
-              leading={<BellOff size={15} />}
-              accessory={
-                <GlassSwitch
-                  aria-label="消息免打扰"
-                  checked={Boolean(activeConversation.muted)}
-                  disabled={togglingKey === 'muted'}
-                  onCheckedChange={(v) => void togglePref('muted', v)}
-                />
-              }
-            />
-            <ListRow
-              label="置顶聊天"
-              leading={<Pin size={15} />}
-              accessory={
-                <GlassSwitch
-                  aria-label="置顶聊天"
-                  checked={Boolean(activeConversation.pinned)}
-                  disabled={togglingKey === 'pinned'}
-                  onCheckedChange={(v) => void togglePref('pinned', v)}
-                />
-              }
-            />
-          </ListSection>
-        </List>
+        <Separator />
 
-        <GlassButton
-          variant="glass"
-          refraction={20}
-          className="floating-crystal-pill glass-destructive-btn"
-          icon={<Trash2 size={15} />}
+        {/* 3. 纯净无框开关区 */}
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 text-[14px] text-foreground">
+            <span>置顶聊天</span>
+            <Switch
+              aria-label="置顶聊天"
+              checked={Boolean(activeConversation.pinned)}
+              disabled={togglingKey === 'pinned'}
+              onCheckedChange={(v) => void togglePref('pinned', v)}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 text-[14px] text-foreground">
+            <span>消息免打扰</span>
+            <Switch
+              aria-label="消息免打扰"
+              checked={Boolean(activeConversation.muted)}
+              disabled={togglingKey === 'muted'}
+              onCheckedChange={(v) => void togglePref('muted', v)}
+            />
+          </div>
+        </section>
+
+        <Separator />
+
+        {/* 4. 危险操作 */}
+        <Button
+          variant="destructiveSubtle"
+          className="w-full"
           onClick={() => void handleDeleteDirectChat()}
-          style={{ width: '100%' }}
         >
-          删除该聊天
-        </GlassButton>
+          <span>删除该聊天</span>
+        </Button>
       </div>
     );
   };
@@ -978,9 +1085,9 @@ export function InspectorDrawer({
           title: '群公告',
           trailing,
           content: (
-            <div className="inspector-stack-content">
+            <div className="flex flex-col gap-3 px-4 pt-3 pb-5">
               {activeConversation.announcementUpdatedAt ? (
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--ink-muted)' }}>
+                <div className="flex items-center justify-between text-[12px] text-muted-foreground">
                   <span>{activeConversation.announcementPublisher || '群管理员'}</span>
                   <span className="tabular">{formatTimeShort(activeConversation.announcementUpdatedAt)}</span>
                 </div>
@@ -988,49 +1095,45 @@ export function InspectorDrawer({
 
               {isAdminOrOwner ? (
                 <>
-                  <TextField
-                    multiline
+                  <textarea
                     rows={8}
-                    label="群公告内容"
-                    labelHidden
+                    aria-label="群公告内容"
                     maxLength={1000}
                     placeholder="输入群公告内容，发布后会通知全部群成员..."
-                    hint={`${announcementDraft.length} / 1000 · 发布后将在群内发出系统通知`}
                     value={announcementDraft}
                     onChange={(e) => setAnnouncementDraft(e.target.value)}
+                    className="w-full resize-none rounded-[10px] border border-sh-border bg-background p-3 text-[14px] leading-normal text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring/35"
                   />
-                  <div className="dialog-actions">
+                  <div className="tabular text-[12px] text-muted-foreground">
+                    {announcementDraft.length} / 1000 · 发布后将在群内发出系统通知
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-1">
                     {activeConversation.announcement ? (
-                      <GlassButton
-                        variant="glass"
-                        controlSize="small"
+                      <Button
+                        variant="outline"
+                        size="sm"
                         disabled={savingAnnouncement}
                         onClick={() => void handleSaveAnnouncement(true)}
                       >
                         清空公告
-                      </GlassButton>
+                      </Button>
                     ) : null}
-                    <GlassButton
-                      variant="glassProminent"
-                      chroma
-                      controlSize="small"
+                    <Button
+                      variant="default"
+                      size="sm"
                       loading={savingAnnouncement}
                       onClick={() => void handleSaveAnnouncement(false)}
                     >
                       发布公告
-                    </GlassButton>
+                    </Button>
                   </div>
                 </>
               ) : (
                 <>
-                  <Card padding={12} radius={16}>
-                    <Text variant="footnote" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
-                      {activeConversation.announcement || '暂无群公告'}
-                    </Text>
-                  </Card>
-                  <Text variant="caption1" tone="tertiary" style={{ margin: 0 }}>
-                    仅群主或群管理员可编辑和发布群公告。
-                  </Text>
+                  <div className="rounded-[10px] border border-sh-border bg-muted p-3 text-[14px] leading-relaxed whitespace-pre-wrap text-foreground">
+                    {activeConversation.announcement || '暂无群公告'}
+                  </div>
+                  <p className="text-[12px] text-muted-foreground">仅群主或群管理员可编辑和发布群公告。</p>
                 </>
               )}
             </div>
@@ -1045,52 +1148,51 @@ export function InspectorDrawer({
           title: '添加群成员',
           trailing,
           content: (
-            <div className="inspector-stack-content">
+            <div className="flex flex-col gap-3 px-4 pt-3 pb-5">
               {activeConversation.joinApprovalRequired && !isAdminOrOwner ? (
-                <Banner
-                  title="需要入群审核"
-                  message="群主已开启进群确认，提交后需等待群主或管理员审核通过才会入群。"
-                  tone="info"
-                />
+                <div className="rounded-[10px] border border-sh-border bg-brand-subtle/60 p-3 text-[12px] leading-normal text-brand-subtle-ink">
+                  群主已开启进群确认，提交后需等待群主或管理员审核通过才会入群。
+                </div>
               ) : null}
 
-              <SearchField
-                aria-label="搜索好友昵称或账号"
-                placeholder="搜索好友昵称或账号..."
-                value={inviteKeyword}
-                onValueChange={setInviteKeyword}
-              />
+              <div className="relative flex items-center">
+                <Search size={14} className="pointer-events-none absolute left-3 text-muted-foreground" />
+                <Input
+                  aria-label="搜索好友昵称或账号"
+                  placeholder="搜索好友昵称或账号..."
+                  value={inviteKeyword}
+                  onChange={(e) => setInviteKeyword(e.target.value)}
+                  className="pl-9"
+                />
+              </div>
 
               {loadingFriends ? (
-                <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '12px 0' }}>
-                  正在加载好友列表...
-                </Text>
+                <p className="py-6 text-center text-[12px] text-muted-foreground">正在加载好友列表...</p>
               ) : filteredInviteCandidates.length === 0 ? (
-                <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '12px 0' }}>
+                <p className="py-6 text-center text-[12px] text-muted-foreground">
                   {inviteKeyword.trim() ? '未找到可邀请的匹配好友' : '暂无可邀请的新好友（你的好友均已在群内）'}
-                </Text>
+                </p>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="flex flex-col gap-1">
                   {filteredInviteCandidates.map((u) => {
                     const checked = selectedInviteIds.includes(u.id);
                     return (
                       <div
                         key={u.id}
-                        className="contact-row-card"
-                        style={{ cursor: 'pointer' }}
                         onClick={() => toggleInviteSelect(u.id)}
+                        className="flex cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 transition-colors hover:bg-secondary"
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }} onClick={(e) => e.stopPropagation()}>
-                          <GlassCheckbox
+                        <div onClick={(e) => e.stopPropagation()} className="flex items-center">
+                          <Checkbox
                             aria-label={`选择 ${u.nickname}`}
                             checked={checked}
                             onCheckedChange={() => toggleInviteSelect(u.id)}
                           />
-                          <UserAvatar name={u.nickname} seed={u.username} src={u.avatar} size="sm" />
-                          <div className="user-meta" onClick={() => toggleInviteSelect(u.id)}>
-                            <strong>{u.nickname}</strong>
-                            <small>@{u.username}</small>
-                          </div>
+                        </div>
+                        <UserAvatar name={u.nickname} seed={u.username} src={u.avatar} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[14px] font-semibold text-foreground">{u.nickname}</div>
+                          <div className="truncate text-[12px] text-muted-foreground">@{u.username}</div>
                         </div>
                       </div>
                     );
@@ -1098,18 +1200,18 @@ export function InspectorDrawer({
                 </div>
               )}
 
-              <GlassButton
-                variant="glassProminent"
-                chroma
+              <Button
+                variant="default"
+                size="default"
                 disabled={selectedInviteIds.length === 0}
                 loading={submittingInvite}
                 onClick={() => void submitInvites()}
-                style={{ width: '100%' }}
+                className="w-full"
               >
                 {activeConversation.joinApprovalRequired && !isAdminOrOwner
                   ? `提交入群申请 (${selectedInviteIds.length})`
                   : `确定邀请 (${selectedInviteIds.length})`}
-              </GlassButton>
+              </Button>
             </div>
           )
         }
@@ -1122,42 +1224,44 @@ export function InspectorDrawer({
           title: '入群申请审核',
           trailing,
           content: (
-            <div className="inspector-stack-content">
+            <div className="flex flex-col gap-3 px-4 pt-3 pb-5">
               {activeJoinRequests.length === 0 ? (
-                <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '12px 0' }}>
-                  暂无待确认的入群申请
-                </Text>
+                <p className="py-6 text-center text-[12px] text-muted-foreground">暂无待确认的入群申请</p>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="flex flex-col gap-2">
                   {activeJoinRequests.map((req) => (
-                    <Card key={req.id} padding={12} radius={16}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 10 }}>
+                    <Card key={req.id} className="p-3">
+                      <div className="mb-2.5 flex items-center gap-2.5">
                         <UserAvatar
                           name={req.inviteeNickname}
                           seed={req.inviteeUsername}
                           src={req.inviteeAvatar}
                           size="sm"
                         />
-                        <div className="user-meta">
-                          <strong>{req.inviteeNickname}</strong>
-                          <small>{req.inviterNickname} 邀请加入</small>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[14px] font-semibold text-foreground">
+                            {req.inviteeNickname}
+                          </div>
+                          <div className="truncate text-[12px] text-muted-foreground">
+                            {req.inviterNickname} 邀请加入
+                          </div>
                         </div>
                       </div>
-                      <div className="dialog-actions">
-                        <GlassButton
-                          variant="glass"
-                          controlSize="small"
+                      <div className="flex items-center justify-end gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
                           onClick={() => void handleReviewJoin(req.id, false)}
                         >
                           拒绝
-                        </GlassButton>
-                        <GlassButton
-                          variant="glassProminent"
-                          controlSize="small"
+                        </Button>
+                        <Button
+                          variant="default"
+                          size="sm"
                           onClick={() => void handleReviewJoin(req.id, true)}
                         >
                           同意入群
-                        </GlassButton>
+                        </Button>
                       </div>
                     </Card>
                   ))}
@@ -1174,7 +1278,7 @@ export function InspectorDrawer({
         title: '查找聊天内容',
         trailing,
         content: (
-          <div className="inspector-stack-content">
+          <div className="px-4 pt-3 pb-5">
             {renderSearchBody(
               isGroup ? '输入关键词检索本群消息...' : '搜索当前会话历史消息...',
               isGroup
@@ -1195,103 +1299,88 @@ export function InspectorDrawer({
       role="complementary"
       aria-label="会话详情与观测抽屉"
     >
-      {/* 顶部栏（演练模式下显示双 Tab 分段切换） */}
+      {/* 顶部栏（演练模式下显示 shadcn 分段 Tab 切换） */}
       {availableTabs.length > 1 ? (
-        <>
-          <div className="inspector-head">
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <GlassSegmentedControl
-                className="segmented-full"
-                aria-label="抽屉视图切换"
-                value={activeTab}
-                onValueChange={(v) => setActiveTab(v as DrawerTab)}
-                items={availableTabs.map((t) => ({
-                  value: t,
-                  label: t === 'metrics' ? 'AI 观测' : isGroup ? '群聊信息' : '聊天信息'
-                }))}
-              />
-            </div>
-            {closeDrawerButton}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-sh-border px-4 py-3">
+          <div className="grid flex-1 grid-cols-2 gap-1 rounded-[10px] border border-sh-border bg-secondary p-0.5">
+            {availableTabs.map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setActiveTab(t)}
+                className={`h-7 cursor-pointer rounded-[7px] text-[12px] font-semibold transition-colors ${
+                  activeTab === t
+                    ? 'bg-background text-foreground shadow-[0_1px_2px_hsla(226,41%,7%,0.08)]'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {t === 'metrics' ? 'AI 观测' : isGroup ? '群聊信息' : '聊天信息'}
+              </button>
+            ))}
           </div>
-          <Divider />
-        </>
+          {closeDrawerButton}
+        </div>
       ) : null}
 
       {/* Tab 1: AI 观测（仅演练模式） */}
       {activeTab === 'metrics' && demoMode ? (
         <div className="inspector-body">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Text variant="subhead" emphasized style={{ margin: 0 }}>
-              Agent 执行指标
-            </Text>
-            <Tooltip content="刷新观测">
-              <GlassIconButton
-                aria-label="刷新观测"
-                variant="glass"
-                controlSize="small"
-                onClick={() => void loadAgentMetrics()}
-              >
-                <RefreshCw size={13} />
-              </GlassIconButton>
-            </Tooltip>
+          <div className="flex items-center justify-between">
+            <span className="text-[14px] font-semibold text-foreground">Agent 执行指标</span>
+            <Button
+              variant="outline"
+              size="iconSm"
+              aria-label="刷新观测"
+              title="刷新观测"
+              onClick={() => void loadAgentMetrics()}
+            >
+              <RefreshCw size={13} />
+            </Button>
           </div>
 
           {metrics ? (
-            <div className="kpi-grid">
-              <Card padding={10} radius={16}>
-                <Text variant="caption1" tone="secondary" style={{ margin: 0 }}>
-                  总任务 / 完成
-                </Text>
-                <Text variant="headline" emphasized tabular style={{ margin: '4px 0 0' }}>
+            <div className="grid grid-cols-2 gap-2">
+              <Card className="p-3">
+                <div className="text-[12px] text-muted-foreground">总任务 / 完成</div>
+                <div className="tabular mt-1 text-[16px] font-semibold text-foreground">
                   {metrics.totalTasks} / {metrics.doneCount}
-                </Text>
+                </div>
               </Card>
-              <Card padding={10} radius={16}>
-                <Text variant="caption1" tone="secondary" style={{ margin: 0 }}>
-                  平均 TTFT
-                </Text>
-                <Text variant="headline" emphasized tabular style={{ margin: '4px 0 0' }}>
+              <Card className="p-3">
+                <div className="text-[12px] text-muted-foreground">平均 TTFT</div>
+                <div className="tabular mt-1 text-[16px] font-semibold text-foreground">
                   {metrics.avgTtftMs != null ? `${Math.round(metrics.avgTtftMs)}ms` : '-'}
-                </Text>
+                </div>
               </Card>
-              <Card padding={10} radius={16}>
-                <Text variant="caption1" tone="secondary" style={{ margin: 0 }}>
-                  平均总耗时
-                </Text>
-                <Text variant="headline" emphasized tabular style={{ margin: '4px 0 0' }}>
+              <Card className="p-3">
+                <div className="text-[12px] text-muted-foreground">平均总耗时</div>
+                <div className="tabular mt-1 text-[16px] font-semibold text-foreground">
                   {metrics.avgTotalMs != null ? `${Math.round(metrics.avgTotalMs)}ms` : '-'}
-                </Text>
+                </div>
               </Card>
-              <Card padding={10} radius={16}>
-                <Text variant="caption1" tone="secondary" style={{ margin: 0 }}>
-                  累计 Tokens
-                </Text>
-                <Text variant="headline" emphasized tabular style={{ margin: '4px 0 0' }}>
+              <Card className="p-3">
+                <div className="text-[12px] text-muted-foreground">累计 Tokens</div>
+                <div className="tabular mt-1 text-[16px] font-semibold text-foreground">
                   {(metrics.totalPromptTokens || 0) + (metrics.totalCompletionTokens || 0)}
-                </Text>
+                </div>
               </Card>
             </div>
           ) : (
-            <Text variant="footnote" tone="tertiary" style={{ margin: 0 }}>
-              选择会话后自动加载 Agent 观测数据
-            </Text>
+            <p className="text-[12px] text-muted-foreground">选择会话后自动加载 Agent 观测数据</p>
           )}
 
-          <Text variant="subhead" emphasized style={{ margin: '4px 0 0' }}>
-            最近 Agent 任务
-          </Text>
+          <Separator />
+
+          <div className="text-[12px] font-semibold text-muted-foreground">最近 Agent 任务</div>
           {metrics?.recentTasks?.length ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="flex flex-col gap-2">
               {metrics.recentTasks.map((t) => (
-                <Card key={t.id} padding={10} radius={16}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>#{t.id.slice(-6)}</span>
+                <Card key={t.id} className="p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-[12px] text-foreground">#{t.id.slice(-6)}</span>
                     <span className={`pill pill-${t.status}`}>{t.status}</span>
                   </div>
-                  <div
-                    className="tabular"
-                    style={{ display: 'flex', gap: 10, fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
+                  <div className="tabular mt-1 flex gap-2.5 text-[12px] text-muted-foreground">
                     <span>步数 {t.currentStep}</span>
                     {t.ttftMs != null ? <span>TTFT {t.ttftMs}ms</span> : null}
                     {t.totalMs != null ? <span>总计 {t.totalMs}ms</span> : null}
@@ -1300,42 +1389,35 @@ export function InspectorDrawer({
               ))}
             </div>
           ) : (
-            <Text variant="footnote" tone="tertiary" style={{ margin: 0 }}>
-              暂无 Agent 执行记录
-            </Text>
+            <p className="text-[12px] text-muted-foreground">暂无 Agent 执行记录</p>
           )}
 
-          <Text variant="subhead" emphasized style={{ margin: '4px 0 0' }}>
-            群日程定时提醒（ZSet 延迟队列）
-          </Text>
+          <Separator />
+
+          <div className="text-[12px] font-semibold text-muted-foreground">群日程定时提醒（ZSet 延迟队列）</div>
           {metrics?.reminders?.length ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="flex flex-col gap-2">
               {metrics.reminders.map((r) => (
-                <Card key={r.id} padding={10} radius={16}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600, fontSize: 12.5 }}>
+                <Card key={r.id} className="p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
                       <Bell size={12} />
                       <span>{r.title}</span>
                     </span>
                     <span className={`pill pill-${r.status}`}>{r.status}</span>
                   </div>
-                  <Text variant="footnote" tone="secondary" style={{ margin: '4px 0' }}>
-                    {r.content}
-                  </Text>
-                  <div
-                    className="tabular"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--ink-muted)' }}
-                  >
-                    <Clock size={11} />
+                  <p className="mt-1 text-[12px] text-muted-foreground">{r.content}</p>
+                  <div className="tabular mt-1 inline-flex items-center gap-1 text-[12px] text-muted-foreground">
+                    <Clock size={12} />
                     <span>{formatIsoDateTime(r.remindAt)}</span>
                   </div>
                 </Card>
               ))}
             </div>
           ) : (
-            <Text variant="footnote" tone="tertiary" style={{ margin: 0 }}>
+            <p className="text-[12px] text-muted-foreground">
               试试发送「@AI 15秒后提醒大家代码评审」，审批通过后将进入 Redis ZSet 延迟队列自动推送！
-            </Text>
+            </p>
           )}
         </div>
       ) : activeConversation ? (

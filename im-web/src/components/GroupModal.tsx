@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
+import { Search } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
-  GlassButton,
-  GlassCheckbox,
-  GlassDialog,
-  MaterialView,
-  SearchField,
-  Text,
-  TextField
-} from '@ttqtt/liquid-glass-react';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { useChatStore } from '../stores/chat';
 import type { UserProfile } from '../types/im';
 import { UserAvatar } from './UserAvatar';
@@ -72,74 +75,88 @@ export function GroupModal({ open, onClose }: GroupModalProps) {
   };
 
   return (
-    <GlassDialog
+    <Dialog
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      title="创建协作群聊"
-      description={`已选 ${selectedIds.length} 位好友，默认包含自己与 AI 助手`}
     >
-      <div className="dialog-stack">
-        <TextField
-          label="群聊名称"
-          placeholder="例如：后端架构评审群"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
+      <DialogContent className="max-w-[480px]">
+        <DialogHeader>
+          <DialogTitle>创建协作群聊</DialogTitle>
+          <DialogDescription>
+            已选 <span className="tabular font-semibold text-foreground">{selectedIds.length}</span> 位好友，默认包含自己与 AI 助手
+          </DialogDescription>
+        </DialogHeader>
 
-        <SearchField
-          aria-label="筛选好友"
-          placeholder="输入好友用户名、昵称或邮箱筛选..."
-          value={filterKw}
-          onValueChange={setFilterKw}
-        />
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="group-title-input" className="text-[12px] font-semibold text-muted-foreground">
+              群聊名称
+            </label>
+            <Input
+              id="group-title-input"
+              placeholder="例如：后端架构评审群"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </div>
 
-        <MaterialView thickness="ultraThin" radius={16} className="group-candidate-box">
-          {candidates.length === 0 ? (
-            <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '14px 0' }}>
-              暂无可选好友，请先到通讯录添加好友
-            </Text>
-          ) : (
-            candidates.map((u) => {
-              const checked = selectedIds.includes(u.id);
-              return (
-                <div
-                  key={u.id}
-                  className="contact-row-card"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => toggleMember(u.id)}
-                >
-                  <div
-                    style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <GlassCheckbox
-                      aria-label={`选择 ${u.nickname}`}
-                      checked={checked}
-                      onCheckedChange={() => toggleMember(u.id)}
-                    />
-                    <UserAvatar name={u.nickname} seed={u.username} src={u.avatar} size="sm" />
-                    <div className="user-meta" onClick={() => toggleMember(u.id)}>
-                      <strong>{u.nickname}</strong>
-                      <small>@{u.username}</small>
+          <div className="flex flex-col gap-2">
+            <div className="relative flex items-center">
+              <Search size={14} className="pointer-events-none absolute left-3 text-muted-foreground" />
+              <Input
+                aria-label="筛选好友"
+                placeholder="输入好友用户名、昵称或邮箱筛选..."
+                value={filterKw}
+                onChange={(e) => setFilterKw(e.target.value)}
+                className="pl-9"
+              />
+            </div>
+
+            <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto rounded-[14px] border border-sh-border bg-secondary/60 p-2">
+              {candidates.length === 0 ? (
+                <p className="py-6 text-center text-[12px] text-muted-foreground">
+                  暂无可选好友，请先到通讯录添加好友
+                </p>
+              ) : (
+                candidates.map((u) => {
+                  const checked = selectedIds.includes(u.id);
+                  return (
+                    <div
+                      key={u.id}
+                      onClick={() => toggleMember(u.id)}
+                      className="flex cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-2 transition-colors hover:bg-card"
+                    >
+                      <div onClick={(e) => e.stopPropagation()} className="flex items-center">
+                        <Checkbox
+                          aria-label={`选择 ${u.nickname}`}
+                          checked={checked}
+                          onCheckedChange={() => toggleMember(u.id)}
+                        />
+                      </div>
+                      <UserAvatar name={u.nickname} seed={u.username} src={u.avatar} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[14px] font-semibold text-foreground">{u.nickname}</div>
+                        <div className="truncate text-[12px] text-muted-foreground">@{u.username}</div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </MaterialView>
-
-        <div className="dialog-actions">
-          <GlassButton variant="glass" refraction={16} className="floating-crystal-pill" onClick={onClose}>
-            取消
-          </GlassButton>
-          <GlassButton variant="glassProminent" refraction={18} chroma loading={submitting} onClick={() => void handleCreate()}>
-            确认创建
-          </GlassButton>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
-      </div>
-    </GlassDialog>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="default" loading={submitting} onClick={() => void handleCreate()}>
+            确认创建
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

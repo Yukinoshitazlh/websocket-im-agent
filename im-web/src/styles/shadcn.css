@@ -1,0 +1,113 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is([data-lg-theme='dark'] *, :root[data-theme='dark'] *, [data-lg-theme='dark'], :root[data-theme='dark']));
+
+/* ==========================================================================
+   PulseIM shadcn/ui Theme Bridge — 100% derived from im-web/design/tokens.css
+   Uses --sh-* prefix to prevent any collision with legacy style.css / --lg-*
+   ========================================================================== */
+:root,
+[data-lg-theme='light'] {
+  --sh-background: #ffffff;
+  --sh-foreground: var(--color-text);
+  --sh-card: #ffffff;
+  --sh-card-foreground: var(--color-text);
+  --sh-popover: #ffffff;
+  --sh-popover-foreground: var(--color-text);
+  --sh-primary: var(--color-action);
+  --sh-primary-hover: var(--color-action-hover);
+  --sh-primary-foreground: var(--color-action-on-fill);
+  --sh-secondary: var(--color-surface);
+  --sh-secondary-foreground: var(--color-text);
+  --sh-muted: var(--color-surface-raised);
+  --sh-muted-foreground: var(--color-text-muted);
+  --sh-accent: var(--color-surface);
+  --sh-accent-foreground: var(--color-text);
+  --sh-destructive: var(--color-danger-fill);
+  --sh-destructive-foreground: #ffffff;
+  --sh-destructive-ink: var(--color-danger-ink);
+  --sh-destructive-subtle: var(--color-danger-subtle);
+  --sh-destructive-subtle-ink: var(--color-danger-subtle-ink);
+  --sh-border: var(--color-border);
+  --sh-border-strong: var(--color-border-strong);
+  --sh-input: var(--color-border);
+  --sh-ring: var(--color-focus-ring);
+}
+
+[data-lg-theme='dark'],
+:root[data-theme='dark'] {
+  --sh-background: var(--color-surface);
+  --sh-foreground: var(--color-text);
+  --sh-card: var(--color-surface);
+  --sh-card-foreground: var(--color-text);
+  --sh-popover: var(--color-surface-raised);
+  --sh-popover-foreground: var(--color-text);
+  --sh-primary: var(--color-action);
+  --sh-primary-hover: var(--color-action-hover);
+  --sh-primary-foreground: var(--color-action-on-fill);
+  --sh-secondary: var(--color-surface-raised);
+  --sh-secondary-foreground: var(--color-text);
+  --sh-muted: var(--color-surface-sunken);
+  --sh-muted-foreground: var(--color-text-muted);
+  --sh-accent: var(--color-surface-raised);
+  --sh-accent-foreground: var(--color-text);
+  --sh-destructive: var(--color-danger-fill);
+  --sh-destructive-foreground: #ffffff;
+  --sh-destructive-ink: var(--color-danger-ink);
+  --sh-destructive-subtle: var(--color-danger-subtle);
+  --sh-destructive-subtle-ink: var(--color-danger-subtle-ink);
+  --sh-border: var(--color-border);
+  --sh-border-strong: var(--color-border-strong);
+  --sh-input: var(--color-border);
+  --sh-ring: var(--color-focus-ring);
+}
+
+@theme inline {
+  --color-background: var(--sh-background);
+  --color-foreground: var(--sh-foreground);
+  --color-card: var(--sh-card);
+  --color-card-foreground: var(--sh-card-foreground);
+  --color-popover: var(--sh-popover);
+  --color-popover-foreground: var(--sh-popover-foreground);
+  --color-primary: var(--sh-primary);
+  --color-primary-hover: var(--sh-primary-hover);
+  --color-primary-foreground: var(--sh-primary-foreground);
+  --color-secondary: var(--sh-secondary);
+  --color-secondary-foreground: var(--sh-secondary-foreground);
+  --color-muted: var(--sh-muted);
+  --color-muted-foreground: var(--sh-muted-foreground);
+  --color-accent: var(--sh-accent);
+  --color-accent-foreground: var(--sh-accent-foreground);
+  --color-destructive: var(--sh-destructive);
+  --color-destructive-foreground: var(--sh-destructive-foreground);
+  --color-destructive-ink: var(--sh-destructive-ink);
+  --color-destructive-subtle: var(--sh-destructive-subtle);
+  --color-destructive-subtle-ink: var(--sh-destructive-subtle-ink);
+  --color-sh-border: var(--sh-border);
+  --color-sh-border-strong: var(--sh-border-strong);
+  --color-input: var(--sh-input);
+  --color-ring: var(--sh-ring);
+
+  --color-brand-subtle: var(--color-action-subtle);
+  --color-brand-subtle-ink: var(--color-action-subtle-ink);
+  --color-ai-fill: var(--color-ai-fill);
+  --color-ai-ink: var(--color-ai-ink);
+  --color-ai-subtle: var(--color-ai-subtle);
+  --color-ai-subtle-ink: var(--color-ai-subtle-ink);
+  --color-success-ink: var(--color-success-ink);
+  --color-success-subtle: var(--color-success-subtle);
+  --color-success-subtle-ink: var(--color-success-subtle-ink);
+  --color-warning-ink: var(--color-warning-ink);
+  --color-warning-subtle: var(--color-warning-subtle);
+  --color-warning-subtle-ink: var(--color-warning-subtle-ink);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+}

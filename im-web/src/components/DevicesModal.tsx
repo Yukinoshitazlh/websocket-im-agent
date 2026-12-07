@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
 import { Globe, KeyRound, Laptop, LogOut, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
-import { Banner, GlassButton, GlassDialog, Text } from '@ttqtt/liquid-glass-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog';
 import { useChatStore } from '../stores/chat';
 import { getOrCreateDeviceIdentity } from '../utils/runtime';
 
@@ -78,100 +87,123 @@ export function DevicesModal({ open, onClose }: DevicesModalProps) {
   };
 
   return (
-    <GlassDialog
+    <Dialog
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      title="登录设备与安全会话"
-      description="支持桌面端、Web 端与移动端同时在线；同平台新登录将自动替换旧终端。"
-      className="devices-modal-dialog"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <Text variant="footnote" tone="secondary">
-            当前活跃终端：{devices.length} 台
-          </Text>
-          <GlassButton
-            variant="glass"
-            controlSize="small"
-            refraction={14}
-            loading={loading}
-            onClick={() => void handleRefresh()}
-          >
-            <RefreshCw size={13} /> 刷新列表
-          </GlassButton>
-        </div>
+      <DialogContent className="max-w-[540px]">
+        <DialogHeader>
+          <DialogTitle>登录设备与安全会话</DialogTitle>
+          <DialogDescription>
+            支持桌面端、Web 端与移动端同时在线；同平台新登录将自动替换旧终端。
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="devices-list-scroll">
-          {devices.length === 0 ? (
-            <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--ink-muted)', fontSize: 13 }}>
-              {loading ? '正在加载已登录设备...' : '暂无活跃设备记录'}
-            </div>
-          ) : (
-            devices.map((d) => {
-              const isCurrent = d.current || d.deviceId === currentDevId;
-              return (
-                <div key={d.deviceId} className={`device-session-card${isCurrent ? ' is-current' : ''}`}>
-                  <div className="device-session-icon">
-                    <PlatformIcon platform={d.platform} />
-                    <span className={`device-online-dot${d.online ? ' online' : ''}`} />
-                  </div>
-                  <div className="device-session-meta">
-                    <div className="device-session-title">
-                      <strong>{d.deviceName || platformLabel(d.platform)}</strong>
-                      <span className="device-platform-pill">{platformLabel(d.platform)}</span>
-                      {isCurrent ? <span className="device-current-pill">当前设备</span> : null}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="tabular text-[12px] font-semibold text-muted-foreground">
+              当前活跃终端：{devices.length} 台
+            </span>
+            <Button variant="outline" size="sm" loading={loading} onClick={() => void handleRefresh()}>
+              <RefreshCw size={13} />
+              <span>刷新列表</span>
+            </Button>
+          </div>
+
+          <div className="flex max-h-[280px] flex-col gap-2 overflow-y-auto pr-0.5">
+            {devices.length === 0 ? (
+              <div className="py-6 text-center text-[14px] text-muted-foreground">
+                {loading ? '正在加载已登录设备...' : '暂无活跃设备记录'}
+              </div>
+            ) : (
+              devices.map((d) => {
+                const isCurrent = d.current || d.deviceId === currentDevId;
+                return (
+                  <div
+                    key={d.deviceId}
+                    className={`flex items-center gap-3 rounded-[14px] border p-3 ${
+                      isCurrent
+                        ? 'border-primary/35 bg-brand-subtle/40'
+                        : 'border-sh-border bg-secondary/40'
+                    }`}
+                  >
+                    <div className="relative flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-sh-border bg-background text-foreground">
+                      <PlatformIcon platform={d.platform} />
+                      <span
+                        className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-card ${
+                          d.online ? 'bg-[#16a34a]' : 'bg-muted-foreground/50'
+                        }`}
+                      />
                     </div>
-                    <div className="device-session-sub">
-                      <span>{d.online ? '实时在线' : '离线 / 待机'}</span>
-                      <span>·</span>
-                      <span>IP: {d.clientIp || '本地'}</span>
-                      <span>·</span>
-                      <span>{formatLastActive(d.lastActiveAt)}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[14px] font-semibold text-foreground">
+                          {d.deviceName || platformLabel(d.platform)}
+                        </span>
+                        <Badge variant="default">{platformLabel(d.platform)}</Badge>
+                        {isCurrent ? <Badge variant="primary">当前设备</Badge> : null}
+                      </div>
+                      <div className="tabular mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
+                        <span>{d.online ? '实时在线' : '离线 / 待机'}</span>
+                        <span>·</span>
+                        <span>IP: {d.clientIp || '本地'}</span>
+                        <span>·</span>
+                        <span>{formatLastActive(d.lastActiveAt)}</span>
+                      </div>
                     </div>
+                    {!isCurrent ? (
+                      <Button
+                        variant="destructiveGhost"
+                        size="sm"
+                        loading={kickingId === d.deviceId}
+                        onClick={() => void handleKick(d.deviceId, d.deviceName)}
+                        aria-label={`踢下线 ${d.deviceName}`}
+                      >
+                        <LogOut size={13} />
+                        <span>踢下线</span>
+                      </Button>
+                    ) : null}
                   </div>
-                  {!isCurrent ? (
-                    <GlassButton
-                      variant="glass"
-                      controlSize="small"
-                      refraction={14}
-                      loading={kickingId === d.deviceId}
-                      onClick={() => void handleKick(d.deviceId, d.deviceName)}
-                      aria-label={`踢下线 ${d.deviceName}`}
-                    >
-                      <LogOut size={13} /> 踢下线
-                    </GlassButton>
-                  ) : null}
+                );
+              })
+            )}
+          </div>
+
+          {myE2eeFingerprint ? (
+            <div className="flex items-start gap-2.5 rounded-[14px] border border-sh-border bg-secondary/50 p-3">
+              <KeyRound size={15} className="mt-0.5 shrink-0 text-primary" />
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold text-foreground">
+                  本机端到端公钥安全指纹（ECDH P-256）
                 </div>
-              );
-            })
-          )}
-        </div>
+                <code className="mt-0.5 block break-all font-mono text-[12px] text-muted-foreground">
+                  {myE2eeFingerprint}
+                </code>
+              </div>
+            </div>
+          ) : null}
 
-        {myE2eeFingerprint ? (
-          <div className="e2ee-fingerprint-box">
-            <KeyRound size={15} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink)' }}>本机端到端公钥安全指纹（ECDH P-256）</div>
-              <code style={{ fontSize: 11, color: 'var(--ink-secondary)', wordBreak: 'break-all' }}>{myE2eeFingerprint}</code>
+          <div className="flex items-start gap-2.5 rounded-[14px] border border-sh-border bg-brand-subtle/45 p-3">
+            <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand-subtle-ink" />
+            <div className="min-w-0">
+              <div className="text-[12px] font-semibold text-brand-subtle-ink">
+                双 Token 无感续期 + 混合加密保护
+              </div>
+              <p className="mt-0.5 text-[12px] leading-normal text-foreground/80">
+                所有消息默认落库 AES-256-GCM 静态加密；单聊可随时开启私密端到端加密（私钥永不离开本机）。桌面端刷新凭证受操作系统密钥链保护。
+              </p>
             </div>
           </div>
-        ) : null}
-
-        <Banner
-          title="双 Token 无感续期 + 混合加密保护"
-          message="所有消息默认落库 AES-256-GCM 静态加密；单聊可随时开启私密端到端加密（私钥永不离开本机）。桌面端刷新凭证受操作系统密钥链保护。"
-          icon={<ShieldCheck size={15} />}
-          tone="info"
-        />
-
-        <div className="dialog-actions">
-          <GlassButton variant="glassProminent" refraction={18} onClick={onClose}>
-            完成
-          </GlassButton>
         </div>
-      </div>
-    </GlassDialog>
+
+        <DialogFooter>
+          <Button variant="default" onClick={onClose}>
+            完成
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

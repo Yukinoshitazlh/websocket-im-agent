@@ -2,7 +2,7 @@ use std::fs;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WebviewWindow, WindowEvent,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
@@ -67,6 +67,90 @@ fn delete_secure_secret(key: String) -> Result<(), String> {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// 打开或聚焦指定会话的独立无边框系统小窗（微信式多会话窗口）
+#[tauri::command]
+fn open_chat_popout(
+    app: AppHandle,
+    conv_id: String,
+    title: String,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<(), String> {
+    let safe_id: String = conv_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let label = format!("popout-{safe_id}");
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let url = WebviewUrl::App(format!("index.html?popout={conv_id}").into());
+    let mut builder = WebviewWindowBuilder::new(&app, &label, url)
+        .title(if title.trim().is_empty() {
+            "脉信独立会话".to_string()
+        } else {
+            title
+        })
+        .inner_size(456.0, 560.0)
+        .min_inner_size(360.0, 420.0)
+        .resizable(true)
+        .decorations(false)
+        .shadow(true);
+
+    if let (Some(px), Some(py)) = (x, y) {
+        builder = builder.position(px.max(20.0), py.max(20.0));
+    } else {
+        builder = builder.center();
+    }
+
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 打开或聚焦独立音视频通话系统窗口（可自由缩放、全屏、置顶）
+#[tauri::command]
+fn open_rtc_call_window(
+    app: AppHandle,
+    title: String,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    let label = "rtc-call";
+    if let Some(existing) = app.get_webview_window(label) {
+        if !title.trim().is_empty() {
+            let _ = existing.set_title(&title);
+        }
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let w = width.unwrap_or(840.0).clamp(420.0, 1600.0);
+    let h = height.unwrap_or(560.0).clamp(320.0, 1080.0);
+    let url = WebviewUrl::App("index.html?rtc=1".into());
+    WebviewWindowBuilder::new(&app, label, url)
+        .title(if title.trim().is_empty() {
+            "脉信音视频通话".to_string()
+        } else {
+            title
+        })
+        .inner_size(w, h)
+        .min_inner_size(380.0, 300.0)
+        .resizable(true)
+        .decorations(false)
+        .shadow(true)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// 读取最近滚动日志尾部内容用于「导出诊断日志」
@@ -145,7 +229,9 @@ pub fn run() {
             store_secure_secret,
             read_secure_secret,
             delete_secure_secret,
-            collect_diagnostic_logs
+            collect_diagnostic_logs,
+            open_chat_popout,
+            open_rtc_call_window
         ])
         .setup(|app| {
             log::info!("PulseIM v4.0 desktop runtime initialized");
@@ -183,9 +269,17 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // 点击窗口关闭按钮时隐藏至系统托盘常驻，真正退出通过托盘菜单触发
-                api.prevent_close();
-                let _ = window.hide();
+                if window.label() == "main" {
+                    // 主窗口关闭按钮隐藏至系统托盘常驻，真正退出通过托盘菜单触发
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if window.label() == "rtc-call" {
+                    // 独立音视频通话窗口关闭时通知主窗清理状态
+                    let _ = window.app_handle().emit("pulseim:rtc-window-closed", true);
+                } else {
+                    // 独立会话子窗允许正常关闭销毁，并通知主窗更新「独立窗」标记
+                    let _ = window.app_handle().emit("pulseim:popout-closed", window.label().to_string());
+                }
             }
         })
         .run(tauri::generate_context!())

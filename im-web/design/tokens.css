@@ -1,0 +1,239 @@
+/* ==========================================================================
+   脉信 PulseIM — Refactoring UI 设计规范 Token 表（独立规范文件）
+   来源：im-web/design/design-tokens.json（经 check_contrast.py 39/39 AA 校验）
+   说明：本文件不替换 @ttqtt/liquid-glass-react，不引入 Tailwind；已由
+         src/main.tsx 在 style.css 之前引入，并通过 style.css 根变量桥接生效。
+   ========================================================================== */
+
+:root,
+[data-lg-theme='light'] {
+  /* primitive */
+  --color-primary-50: #f6faff;
+  --color-primary-100: #ebf3ff;
+  --color-primary-200: #bcd7ff;
+  --color-primary-300: #8dbcff;
+  --color-primary-400: #5e9dff;
+  --color-primary-500: #2f5bff;
+  --color-primary-600: #0c33ee;
+  --color-primary-700: #001bc5;
+  --color-primary-800: #000f90;
+  --color-primary-900: #00065c;
+  --color-primary-950: #000232;
+  --color-neutral-50: #f6fafe;
+  --color-neutral-100: #eff4fb;
+  --color-neutral-200: #cdd6e2;
+  --color-neutral-300: #adb8c8;
+  --color-neutral-400: #8d9bad;
+  --color-neutral-500: #6e7a91;
+  --color-neutral-600: #586078;
+  --color-neutral-700: #42495f;
+  --color-neutral-800: #2c3245;
+  --color-neutral-900: #171c2b;
+  --color-neutral-950: #0b0e1a;
+  --color-ai-50: #f6ffff;
+  --color-ai-100: #ebffff;
+  --color-ai-200: #9cfff8;
+  --color-ai-300: #5eeeda;
+  --color-ai-400: #2ad2b2;
+  --color-ai-500: #109e7a;
+  --color-ai-600: #098e5f;
+  --color-ai-700: #027e46;
+  --color-ai-800: #006936;
+  --color-ai-900: #00522a;
+  --color-ai-950: #002d17;
+  --color-success-50: #f6fffb;
+  --color-success-100: #ebfff7;
+  --color-success-200: #9effd9;
+  --color-success-300: #64edb7;
+  --color-success-400: #32d385;
+  --color-success-500: #16a34a;
+  --color-success-600: #0e9137;
+  --color-success-700: #067f26;
+  --color-success-800: #006b17;
+  --color-success-900: #00520d;
+  --color-success-950: #002d06;
+  --color-warning-50: #fffdf6;
+  --color-warning-100: #fffceb;
+  --color-warning-200: #fff1a8;
+  --color-warning-300: #ffd965;
+  --color-warning-400: #faaf28;
+  --color-warning-500: #d97706;
+  --color-warning-600: #be5700;
+  --color-warning-700: #9d3b00;
+  --color-warning-800: #7d2500;
+  --color-warning-900: #5c1600;
+  --color-warning-950: #320c00;
+  --color-danger-50: #fff6f8;
+  --color-danger-100: #ffebf0;
+  --color-danger-200: #ffb1c6;
+  --color-danger-300: #ff779b;
+  --color-danger-400: #ef4d72;
+  --color-danger-500: #dc2626;
+  --color-danger-600: #c11717;
+  --color-danger-700: #a50a0a;
+  --color-danger-800: #850000;
+  --color-danger-900: #5c0000;
+  --color-danger-950: #320000;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', Roboto, 'Noto Sans SC', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Cascadia Mono', monospace;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 30px;
+  --text-4xl: 36px;
+  --weight-normal: 400;
+  --weight-semibold: 600;
+  --leading-none: 1;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.75;
+  --tracking-tight: -0.02em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.04em;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-24: 96px;
+  --space-32: 128px;
+  --space-48: 192px;
+  --space-64: 256px;
+  --space-96: 384px;
+  --space-128: 512px;
+  --space-160: 640px;
+  --space-192: 768px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-full: 9999px;
+  --border-width-base: 1px;
+  --border-width-strong: 2px;
+  --opacity-disabled: 0.45;
+  --opacity-muted-icon: 0.68;
+  --opacity-scrim: 0.48;
+  --opacity-full: 1;
+  --shadow-1: 0 1px 3px hsla(226, 41%, 7%, 0.10), 0 1px 2px hsla(226, 41%, 7%, 0.06);
+  --shadow-2: 0 4px 8px hsla(226, 41%, 7%, 0.10), 0 1px 3px hsla(226, 41%, 7%, 0.07);
+  --shadow-3: 0 8px 18px hsla(226, 41%, 7%, 0.12), 0 2px 6px hsla(226, 41%, 7%, 0.06);
+  --shadow-4: 0 14px 28px hsla(226, 41%, 7%, 0.15), 0 3px 8px hsla(226, 41%, 7%, 0.05);
+  --shadow-5: 0 20px 44px hsla(226, 41%, 7%, 0.20), 0 4px 12px hsla(226, 41%, 7%, 0.04);
+  --shadow-inset: inset 0 1px 2px hsla(226, 41%, 7%, 0.10);
+  --z-base: 0;
+  --z-scroll-edge: 10;
+  --z-sidebar: 15;
+  --z-dock: 20;
+  --z-overlay: 30;
+  --z-modal: 40;
+  --z-popover: 50;
+  --z-toast: 60;
+
+  /* semantic */
+  --color-canvas: #eff4fb;
+  --color-surface: #eff4fb;
+  --color-surface-raised: #f6fafe;
+  --color-surface-sunken: #cdd6e2;
+  --color-text: #171c2b;
+  --color-text-secondary: #42495f;
+  --color-text-muted: #586078;
+  --color-icon: #586078;
+  --color-icon-strong: #42495f;
+  --color-border: #cdd6e2;
+  --color-border-strong: #adb8c8;
+  --color-action: #2f5bff;
+  --color-action-hover: #0c33ee;
+  --color-action-ink: #0c33ee;
+  --color-action-on-fill: #ffffff;
+  --color-action-on-fill-secondary: #ebf3ff;
+  --color-action-subtle: #ebf3ff;
+  --color-action-subtle-ink: #000f90;
+  --color-ai-fill: #109e7a;
+  --color-ai-ink: #027e46;
+  --color-ai-subtle: #ebffff;
+  --color-ai-subtle-ink: #00522a;
+  --color-success-ink: #067f26;
+  --color-success-subtle: #ebfff7;
+  --color-success-subtle-ink: #006b17;
+  --color-warning-ink: #9d3b00;
+  --color-warning-subtle: #fffceb;
+  --color-warning-subtle-ink: #7d2500;
+  --color-danger-fill: #c11717;
+  --color-danger-ink: #c11717;
+  --color-danger-subtle: #ffebf0;
+  --color-danger-subtle-ink: #850000;
+  --color-code-bg: #0b0e1a;
+  --color-code-ink: #eff4fb;
+  --color-code-comment: #8d9bad;
+  --color-focus-ring: #2f5bff;
+}
+
+/* ==========================================================================
+   深色模式语义层覆盖（15-beyond-the-book：以 3 级背景明度分层为主、阴影勾边为辅）
+   与 design-tokens.json -> semanticDark 保持 1:1 一致，全部通过 WCAG AA 校验
+   ========================================================================== */
+[data-lg-theme='dark'],
+:root[data-theme='dark'] {
+  --color-canvas: var(--color-neutral-950);
+  --color-surface: var(--color-neutral-900);
+  --color-surface-raised: var(--color-neutral-800);
+  --color-surface-sunken: var(--color-neutral-950);
+  --color-text: var(--color-neutral-50);
+  --color-text-secondary: var(--color-neutral-200);
+  --color-text-muted: var(--color-neutral-300);
+  --color-icon: var(--color-neutral-300);
+  --color-icon-strong: var(--color-neutral-200);
+  --color-border: var(--color-neutral-800);
+  --color-border-strong: var(--color-neutral-700);
+  --color-action: var(--color-primary-500);
+  --color-action-hover: var(--color-primary-600);
+  --color-action-ink: var(--color-primary-300);
+  --color-action-on-fill: #ffffff;
+  --color-action-on-fill-secondary: var(--color-primary-100);
+  --color-action-subtle: var(--color-primary-950);
+  --color-action-subtle-ink: var(--color-primary-200);
+  --color-ai-fill: var(--color-ai-400);
+  --color-ai-ink: var(--color-ai-300);
+  --color-ai-subtle: var(--color-ai-950);
+  --color-ai-subtle-ink: var(--color-ai-100);
+  --color-success-ink: var(--color-success-300);
+  --color-success-subtle: var(--color-success-950);
+  --color-success-subtle-ink: var(--color-success-200);
+  --color-warning-ink: var(--color-warning-300);
+  --color-warning-subtle: var(--color-warning-950);
+  --color-warning-subtle-ink: var(--color-warning-200);
+  --color-danger-fill: var(--color-danger-600);
+  --color-danger-ink: var(--color-danger-300);
+  --color-danger-subtle: var(--color-danger-950);
+  --color-danger-subtle-ink: var(--color-danger-200);
+  --color-code-bg: var(--color-neutral-950);
+  --color-code-ink: var(--color-neutral-100);
+  --color-code-comment: var(--color-neutral-400);
+  --color-focus-ring: var(--color-primary-400);
+}
+
+/* ==========================================================================
+   现有变量桥接参考（默认不启用；如需在不重构组件的前提下增量收口，可按需映射）
+   --------------------------------------------------------------------------
+   --font-sans / --lg-font-text  -> var(--font-sans)
+   --font-mono / --lg-font-mono  -> var(--font-mono)
+   --ink                         -> var(--color-text)
+   --ink-secondary               -> var(--color-text-secondary)
+   --ink-muted                   -> var(--color-text-muted)
+   --accent / --lg-accent        -> var(--color-action)
+   --ai                          -> var(--color-ai-ink)
+   --ai-ink                      -> var(--color-ai-subtle-ink)
+   --warn                        -> var(--color-warning-ink)
+   --ok                          -> var(--color-success-ink)
+   --danger                      -> var(--color-danger-ink)
+   --code-bg                     -> var(--color-code-bg)
+   --code-ink                    -> var(--color-code-ink)
+   ========================================================================== */
+

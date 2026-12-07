@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Send, X } from 'lucide-react';
+import { AudioLines, Send, X } from 'lucide-react';
 import { Tooltip } from '@ttqtt/liquid-glass-react';
 
 interface VoiceRecorderButtonProps {
   disabled?: boolean;
+  variant?: 'orb' | 'pill';
+  tabIndex?: number;
   onSendAudio: (blob: Blob, durationSec: number) => Promise<void>;
   onError: (msg: string) => void;
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 const MAX_RECORD_SECONDS = 60;
@@ -24,7 +27,14 @@ function pickAudioMimeType(): string {
   return '';
 }
 
-export function VoiceRecorderButton({ disabled, onSendAudio, onError }: VoiceRecorderButtonProps) {
+export function VoiceRecorderButton({
+  disabled,
+  variant = 'pill',
+  tabIndex,
+  onSendAudio,
+  onError,
+  onRecordingChange
+}: VoiceRecorderButtonProps) {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [sending, setSending] = useState(false);
@@ -35,6 +45,9 @@ export function VoiceRecorderButton({ disabled, onSendAudio, onError }: VoiceRec
   const timerRef = useRef<number | null>(null);
   const startMsRef = useRef<number>(0);
   const cancelledRef = useRef<boolean>(false);
+  const prevRecordingRef = useRef<boolean>(false);
+  const onRecordingChangeRef = useRef(onRecordingChange);
+  onRecordingChangeRef.current = onRecordingChange;
 
   const cleanup = () => {
     if (timerRef.current) {
@@ -50,8 +63,19 @@ export function VoiceRecorderButton({ disabled, onSendAudio, onError }: VoiceRec
   };
 
   useEffect(() => {
+    if (prevRecordingRef.current !== recording) {
+      prevRecordingRef.current = recording;
+      onRecordingChangeRef.current?.(recording);
+    }
+  }, [recording]);
+
+  useEffect(() => {
     return () => {
       cancelledRef.current = true;
+      if (prevRecordingRef.current) {
+        prevRecordingRef.current = false;
+        onRecordingChangeRef.current?.(false);
+      }
       cleanup();
     };
   }, []);
@@ -158,17 +182,34 @@ export function VoiceRecorderButton({ disabled, onSendAudio, onError }: VoiceRec
     );
   }
 
+  if (variant === 'orb') {
+    return (
+      <Tooltip content="录制并发送语音消息（最长 60 秒）">
+        <button
+          type="button"
+          className="morph-glass-orb morph-voice-orb"
+          aria-label="录制语音消息"
+          tabIndex={tabIndex}
+          disabled={disabled || sending}
+          onClick={() => void startRecording()}
+        >
+          <AudioLines size={19} />
+        </button>
+      </Tooltip>
+    );
+  }
+
   return (
     <Tooltip content="录制并发送语音消息（最长 60 秒）">
       <button
         type="button"
-        data-dock-item
-        className="pearl-dock-item"
+        className="morph-expanded-tool"
         aria-label="录制语音消息"
+        tabIndex={tabIndex}
         disabled={disabled || sending}
         onClick={() => void startRecording()}
       >
-        <Mic size={16} />
+        <AudioLines size={15} />
         <span>{sending ? '发送中' : '语音'}</span>
       </button>
     </Tooltip>

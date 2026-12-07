@@ -1,20 +1,37 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  ArrowDownLeft,
+  Expand,
+  ExternalLink,
   GripHorizontal,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
+  Minus,
   MonitorUp,
   Phone,
   PhoneOff,
+  Pin,
+  Shrink,
   Video,
-  VideoOff
+  VideoOff,
+  X
 } from 'lucide-react';
 import { GlassButton, GlassSurface, Text, Tooltip } from '@ttqtt/liquid-glass-react';
 import { registerRtcSignalListener, useChatStore } from '../stores/chat';
 import type { RtcSignalPayload } from '../types/im';
-import { isTauriRuntime } from '../utils/runtime';
+import {
+  closeDesktopWindow,
+  isDesktopWindowFullscreen,
+  isTauriRuntime,
+  minimizeDesktopWindow,
+  setDesktopWindowAlwaysOnTop,
+  setDesktopWindowFullscreen,
+  startDesktopWindowDragging,
+  toggleMaximizeDesktopWindow
+} from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 
 export interface OutgoingCallRequest {
@@ -23,11 +40,110 @@ export interface OutgoingCallRequest {
   peerNickname: string;
   peerAvatar?: string;
   callType: 'AUDIO' | 'VIDEO';
+  /** Web 端点击视频通话按钮时同步打开的独立系统弹窗句柄（避免异步被浏览器拦截） */
+  popupWindow?: Window | null;
 }
 
 interface RtcCallModalProps {
   outgoingRequest: OutgoingCallRequest | null;
   onClearOutgoing: () => void;
+  /** Tauri 桌面端独立系统窗口模式 */
+  standaloneMode?: 'desktop';
+  /** Tauri 桌面端独立窗口启动时附带的来电 OFFER 信令 */
+  initialOfferSignal?: RtcSignalPayload | null;
+  onClearInitialOffer?: () => void;
+  /** 独立窗口挂断后通知宿主关闭 */
+  onStandaloneClose?: () => void;
+}
+
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+/**
+ * 同步在 Web 浏览器中打开一个真正的独立 OS 弹出窗口（支持跨屏拖动、系统边框缩放与原生全屏），
+ * 并将当前文档的样式与主题镜像到新窗口中，供 ReactDOM.createPortal 零断流挂载通话界面。
+ */
+export function openCallPopupWindow(title = '脉信视频通话'): Window | null {
+  if (typeof window === 'undefined' || isTauriRuntime()) return null;
+  const width = 860;
+  const height = 580;
+  const left = Math.max(40, Math.round(window.screenX + (window.outerWidth - width) / 2));
+  const top = Math.max(40, Math.round(window.screenY + (window.outerHeight - height) / 2));
+  const features = [
+    'popup=yes',
+    `width=${width}`,
+    `height=${height}`,
+    `left=${left}`,
+    `top=${top}`,
+    'resizable=yes',
+    'scrollbars=no',
+    'menubar=no',
+    'toolbar=no',
+    'location=no',
+    'status=no'
+  ].join(',');
+
+  const win = window.open('', 'pulseim-rtc-call-window', features);
+  if (!win) return null;
+
+  try {
+    hydratePopupDocument(win, title);
+    win.focus();
+  } catch {
+    // ignore cross-origin edge cases
+  }
+  return win;
+}
+
+function hydratePopupDocument(win: Window, title: string): HTMLElement | null {
+  const doc = win.document;
+  doc.title = title;
+
+  // 镜像根元素主题属性与类名
+  const srcRoot = document.documentElement;
+  const dstRoot = doc.documentElement;
+  dstRoot.className = srcRoot.className;
+  const theme = srcRoot.getAttribute('data-theme');
+  const lgTheme = srcRoot.getAttribute('data-lg-theme');
+  if (theme) dstRoot.setAttribute('data-theme', theme);
+  else dstRoot.removeAttribute('data-theme');
+  if (lgTheme) dstRoot.setAttribute('data-lg-theme', lgTheme);
+  else dstRoot.removeAttribute('data-lg-theme');
+
+  if (!doc.head.querySelector('meta[data-pulseim-rtc-hydrated]')) {
+    doc.head.innerHTML = '';
+    const marker = doc.createElement('meta');
+    marker.setAttribute('data-pulseim-rtc-hydrated', '1');
+    doc.head.appendChild(marker);
+
+    // 复制所有样式表与内联样式（解析为绝对 URL，避免 about:blank 相对路径失效）
+    document.head.querySelectorAll('link[rel="stylesheet"], style').forEach((node) => {
+      if (node.tagName === 'LINK') {
+        const srcLink = node as HTMLLinkElement;
+        const link = doc.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = srcLink.href;
+        doc.head.appendChild(link);
+      } else {
+        const style = doc.createElement('style');
+        style.textContent = node.textContent;
+        doc.head.appendChild(style);
+      }
+    });
+
+    const baseStyle = doc.createElement('style');
+    baseStyle.textContent =
+      'html, body, #pulseim-rtc-popup-root { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0b1020; }';
+    doc.head.appendChild(baseStyle);
+  }
+
+  let root = doc.getElementById('pulseim-rtc-popup-root');
+  if (!root) {
+    doc.body.innerHTML = '';
+    root = doc.createElement('div');
+    root.id = 'pulseim-rtc-popup-root';
+    doc.body.appendChild(root);
+  }
+  return root;
 }
 
 type CallStatus = 'idle' | 'ringing-out' | 'ringing-in' | 'connecting' | 'connected';
@@ -66,10 +182,20 @@ function formatMediaError(err: any, wantVideo: boolean): string {
   return err?.message ? `无法访问音视频设备：${err.message}` : '无法访问麦克风/摄像头设备';
 }
 
-export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalProps) {
+export function RtcCallModal({
+  outgoingRequest,
+  onClearOutgoing,
+  standaloneMode,
+  initialOfferSignal,
+  onClearInitialOffer,
+  onStandaloneClose
+}: RtcCallModalProps) {
   const currentUser = useChatStore((s) => s.currentUser);
+  const theme = useChatStore((s) => s.theme);
   const sendRtcSignal = useChatStore((s) => s.sendRtcSignal);
   const pushToast = useChatStore((s) => s.pushToast);
+
+  const isDesktopStandalone = standaloneMode === 'desktop';
 
   const [status, setStatus] = useState<CallStatus>('idle');
   // 通话初始模式（语音或视频），与屏幕共享状态解耦，确保语音通话双方都能随时共享与停止共享屏幕
@@ -87,10 +213,30 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
   const [elapsedSec, setElapsedSec] = useState(0);
   const [minimized, setMinimized] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [resizing, setResizing] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [popupPortalContainer, setPopupPortalContainer] = useState<HTMLElement | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
+  const resizeStateRef = useRef<{
+    pointerId: number;
+    dir: ResizeDir;
+    startX: number;
+    startY: number;
+    startLeft: number;
+    startTop: number;
+    startWidth: number;
+    startHeight: number;
+  } | null>(null);
+  const popupWinRef = useRef<Window | null>(null);
+  const dockingBackRef = useRef(false);
+  const onStandaloneCloseRef = useRef(onStandaloneClose);
+  onStandaloneCloseRef.current = onStandaloneClose;
 
   // 所有外部回调与状态同时镜像到 Ref，确保 WebRTC 生命周期绝不因父组件重渲染而被误挂断
   const currentUserRef = useRef(currentUser);
@@ -216,9 +362,97 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
       setElapsedSec(0);
       setMinimized(false);
       setPos(null);
+      setSize(null);
       setDragging(false);
+      setResizing(false);
+      setIsFullscreen(false);
+
+      // 关闭 Web 独立系统弹窗（静默关闭，避免再次触发 hangup）
+      if (popupWinRef.current) {
+        dockingBackRef.current = true;
+        try {
+          if (!popupWinRef.current.closed) {
+            popupWinRef.current.close();
+          }
+        } catch {
+          // ignore
+        }
+        popupWinRef.current = null;
+        setPopupPortalContainer(null);
+        window.setTimeout(() => {
+          dockingBackRef.current = false;
+        }, 0);
+      }
+
+      if (typeof document !== 'undefined' && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+
+      if (isDesktopStandalone) {
+        void setDesktopWindowFullscreen(false);
+        onStandaloneCloseRef.current?.();
+      }
     },
-    [clearCallTimers]
+    [clearCallTimers, isDesktopStandalone]
+  );
+
+  const closeWebPopupWindow = useCallback((dockBack: boolean) => {
+    const win = popupWinRef.current;
+    if (!win) {
+      setPopupPortalContainer(null);
+      return;
+    }
+    dockingBackRef.current = dockBack;
+    popupWinRef.current = null;
+    setPopupPortalContainer(null);
+    setIsFullscreen(false);
+    try {
+      if (!win.closed) {
+        win.close();
+      }
+    } catch {
+      // ignore
+    }
+    window.setTimeout(() => {
+      dockingBackRef.current = false;
+    }, 0);
+  }, []);
+
+  const adoptWebPopupWindow = useCallback(
+    (win: Window, title: string) => {
+      if (isDesktopStandalone || isTauriRuntime()) return;
+      if (popupWinRef.current && popupWinRef.current !== win) {
+        closeWebPopupWindow(true);
+      }
+      const root = hydratePopupDocument(win, title);
+      if (!root) return;
+      popupWinRef.current = win;
+      setMinimized(false);
+      setPopupPortalContainer(root);
+
+      const handlePopupBeforeUnload = () => {
+        if (popupWinRef.current !== win) return;
+        popupWinRef.current = null;
+        setPopupPortalContainer(null);
+        setIsFullscreen(false);
+        if (!dockingBackRef.current && statusRef.current !== 'idle') {
+          teardownCall(true, statusRef.current === 'ringing-in' ? 'REJECT' : 'HANGUP');
+        }
+      };
+
+      const handlePopupFullscreenChange = () => {
+        try {
+          setIsFullscreen(Boolean(win.document.fullscreenElement));
+        } catch {
+          setIsFullscreen(false);
+        }
+      };
+
+      win.addEventListener('beforeunload', handlePopupBeforeUnload);
+      win.document.addEventListener('fullscreenchange', handlePopupFullscreenChange);
+      win.focus();
+    },
+    [closeWebPopupWindow, isDesktopStandalone, teardownCall]
   );
 
   const createPeerConnection = useCallback(
@@ -367,15 +601,34 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
     const req = outgoingRequest;
     onClearOutgoingRef.current();
 
-    if (!currentUserRef.current) return;
+    if (!currentUserRef.current) {
+      if (req.popupWindow && !req.popupWindow.closed) {
+        try { req.popupWindow.close(); } catch { /* ignore */ }
+      }
+      return;
+    }
     if (statusRef.current !== 'idle') {
+      if (req.popupWindow && !req.popupWindow.closed) {
+        try { req.popupWindow.close(); } catch { /* ignore */ }
+      }
       pushToastRef.current('当前已在通话中', 'info');
       return;
     }
 
     if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      if (req.popupWindow && !req.popupWindow.closed) {
+        try { req.popupWindow.close(); } catch { /* ignore */ }
+      }
       pushToastRef.current('当前环境不支持 WebRTC 音视频通话（需 HTTPS 或本地桌面端）', 'error');
       return;
+    }
+
+    // Web 端视频通话：接管点击时同步创建的独立 OS 弹窗
+    if (req.popupWindow && !req.popupWindow.closed) {
+      adoptWebPopupWindow(
+        req.popupWindow,
+        `${req.callType === 'VIDEO' ? '视频通话' : '语音通话'} · ${req.peerNickname} - 脉信 PulseIM`
+      );
     }
 
     const callId = `call-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -463,7 +716,31 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
         teardownCall(false);
       }
     })();
-  }, [outgoingRequest, attachStreams, createPeerConnection, teardownCall]);
+  }, [outgoingRequest, adoptWebPopupWindow, attachStreams, createPeerConnection, teardownCall]);
+
+  // Tauri 桌面端独立通话窗接收宿主传来的初始来电 OFFER
+  useEffect(() => {
+    if (!initialOfferSignal) return;
+    const sig = initialOfferSignal;
+    onClearInitialOffer?.();
+    if (statusRef.current !== 'idle') return;
+    callIdRef.current = sig.callId;
+    pendingOfferRef.current = sig;
+    pendingIceRef.current = [];
+    const incomingType = sig.mediaType === 'VIDEO' || sig.mediaType === 'SCREEN' ? 'VIDEO' : 'AUDIO';
+    baseCallTypeRef.current = incomingType;
+    setBaseCallType(incomingType);
+    const nextPeer = {
+      conversationId: sig.conversationId,
+      userId: sig.fromUserId || '',
+      nickname: sig.fromNickname || '联系人',
+      avatar: sig.fromAvatar
+    };
+    peerRef.current = nextPeer;
+    setPeerInfo(nextPeer);
+    statusRef.current = 'ringing-in';
+    setStatus('ringing-in');
+  }, [initialOfferSignal, onClearInitialOffer]);
 
   // 监听对端发来的 RTC_SIGNAL
   useEffect(() => {
@@ -633,10 +910,53 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
     });
   }, [attachStreams, flushPendingIce, teardownCall]);
 
-  // 计时器与音视频 DOM 绑定（切换展开/小窗/共享屏幕时立即重新绑定视频流，音频节点常驻零中断）
+  // 计时器与音视频 DOM 绑定（切换展开/小窗/独立弹窗/全屏/共享屏幕时立即重新绑定视频流，音频节点常驻零中断）
   useEffect(() => {
     attachStreams();
-  }, [status, baseCallType, screenSharing, remoteHasVideo, cameraOff, minimized, attachStreams]);
+  }, [status, baseCallType, screenSharing, remoteHasVideo, cameraOff, minimized, popupPortalContainer, isFullscreen, attachStreams]);
+
+  // 同步 Web 独立弹窗主题与标题
+  useEffect(() => {
+    const win = popupWinRef.current;
+    if (!win || win.closed) return;
+    try {
+      const dstRoot = win.document.documentElement;
+      dstRoot.setAttribute('data-theme', theme);
+      dstRoot.setAttribute('data-lg-theme', theme);
+      if (peerInfo) {
+        const label = baseCallType === 'VIDEO' ? '视频通话' : '语音通话';
+        win.document.title = `${label} · ${peerInfo.nickname} - 脉信 PulseIM`;
+      }
+    } catch {
+      // ignore
+    }
+  }, [theme, peerInfo, baseCallType]);
+
+  // 监听主文档全屏状态变化（Esc 退出全屏同步按钮图标）
+  useEffect(() => {
+    if (isDesktopStandalone || popupPortalContainer) return;
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [isDesktopStandalone, popupPortalContainer]);
+
+  // 主页面关闭/刷新时同步关闭 Web 独立通话弹窗
+  useEffect(() => {
+    const onMainBeforeUnload = () => {
+      if (popupWinRef.current && !popupWinRef.current.closed) {
+        dockingBackRef.current = true;
+        try {
+          popupWinRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('beforeunload', onMainBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onMainBeforeUnload);
+  }, []);
 
   // 窗口缩放时自动把悬浮窗约束在可见视口内
   useEffect(() => {
@@ -680,8 +1000,17 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
     const offerSig = pendingOfferRef.current;
     const activePeer = peerRef.current;
     if (!offerSig || !activePeer) return;
+    const wantVideo = offerSig.mediaType === 'VIDEO' || offerSig.mediaType === 'SCREEN';
+
+    // Web 端接听视频通话：趁用户点击接听手势同步打开独立系统窗口
+    if (!isDesktopStandalone && !isTauriRuntime() && wantVideo && !popupWinRef.current) {
+      const popup = openCallPopupWindow(`视频通话 · ${activePeer.nickname} - 脉信 PulseIM`);
+      if (popup) {
+        adoptWebPopupWindow(popup, `视频通话 · ${activePeer.nickname} - 脉信 PulseIM`);
+      }
+    }
+
     try {
-      const wantVideo = offerSig.mediaType === 'VIDEO' || offerSig.mediaType === 'SCREEN';
       let activeType: 'AUDIO' | 'VIDEO' = wantVideo ? 'VIDEO' : 'AUDIO';
       let stream: MediaStream;
       try {
@@ -900,9 +1229,67 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
           ? '来电中...'
           : '连接中...';
 
+  const isPoppedOut = Boolean(popupPortalContainer && popupWinRef.current && !popupWinRef.current.closed);
+  const isStandaloneView = isDesktopStandalone || isPoppedOut;
+  const isScreenShareVideo = screenSharing || (remoteHasVideo && baseCallType === 'AUDIO');
+
+  const handleToggleFullscreen = async () => {
+    if (isDesktopStandalone) {
+      const current = await isDesktopWindowFullscreen();
+      const next = !current;
+      const ok = await setDesktopWindowFullscreen(next);
+      if (ok) setIsFullscreen(next);
+      return;
+    }
+
+    const activeDoc = isPoppedOut && popupWinRef.current ? popupWinRef.current.document : document;
+    const targetEl = isPoppedOut && popupWinRef.current
+      ? popupWinRef.current.document.documentElement
+      : shellRef.current;
+
+    try {
+      if (activeDoc.fullscreenElement) {
+        await activeDoc.exitFullscreen();
+        setIsFullscreen(false);
+      } else if (targetEl && typeof targetEl.requestFullscreen === 'function') {
+        await targetEl.requestFullscreen();
+        setIsFullscreen(true);
+      }
+    } catch {
+      pushToastRef.current('当前浏览器环境暂不支持全屏切换', 'info');
+    }
+  };
+
+  const handlePopoutToOsWindow = () => {
+    if (isDesktopStandalone || isTauriRuntime()) return;
+    const title = `${modeLabel} · ${peerInfo.nickname} - 脉信 PulseIM`;
+    const win = openCallPopupWindow(title);
+    if (!win) {
+      pushToastRef.current('浏览器拦截了独立窗口，请在地址栏允许弹窗后重试', 'info');
+      return;
+    }
+    adoptWebPopupWindow(win, title);
+  };
+
+  const handleTogglePinDesktop = async () => {
+    const next = !pinned;
+    const ok = await setDesktopWindowAlwaysOnTop(next);
+    if (ok) setPinned(next);
+  };
+
+  const handleToggleMaximizeDesktop = async () => {
+    const next = await toggleMaximizeDesktopWindow();
+    setIsMaximized(next);
+  };
+
   const handleDragPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || isFullscreen) return;
     if ((e.target as HTMLElement | null)?.closest('button, a, input')) return;
+    if (isDesktopStandalone) {
+      void startDesktopWindowDragging();
+      return;
+    }
+    if (isPoppedOut) return;
     const el = shellRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -942,10 +1329,95 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
     }
   };
 
+  const handleResizePointerDown = (dir: ResizeDir) => (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || isFullscreen || isStandaloneView || minimized) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = shellRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    resizeStateRef.current = {
+      pointerId: e.pointerId,
+      dir,
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft: rect.left,
+      startTop: rect.top,
+      startWidth: rect.width,
+      startHeight: rect.height
+    };
+    setResizing(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResizePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const rs = resizeStateRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    const dx = e.clientX - rs.startX;
+    const dy = e.clientY - rs.startY;
+    const minW = showVideoStage ? 360 : 320;
+    const minH = showVideoStage ? 280 : 240;
+    const minTop = isTauriRuntime() ? 44 : 12;
+    const maxW = Math.max(minW, window.innerWidth - 24);
+    const maxH = Math.max(minH, window.innerHeight - minTop - 12);
+
+    let nextLeft = rs.startLeft;
+    let nextTop = rs.startTop;
+    let nextWidth = rs.startWidth;
+    let nextHeight = rs.startHeight;
+
+    if (rs.dir.includes('e')) {
+      nextWidth = Math.max(minW, Math.min(maxW, rs.startWidth + dx));
+    }
+    if (rs.dir.includes('s')) {
+      nextHeight = Math.max(minH, Math.min(maxH, rs.startHeight + dy));
+    }
+    if (rs.dir.includes('w')) {
+      const clampedW = Math.max(minW, Math.min(rs.startLeft + rs.startWidth - 12, rs.startWidth - dx));
+      nextLeft = rs.startLeft + (rs.startWidth - clampedW);
+      nextWidth = clampedW;
+    }
+    if (rs.dir.includes('n')) {
+      const clampedH = Math.max(minH, Math.min(rs.startTop + rs.startHeight - minTop, rs.startHeight - dy));
+      nextTop = rs.startTop + (rs.startHeight - clampedH);
+      nextHeight = clampedH;
+    }
+
+    // 约束不超出右/下视口
+    if (nextLeft + nextWidth > window.innerWidth - 12) {
+      nextWidth = Math.max(minW, window.innerWidth - 12 - nextLeft);
+    }
+    if (nextTop + nextHeight > window.innerHeight - 12) {
+      nextHeight = Math.max(minH, window.innerHeight - 12 - nextTop);
+    }
+
+    setPos({ left: Math.round(nextLeft), top: Math.round(nextTop) });
+    setSize({ width: Math.round(nextWidth), height: Math.round(nextHeight) });
+  };
+
+  const handleResizePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const rs = resizeStateRef.current;
+    if (!rs || rs.pointerId !== e.pointerId) return;
+    resizeStateRef.current = null;
+    setResizing(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
   const defaultTop = isTauriRuntime() ? 52 : 18;
-  const shellStyle = pos
-    ? { left: pos.left, top: pos.top }
-    : { right: 20, top: defaultTop };
+  const shellStyle = isStandaloneView || isFullscreen
+    ? undefined
+    : {
+        ...(pos ? { left: pos.left, top: pos.top } : { right: 20, top: defaultTop }),
+        ...(!minimized && size ? { width: size.width, height: size.height } : {})
+      };
 
   const dotClass =
     status === 'connected'
@@ -954,19 +1426,133 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
         ? 'rtc-live-dot ringing'
         : 'rtc-live-dot';
 
-  return (
+  const headerActions = (
+    <div className="rtc-header-actions">
+      {isDesktopStandalone ? (
+        <>
+          <button
+            type="button"
+            className={`rtc-float-icon-btn${pinned ? ' active' : ''}`}
+            title={pinned ? '取消窗口置顶' : '窗口置顶'}
+            aria-label={pinned ? '取消窗口置顶' : '窗口置顶'}
+            onClick={() => void handleTogglePinDesktop()}
+          >
+            <Pin size={13} />
+          </button>
+          <button
+            type="button"
+            className={`rtc-float-icon-btn${isFullscreen ? ' active' : ''}`}
+            title={isFullscreen ? '退出全屏 (Esc)' : '全屏'}
+            aria-label={isFullscreen ? '退出全屏' : '全屏'}
+            onClick={() => void handleToggleFullscreen()}
+          >
+            {isFullscreen ? <Shrink size={13} /> : <Expand size={13} />}
+          </button>
+          <button
+            type="button"
+            className="rtc-float-icon-btn"
+            title="最小化"
+            aria-label="最小化"
+            onClick={() => void minimizeDesktopWindow()}
+          >
+            <Minus size={13} />
+          </button>
+          <button
+            type="button"
+            className="rtc-float-icon-btn"
+            title={isMaximized ? '还原窗口' : '最大化'}
+            aria-label={isMaximized ? '还原窗口' : '最大化'}
+            onClick={() => void handleToggleMaximizeDesktop()}
+          >
+            {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+          <button
+            type="button"
+            className="rtc-float-icon-btn danger"
+            title="关闭窗口并挂断通话"
+            aria-label="关闭窗口并挂断通话"
+            onClick={() => teardownCall(true, status === 'ringing-in' ? 'REJECT' : 'HANGUP')}
+          >
+            <X size={13} />
+          </button>
+        </>
+      ) : isPoppedOut ? (
+        <>
+          <button
+            type="button"
+            className={`rtc-float-icon-btn${isFullscreen ? ' active' : ''}`}
+            title={isFullscreen ? '退出全屏 (Esc)' : '全屏'}
+            aria-label={isFullscreen ? '退出全屏' : '全屏'}
+            onClick={() => void handleToggleFullscreen()}
+          >
+            {isFullscreen ? <Shrink size={13} /> : <Expand size={13} />}
+          </button>
+          <button
+            type="button"
+            className="rtc-float-icon-btn"
+            title="收回主窗口（不中断通话）"
+            aria-label="收回主窗口"
+            onClick={() => closeWebPopupWindow(true)}
+          >
+            <ArrowDownLeft size={13} />
+          </button>
+        </>
+      ) : (
+        <>
+          {!isTauriRuntime() ? (
+            <Tooltip content="以独立系统窗口打开">
+              <button
+                type="button"
+                className="rtc-float-icon-btn"
+                aria-label="以独立系统窗口打开"
+                onClick={handlePopoutToOsWindow}
+              >
+                <ExternalLink size={13} />
+              </button>
+            </Tooltip>
+          ) : null}
+          {showVideoStage ? (
+            <Tooltip content={isFullscreen ? '退出全屏 (Esc)' : '全屏显示'}>
+              <button
+                type="button"
+                className={`rtc-float-icon-btn${isFullscreen ? ' active' : ''}`}
+                aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+                onClick={() => void handleToggleFullscreen()}
+              >
+                {isFullscreen ? <Shrink size={13} /> : <Expand size={13} />}
+              </button>
+            </Tooltip>
+          ) : null}
+          {status !== 'ringing-in' && !isFullscreen ? (
+            <Tooltip content="收起为悬浮小窗（边聊边看）">
+              <button
+                type="button"
+                className="rtc-float-icon-btn"
+                aria-label="收起为悬浮小窗"
+                onClick={() => setMinimized(true)}
+              >
+                <Minimize2 size={13} />
+              </button>
+            </Tooltip>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+
+  const callBody = (
     <div
       ref={shellRef}
-      className={`rtc-floating-shell${dragging ? ' is-dragging' : ''}`}
+      className={`rtc-floating-shell${dragging ? ' is-dragging' : ''}${resizing ? ' is-resizing' : ''}${isStandaloneView ? ' is-standalone' : ''}${isFullscreen ? ' is-fullscreen' : ''}${size && !minimized && !isStandaloneView && !isFullscreen ? ' is-custom-size' : ''}`}
       style={shellStyle}
       role="region"
-      aria-label="实时音视频通话浮窗"
+      aria-label="实时音视频通话窗口"
       data-rtc-status={status}
       data-rtc-screen={screenSharing ? 'on' : 'off'}
       data-rtc-remote-video={remoteHasVideo ? 'on' : 'off'}
       data-rtc-minimized={minimized ? 'on' : 'off'}
     >
-      {/* 音频播放节点常驻根部，展开与收起小窗时音频零中断 */}
+      {/* 音频播放节点常驻根部，展开、收起、全屏与弹窗切换时音频零中断 */}
       <audio
         ref={remoteAudioRef}
         autoPlay
@@ -974,7 +1560,7 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
         style={{ width: 0, height: 0, position: 'absolute', opacity: 0, pointerEvents: 'none' }}
       />
 
-      {minimized ? (
+      {minimized && !isStandaloneView && !isFullscreen ? (
         showVideoStage ? (
           /* 视频/屏幕共享画中画（PiP）悬浮小窗 */
           <GlassSurface
@@ -1093,49 +1679,63 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
           </GlassSurface>
         )
       ) : (
-        /* 展开态非阻塞可拖拽悬浮通话窗（主界面其余区域全程可点击操作） */
+        /* 展开态通话窗（支持自由调节大小、全屏、以及独立系统窗口模式） */
         <GlassSurface
           size="large"
-          radius={24}
-          refraction={28}
-          chroma
-          className={`rtc-call-card${showVideoStage ? ' is-video' : ''}`}
+          radius={isStandaloneView || isFullscreen ? 0 : 24}
+          refraction={isStandaloneView || isFullscreen ? 0 : 28}
+          chroma={!isStandaloneView && !isFullscreen}
+          className={`rtc-call-card${showVideoStage ? ' is-video' : ''}${isStandaloneView ? ' is-standalone' : ''}${isFullscreen ? ' is-fullscreen' : ''}`}
         >
           <div
             className="rtc-float-header"
-            title="按住拖移通话窗口位置，窗口外可正常操作聊天"
+            title={
+              isDesktopStandalone
+                ? '拖动移动系统窗口 · 双击最大化'
+                : isPoppedOut
+                  ? '独立系统通话窗口 · 可拖拽系统边框自由调整大小'
+                  : '按住拖移位置 · 拖拽边缘或右下角可自由调整大小'
+            }
             onPointerDown={handleDragPointerDown}
             onPointerMove={handleDragPointerMove}
             onPointerUp={handleDragPointerUp}
             onPointerCancel={handleDragPointerUp}
+            onDoubleClick={isDesktopStandalone ? () => void handleToggleMaximizeDesktop() : undefined}
           >
             <div className="rtc-float-title">
-              <GripHorizontal size={14} style={{ opacity: 0.6, flexShrink: 0 }} />
+              {!isStandaloneView && !isFullscreen ? (
+                <GripHorizontal size={14} style={{ opacity: 0.6, flexShrink: 0 }} />
+              ) : null}
               <span className={dotClass} />
               <span>{modeLabel}</span>
+              <span className="rtc-float-peer">· {peerInfo.nickname}</span>
               {status === 'connected' ? <span className="tabular">· {timeClock}</span> : null}
             </div>
-            {status !== 'ringing-in' ? (
-              <Tooltip content="收起为悬浮小窗（边聊边看）">
-                <button
-                  type="button"
-                  className="rtc-float-icon-btn"
-                  aria-label="收起为悬浮小窗"
-                  onClick={() => setMinimized(true)}
-                >
-                  <Minimize2 size={13} />
-                </button>
-              </Tooltip>
-            ) : null}
+            {headerActions}
           </div>
 
           {showVideoStage ? (
-            <div className="rtc-video-stage">
+            <div
+              className="rtc-video-stage"
+              onDoubleClick={() => void handleToggleFullscreen()}
+              title="双击切换全屏"
+            >
               {mainShowsLocalOnly ? (
-                <video ref={localVideoRef} autoPlay playsInline muted className="rtc-remote-video" />
+                <video
+                  ref={localVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`rtc-remote-video${isScreenShareVideo ? ' is-contain' : ''}`}
+                />
               ) : (
                 <>
-                  <video ref={remoteVideoRef} autoPlay playsInline className="rtc-remote-video" />
+                  <video
+                    ref={remoteVideoRef}
+                    autoPlay
+                    playsInline
+                    className={`rtc-remote-video${isScreenShareVideo ? ' is-contain' : ''}`}
+                  />
                   {hasLocalVisual ? (
                     <video ref={localVideoRef} autoPlay playsInline muted className="rtc-local-video" />
                   ) : null}
@@ -1229,8 +1829,76 @@ export function RtcCallModal({ outgoingRequest, onClearOutgoing }: RtcCallModalP
               </>
             )}
           </div>
+
+          {/* 页内浮窗模式下的四边 + 四角自由缩放热区 */}
+          {!isStandaloneView && !isFullscreen ? (
+            <>
+              <div
+                className="rtc-resize-handle rtc-resize-n"
+                onPointerDown={handleResizePointerDown('n')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-s"
+                onPointerDown={handleResizePointerDown('s')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-e"
+                onPointerDown={handleResizePointerDown('e')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-w"
+                onPointerDown={handleResizePointerDown('w')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-nw"
+                onPointerDown={handleResizePointerDown('nw')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-ne"
+                onPointerDown={handleResizePointerDown('ne')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-sw"
+                onPointerDown={handleResizePointerDown('sw')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+              <div
+                className="rtc-resize-handle rtc-resize-se"
+                title="拖拽自由调节窗口大小"
+                onPointerDown={handleResizePointerDown('se')}
+                onPointerMove={handleResizePointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+              />
+            </>
+          ) : null}
         </GlassSurface>
       )}
     </div>
   );
+
+  if (isPoppedOut && popupPortalContainer) {
+    return createPortal(callBody, popupPortalContainer);
+  }
+  return callBody;
 }

@@ -9,6 +9,7 @@ import {
 import {
   Bell,
   BellOff,
+  ChevronRight,
   DownloadCloud,
   EyeOff,
   FileCode2,
@@ -29,17 +30,15 @@ import {
 import {
   elementAt,
   GlassBadge,
-  GlassPopover,
   GlassSurface,
-  GlassSwitch,
-  List,
-  ListRow,
-  ListSection,
   useFusion,
   useGlassPolicy,
   useMediaQuery,
   usePull
 } from '@ttqtt/liquid-glass-react';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
 import {
   selectPendingFriendRequestCount,
   selectPresenceSummaryText,
@@ -427,18 +426,11 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
           </button>
         </div>
 
-        {/* 底部设置入口（通透折射水滴动效 + 设置与偏好浮层） */}
+        {/* 底部设置入口（shadcn Popover + Switch，极简清晰且不改交互） */}
         <div className="nav-bottom">
           <div className="nav-btn-wrap">
-            <GlassPopover
-              open={settingsOpen}
-              onOpenChange={setSettingsOpen}
-              title="设置与偏好"
-              align="start"
-              placement="above"
-              refraction={24}
-              className="settings-pop-panel crystal-popover"
-              trigger={
+            <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
+              <PopoverTrigger asChild>
                 <button
                   type="button"
                   aria-label="设置与偏好"
@@ -450,135 +442,182 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                   </span>
                   <span className="nav-dock-label">设置</span>
                 </button>
-              }
-            >
-              <List variant="insetGrouped" className="glass-options-list">
-                <ListSection>
-                  <ListRow
-                    label="个人资料与状态"
-                    leading={<User size={15} />}
-                    disclosure
-                    onSelect={() => {
+              </PopoverTrigger>
+              <PopoverContent side="right" align="end" sideOffset={12} className="w-[268px] p-2">
+                <div className="px-2.5 py-1.5 text-[12px] font-semibold text-muted-foreground">
+                  设置与偏好
+                </div>
+
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                    onClick={() => {
                       setSettingsOpen(false);
                       openProfile();
                     }}
-                  />
-                  <ListRow
-                    label="在线状态与隐身"
-                    value={presenceSummaryText}
-                    leading={
-                      presenceSettings.mode === 'NONE' ? (
-                        <MoonStar size={15} />
-                      ) : presenceSettings.mode !== 'ALL' ? (
-                        <EyeOff size={15} />
-                      ) : (
-                        <Radio size={15} />
-                      )
-                    }
-                    disclosure
-                    onSelect={() => {
+                  >
+                    <User size={15} className="text-muted-foreground" />
+                    <span className="flex-1 truncate">个人资料与状态</span>
+                    <ChevronRight size={14} className="text-muted-foreground" />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                    onClick={() => {
                       setSettingsOpen(false);
                       setShowPresenceModal(true);
                     }}
-                  />
+                  >
+                    {presenceSettings.mode === 'NONE' ? (
+                      <MoonStar size={15} className="text-muted-foreground" />
+                    ) : presenceSettings.mode !== 'ALL' ? (
+                      <EyeOff size={15} className="text-muted-foreground" />
+                    ) : (
+                      <Radio size={15} className="text-muted-foreground" />
+                    )}
+                    <span className="flex-1 truncate">在线状态与隐身</span>
+                    <span className="max-w-[78px] truncate text-[12px] text-muted-foreground">
+                      {presenceSummaryText}
+                    </span>
+                    <ChevronRight size={14} className="text-muted-foreground" />
+                  </button>
+
                   {onOpenDevicesModal ? (
-                    <ListRow
-                      label="登录设备与安全"
-                      value={devices.length > 0 ? `${devices.length} 台` : undefined}
-                      leading={<Laptop size={15} />}
-                      disclosure
-                      onSelect={() => {
+                    <button
+                      type="button"
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                      onClick={() => {
                         setSettingsOpen(false);
                         onOpenDevicesModal();
                       }}
-                    />
+                    >
+                      <Laptop size={15} className="text-muted-foreground" />
+                      <span className="flex-1 truncate">登录设备与安全</span>
+                      {devices.length > 0 ? (
+                        <span className="tabular text-[12px] text-muted-foreground">{devices.length} 台</span>
+                      ) : null}
+                      <ChevronRight size={14} className="text-muted-foreground" />
+                    </button>
                   ) : null}
-                </ListSection>
+                </div>
 
-                <ListSection>
-                  <ListRow
-                    label="深色外观"
-                    leading={theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
-                    accessory={
-                      <GlassSwitch
-                        aria-label="深色外观"
-                        checked={theme === 'dark'}
-                        onCheckedChange={() => toggleTheme()}
-                      />
-                    }
-                  />
-                  <ListRow
-                    label="新消息提示音"
-                    leading={soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
-                    accessory={
-                      <GlassSwitch
-                        aria-label="新消息提示音"
-                        checked={soundEnabled}
-                        onCheckedChange={() => toggleSound()}
-                      />
-                    }
-                  />
-                  <ListRow
-                    label={isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}
-                    leading={desktopNotifyEnabled ? <Bell size={15} /> : <BellOff size={15} />}
-                    accessory={
-                      <GlassSwitch
-                        aria-label={isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}
-                        checked={desktopNotifyEnabled}
-                        onCheckedChange={() => {
-                          void toggleDesktopNotify();
-                        }}
-                      />
-                    }
-                  />
+                <Separator className="my-1.5" />
+
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
+                    <span className="inline-flex items-center gap-2.5">
+                      {theme === 'dark' ? (
+                        <Moon size={15} className="text-muted-foreground" />
+                      ) : (
+                        <Sun size={15} className="text-muted-foreground" />
+                      )}
+                      <span>深色外观</span>
+                    </span>
+                    <Switch
+                      aria-label="深色外观"
+                      checked={theme === 'dark'}
+                      onCheckedChange={() => toggleTheme()}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
+                    <span className="inline-flex items-center gap-2.5">
+                      {soundEnabled ? (
+                        <Volume2 size={15} className="text-muted-foreground" />
+                      ) : (
+                        <VolumeX size={15} className="text-muted-foreground" />
+                      )}
+                      <span>新消息提示音</span>
+                    </span>
+                    <Switch
+                      aria-label="新消息提示音"
+                      checked={soundEnabled}
+                      onCheckedChange={() => toggleSound()}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
+                    <span className="inline-flex items-center gap-2.5">
+                      {desktopNotifyEnabled ? (
+                        <Bell size={15} className="text-muted-foreground" />
+                      ) : (
+                        <BellOff size={15} className="text-muted-foreground" />
+                      )}
+                      <span>{isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}</span>
+                    </span>
+                    <Switch
+                      aria-label={isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}
+                      checked={desktopNotifyEnabled}
+                      onCheckedChange={() => {
+                        void toggleDesktopNotify();
+                      }}
+                    />
+                  </div>
+
                   {!isTauriRuntime() && authConfig.showDemoMode ? (
-                    <ListRow
-                      label="面试演练模式"
-                      leading={<FlaskConical size={15} />}
-                      accessory={
-                        <GlassSwitch
-                          aria-label="面试演练模式"
-                          checked={demoMode}
-                          onCheckedChange={() => toggleDemoMode()}
-                        />
-                      }
-                    />
+                    <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
+                      <span className="inline-flex items-center gap-2.5">
+                        <FlaskConical size={15} className="text-muted-foreground" />
+                        <span>面试演练模式</span>
+                      </span>
+                      <Switch
+                        aria-label="面试演练模式"
+                        checked={demoMode}
+                        onCheckedChange={() => toggleDemoMode()}
+                      />
+                    </div>
                   ) : null}
-                </ListSection>
+                </div>
 
-                <ListSection>
+                <Separator className="my-1.5" />
+
+                <div className="flex flex-col gap-0.5">
                   {isTauriRuntime() ? (
-                    <ListRow
-                      label={checkingUpdate ? '正在检查更新...' : '检查客户端更新'}
-                      leading={<DownloadCloud size={15} />}
-                      disclosure
-                      onSelect={() => {
+                    <button
+                      type="button"
+                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                      onClick={() => {
                         setSettingsOpen(false);
                         void handleCheckUpdate();
                       }}
-                    />
+                    >
+                      <DownloadCloud size={15} className="text-muted-foreground" />
+                      <span className="flex-1 truncate">
+                        {checkingUpdate ? '正在检查更新...' : '检查客户端更新'}
+                      </span>
+                      <ChevronRight size={14} className="text-muted-foreground" />
+                    </button>
                   ) : null}
-                  <ListRow
-                    label="导出诊断日志"
-                    leading={<FileCode2 size={15} />}
-                    disclosure
-                    onSelect={() => {
+
+                  <button
+                    type="button"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                    onClick={() => {
                       setSettingsOpen(false);
                       void handleExportLogs();
                     }}
-                  />
-                  <ListRow
-                    label="退出登录"
-                    leading={<LogOut size={15} />}
-                    destructive
-                    onSelect={() => {
+                  >
+                    <FileCode2 size={15} className="text-muted-foreground" />
+                    <span className="flex-1 truncate">导出诊断日志</span>
+                    <ChevronRight size={14} className="text-muted-foreground" />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] font-semibold text-destructive-ink transition-colors hover:bg-destructive-subtle"
+                    onClick={() => {
                       setSettingsOpen(false);
                       logout();
                     }}
-                  />
-                </ListSection>
-              </List>
-            </GlassPopover>
+                  >
+                    <LogOut size={15} />
+                    <span className="flex-1 truncate">退出登录</span>
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
             {!isTauriRuntime() && demoMode ? <span className="demo-dot" title="当前处于面试演练模式" /> : null}
           </div>
         </div>

@@ -1,14 +1,11 @@
-import type { MouseEvent } from 'react';
-import { X } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import {
-  GlassBadge,
-  GlassIconButton,
-  GlassSheet,
-  List,
-  ListRow,
-  ListSection,
-  Text
-} from '@ttqtt/liquid-glass-react';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog';
 import { useChatStore } from '../stores/chat';
 import { UserAvatar } from './UserAvatar';
 
@@ -27,60 +24,50 @@ export function ForwardModal({ open, onClose }: ForwardModalProps) {
     if (ok) onClose();
   };
 
-  const handleBackdropClick = (e: MouseEvent<HTMLDialogElement>) => {
-    if (e.target !== e.currentTarget) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-      onClose();
-    }
-  };
-
   return (
-    <GlassSheet
+    <Dialog
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      onClick={handleBackdropClick}
-      detents={['medium', 'large']}
-      defaultDetent="medium"
-      title={`合并转发 ${selectedMsgIds.length} 条消息`}
-      description="选择要发送的目标会话"
     >
-      <span className="sheet-close-btn">
-        <GlassIconButton aria-label="关闭转发窗口" variant="plain" controlSize="small" onClick={onClose}>
-          <X size={16} />
-        </GlassIconButton>
-      </span>
-      <div style={{ maxHeight: 360, overflowY: 'auto' }}>
-        {conversations.length === 0 ? (
-          <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '18px 0' }}>
-            暂无可转发的会话
-          </Text>
-        ) : (
-          <List variant="insetGrouped" className="glass-options-list">
-            <ListSection>
-              {conversations.map((c) => (
-                <ListRow
-                  key={c.id}
-                  label={c.groupRemark || c.title}
-                  secondaryLabel={c.type === 2 ? `群聊 (${c.memberCount || 2}人)` : '单聊会话'}
-                  leading={
-                    <UserAvatar
-                      name={c.groupRemark || c.title}
-                      src={c.type === 1 ? c.peerAvatar : null}
-                      isGroup={c.type === 2}
-                      size="sm"
-                    />
-                  }
-                  accessory={<GlassBadge tone="accent">转发</GlassBadge>}
-                  onSelect={() => handleForwardTo(c.id)}
+      <DialogContent className="max-w-[448px]">
+        <DialogHeader>
+          <DialogTitle>合并转发 {selectedMsgIds.length} 条消息</DialogTitle>
+          <DialogDescription>选择要发送的目标会话</DialogDescription>
+        </DialogHeader>
+
+        <div className="flex max-h-[360px] flex-col gap-1 overflow-y-auto rounded-[14px] border border-sh-border bg-secondary/45 p-2">
+          {conversations.length === 0 ? (
+            <p className="py-6 text-center text-[12px] text-muted-foreground">暂无可转发的会话</p>
+          ) : (
+            conversations.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => handleForwardTo(c.id)}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-card"
+              >
+                <UserAvatar
+                  name={c.groupRemark || c.title}
+                  src={c.type === 1 ? c.peerAvatar : null}
+                  isGroup={c.type === 2}
+                  size="sm"
                 />
-              ))}
-            </ListSection>
-          </List>
-        )}
-      </div>
-    </GlassSheet>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[14px] font-semibold text-foreground">
+                    {c.groupRemark || c.title}
+                  </div>
+                  <div className="truncate text-[12px] text-muted-foreground">
+                    {c.type === 2 ? `群聊 (${c.memberCount || 2}人)` : '单聊会话'}
+                  </div>
+                </div>
+                <Badge variant="primary">转发</Badge>
+              </button>
+            ))
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

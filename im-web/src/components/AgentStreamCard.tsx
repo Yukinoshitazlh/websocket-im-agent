@@ -1,8 +1,10 @@
 import { useMemo } from 'react';
-import { Square } from 'lucide-react';
-import { GlassButton, GlassProgress, Text } from '@ttqtt/liquid-glass-react';
+import { Loader2, Sparkles, Square } from 'lucide-react';
 import type { AgentStreamState } from '../types/im';
 import { renderMarkdownSafe } from '../utils/markdown';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { UserAvatar } from './UserAvatar';
 
 interface AgentStreamCardProps {
@@ -42,43 +44,46 @@ export function AgentStreamCard({ stream, onCancel }: AgentStreamCardProps) {
 
       <div className="stream-col">
         <div className="stream-head">
-          <Text variant="caption1" emphasized style={{ margin: 0, color: 'var(--ai)' }}>
-            AI 助手
-          </Text>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            {stream.stage !== 'error' ? (
-              <GlassProgress variant="circular" aria-label={stageLabel} style={{ width: 14, height: 14 }} />
-            ) : null}
-            <Text
-              variant="caption1"
-              tone={stream.stage === 'error' ? 'destructive' : 'secondary'}
-              style={{ margin: 0 }}
-            >
-              {stageLabel}
-            </Text>
-          </span>
+          <span className="text-[12px] font-semibold text-ai-ink">AI 助手</span>
           {stream.stage !== 'error' ? (
-            <GlassButton
-              variant="destructive"
-              controlSize="small"
-              icon={<Square size={11} />}
+            <Button
+              variant="destructiveSubtle"
+              size="sm"
+              className="ml-auto h-6 px-2.5 text-[12px]"
               disabled={stream.stopping}
               onClick={() => onCancel(stream.taskId, stream.conversationId)}
             >
-              {stream.stopping ? '中止中' : '停止生成'}
-            </GlassButton>
+              <Square size={10} />
+              <span>{stream.stopping ? '中止中' : '停止生成'}</span>
+            </Button>
           ) : null}
         </div>
 
-        <div className="stream-bubble">
-          {stream.text ? (
-            <div className="md-body" dangerouslySetInnerHTML={{ __html: htmlContent }} />
-          ) : (
-            <Text variant="footnote" tone={stream.stage === 'error' ? 'destructive' : 'secondary'} style={{ margin: 0 }}>
-              {fallbackBody}
-            </Text>
-          )}
-        </div>
+        <Card className="overflow-hidden border-l-2 border-l-ai-fill">
+          <div className="flex items-center justify-between gap-2 border-b border-sh-border bg-ai-subtle px-3.5 py-2">
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-ai-subtle-ink">
+              <Sparkles size={13} />
+              <span>AI 协同输出</span>
+            </span>
+            <Badge variant={stream.stage === 'error' ? 'danger' : 'ai'}>
+              {stream.stage !== 'error' ? <Loader2 size={11} className="animate-spin" /> : null}
+              <span>{stageLabel}</span>
+            </Badge>
+          </div>
+
+          <div className="px-3.5 py-3 text-[14px] leading-normal text-foreground">
+            {stream.text ? (
+              <div className="md-body" dangerouslySetInnerHTML={{ __html: htmlContent }} />
+            ) : (
+              <p
+                className="m-0 text-[14px]"
+                style={{ color: stream.stage === 'error' ? 'var(--color-danger-ink)' : 'var(--color-text-secondary)' }}
+              >
+                {fallbackBody}
+              </p>
+            )}
+          </div>
+        </Card>
       </div>
     </div>
   );

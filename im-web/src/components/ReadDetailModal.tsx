@@ -1,14 +1,13 @@
-import { useMemo, type MouseEvent } from 'react';
-import { CheckCheck, Clock, X } from 'lucide-react';
+import { useMemo } from 'react';
+import { CheckCheck, Clock } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import {
-  GlassBadge,
-  GlassIconButton,
-  GlassSheet,
-  List,
-  ListRow,
-  ListSection,
-  Text
-} from '@ttqtt/liquid-glass-react';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog';
 import type { ChatMessage, ConversationMember } from '../types/im';
 import { UserAvatar } from './UserAvatar';
 
@@ -28,89 +27,90 @@ export function ReadDetailModal({ message, members, onClose }: ReadDetailModalPr
     };
   }, [message, members]);
 
-  const handleBackdropClick = (e: MouseEvent<HTMLDialogElement>) => {
-    if (e.target !== e.currentTarget) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-      onClose();
-    }
-  };
-
   return (
-    <GlassSheet
+    <Dialog
       open={Boolean(message)}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      onClick={handleBackdropClick}
-      detents={['medium', 'large']}
-      defaultDetent="medium"
-      title="消息已读详情"
-      description={message ? `消息序号 #${message.seq}` : ''}
     >
-      <span className="sheet-close-btn">
-        <GlassIconButton aria-label="关闭已读详情" variant="plain" controlSize="small" onClick={onClose}>
-          <X size={16} />
-        </GlassIconButton>
-      </span>
-      <div className="dialog-stack">
-        <div style={{ display: 'flex', gap: 8 }}>
-          <GlassBadge tone="accent">已读 {readMembers.length} 人</GlassBadge>
-          <GlassBadge tone="neutral">未读 {unreadMembers.length} 人</GlassBadge>
-        </div>
+      <DialogContent className="max-w-[540px]">
+        <DialogHeader>
+          <DialogTitle>消息已读详情</DialogTitle>
+          {message ? <DialogDescription className="tabular">消息序号 #{message.seq}</DialogDescription> : null}
+        </DialogHeader>
 
-        <div className="read-columns">
-          <div className="read-col">
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 700, fontSize: 12, color: 'var(--ok)' }}>
-              <CheckCheck size={13} />
-              <span>已读 ({readMembers.length})</span>
-            </div>
-            {readMembers.length === 0 ? (
-              <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '16px 0' }}>
-                暂无人已读
-              </Text>
-            ) : (
-              <List variant="insetGrouped" className="glass-options-list">
-                <ListSection>
-                  {readMembers.map((m) => (
-                    <ListRow
-                      key={m.userId}
-                      label={m.nickname}
-                      secondaryLabel="已读"
-                      leading={<UserAvatar name={m.nickname} seed={m.username} src={m.avatar} online={m.online} size="sm" />}
-                    />
-                  ))}
-                </ListSection>
-              </List>
-            )}
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <Badge variant="success">已读 {readMembers.length} 人</Badge>
+            <Badge variant="default">未读 {unreadMembers.length} 人</Badge>
           </div>
 
-          <div className="read-col">
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 700, fontSize: 12, color: 'var(--ink-secondary)' }}>
-              <Clock size={13} />
-              <span>未读 ({unreadMembers.length})</span>
-            </div>
-            {unreadMembers.length === 0 ? (
-              <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '16px 0' }}>
-                全员已读
-              </Text>
-            ) : (
-              <List variant="insetGrouped" className="glass-options-list">
-                <ListSection>
-                  {unreadMembers.map((m) => (
-                    <ListRow
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-2">
+              <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-success-ink">
+                <CheckCheck size={13} />
+                <span className="tabular">已读 ({readMembers.length})</span>
+              </div>
+              <div className="flex max-h-[260px] flex-col gap-1 overflow-y-auto rounded-[14px] border border-sh-border bg-secondary/45 p-2">
+                {readMembers.length === 0 ? (
+                  <p className="py-6 text-center text-[12px] text-muted-foreground">暂无人已读</p>
+                ) : (
+                  readMembers.map((m) => (
+                    <div
                       key={m.userId}
-                      label={m.nickname}
-                      secondaryLabel={m.online ? '在线' : '离线'}
-                      leading={<UserAvatar name={m.nickname} seed={m.username} src={m.avatar} online={m.online} size="sm" />}
-                    />
-                  ))}
-                </ListSection>
-              </List>
-            )}
+                      className="flex items-center gap-2.5 rounded-[10px] px-2 py-1.5"
+                    >
+                      <UserAvatar
+                        name={m.nickname}
+                        seed={m.username}
+                        src={m.avatar}
+                        online={m.online}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[14px] font-semibold text-foreground">{m.nickname}</div>
+                        <div className="text-[12px] text-muted-foreground">已读</div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-muted-foreground">
+                <Clock size={13} />
+                <span className="tabular">未读 ({unreadMembers.length})</span>
+              </div>
+              <div className="flex max-h-[260px] flex-col gap-1 overflow-y-auto rounded-[14px] border border-sh-border bg-secondary/45 p-2">
+                {unreadMembers.length === 0 ? (
+                  <p className="py-6 text-center text-[12px] text-muted-foreground">全员已读</p>
+                ) : (
+                  unreadMembers.map((m) => (
+                    <div
+                      key={m.userId}
+                      className="flex items-center gap-2.5 rounded-[10px] px-2 py-1.5"
+                    >
+                      <UserAvatar
+                        name={m.nickname}
+                        seed={m.username}
+                        src={m.avatar}
+                        online={m.online}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[14px] font-semibold text-foreground">{m.nickname}</div>
+                        <div className="text-[12px] text-muted-foreground">{m.online ? '在线' : '离线'}</div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-    </GlassSheet>
+      </DialogContent>
+    </Dialog>
   );
 }
