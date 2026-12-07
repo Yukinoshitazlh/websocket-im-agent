@@ -70,8 +70,10 @@ fn delete_secure_secret(key: String) -> Result<(), String> {
 }
 
 /// 打开或聚焦指定会话的独立无边框系统小窗（微信式多会话窗口）
+/// 必须使用 `async fn`：Tauri 2 在 Windows WebView2 下同步命令运行于主 UI 线程，
+/// 直接调用 `WebviewWindowBuilder::build()` 会造成主线程消息循环死锁。
 #[tauri::command]
-fn open_chat_popout(
+async fn open_chat_popout(
     app: AppHandle,
     conv_id: String,
     title: String,
@@ -115,8 +117,9 @@ fn open_chat_popout(
 }
 
 /// 打开或聚焦独立音视频通话系统窗口（可自由缩放、全屏、置顶）
+/// 同样必须为 `async fn`，避免 Windows WebView2 主线程死锁。
 #[tauri::command]
-fn open_rtc_call_window(
+async fn open_rtc_call_window(
     app: AppHandle,
     title: String,
     width: Option<f64>,
