@@ -225,7 +225,8 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
         }
       });
     } catch (e: any) {
-      pushToast('检查更新失败：' + (e?.message || '请确认网络连接或发布仓库配置'), 'error');
+      const detail = typeof e === 'string' ? e : e?.message;
+      pushToast('检查更新失败：' + (detail || '请确认网络连接或发布仓库配置'), 'error');
     } finally {
       setCheckingUpdate(false);
     }

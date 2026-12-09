@@ -338,7 +338,7 @@ pub fn run() {
             open_rtc_call_window
         ])
         .setup(|app| {
-            log::info!("PulseIM v4.1.3 desktop runtime initialized");
+            log::info!("PulseIM v4.1.4 desktop runtime initialized");
 
             let show_item = MenuItem::with_id(app, "show", "打开脉信主界面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出脉信", true, None::<&str>)?;
