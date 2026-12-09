@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -21,6 +22,7 @@ import {
   MoonStar,
   Radio,
   Settings,
+  SmilePlus,
   Sun,
   User,
   Users,
@@ -28,10 +30,8 @@ import {
   VolumeX
 } from 'lucide-react';
 import {
-  elementAt,
   GlassBadge,
   GlassSurface,
-  useFusion,
   useGlassPolicy,
   useMediaQuery,
   usePull
@@ -51,36 +51,115 @@ import {
 } from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 
-function getLensOrigin(lens: HTMLElement | null) {
-  if (!lens) return null;
-  const r = lens.getBoundingClientRect();
-  if (!r.width || !r.height) return null;
+type NavTabKey = 'chats' | 'contacts';
+
+interface TabSlotMetrics {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  centerX: number;
+  centerY: number;
+}
+
+interface CachedDragGeometry {
+  axis: 'x' | 'y';
+  origin: { x: number; y: number };
+  range: { x?: [number, number]; y?: [number, number] };
+  lensW: number;
+  lensH: number;
+  splitCoord: number;
+  firstTab: NavTabKey;
+  secondTab: NavTabKey;
+  slots: Partial<Record<NavTabKey, TabSlotMetrics>>;
+}
+
+function clampPair(a: number, b: number): [number, number] {
+  return a <= b ? [a, b] : [0, 0];
+}
+
+function measureDragGeometry(
+  track: HTMLElement | null,
+  lens: HTMLElement | null,
+  axis: 'x' | 'y'
+): CachedDragGeometry | null {
+  if (!track || !lens) return null;
+  const trackRect = track.getBoundingClientRect();
+  const lensRect = lens.getBoundingClientRect();
+  if (!trackRect.width || !trackRect.height || !lensRect.width || !lensRect.height) return null;
+
   const sx = parseFloat(lens.style.getPropertyValue('--lg-shift-x')) || 0;
   const sy = parseFloat(lens.style.getPropertyValue('--lg-shift-y')) || 0;
-  return { x: r.left + r.width / 2 - sx, y: r.top + r.height / 2 - sy };
+  const origin = {
+    x: lensRect.left + lensRect.width / 2 - sx,
+    y: lensRect.top + lensRect.height / 2 - sy
+  };
+  const lensW = lens.offsetWidth || lensRect.width;
+  const lensH = lens.offsetHeight || lensRect.height;
+
+  const range =
+    axis === 'y'
+      ? { y: clampPair(trackRect.top + lensH / 2 - origin.y, trackRect.bottom - lensH / 2 - origin.y) }
+      : { x: clampPair(trackRect.left + lensW / 2 - origin.x, trackRect.right - lensW / 2 - origin.x) };
+
+  const slots: Partial<Record<NavTabKey, TabSlotMetrics>> = {};
+  const entries: Array<{ tab: NavTabKey; coord: number }> = [];
+
+  track.querySelectorAll<HTMLElement>('.nav-dock-tab').forEach((el) => {
+    const tab = el.dataset.tab as NavTabKey | undefined;
+    if (!tab) return;
+    const r = el.getBoundingClientRect();
+    const centerX = r.left + r.width / 2;
+    const centerY = r.top + r.height / 2;
+    slots[tab] = {
+      x: el.offsetLeft,
+      y: el.offsetTop,
+      w: el.offsetWidth || r.width,
+      h: el.offsetHeight || r.height,
+      centerX,
+      centerY
+    };
+    entries.push({ tab, coord: axis === 'y' ? centerY : centerX });
+  });
+
+  entries.sort((a, b) => a.coord - b.coord);
+  const firstTab: NavTabKey = entries[0]?.tab || 'chats';
+  const secondTab: NavTabKey = entries[1]?.tab || 'contacts';
+  const splitCoord =
+    entries.length >= 2
+      ? (entries[0].coord + entries[1].coord) / 2
+      : axis === 'y'
+        ? trackRect.top + trackRect.height / 2
+        : trackRect.left + trackRect.width / 2;
+
+  return {
+    axis,
+    origin,
+    range,
+    lensW,
+    lensH,
+    splitCoord,
+    firstTab,
+    secondTab,
+    slots
+  };
 }
 
-function getTrackSpan(track: HTMLElement | null, lens: HTMLElement | null, axis: 'x' | 'y') {
-  const origin = getLensOrigin(lens);
-  if (!track || !lens || !origin) return null;
-  const rect = track.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
-  const clampPair = (a: number, b: number): [number, number] => (a <= b ? [a, b] : [0, 0]);
-  if (axis === 'y') {
-    const half = lens.offsetHeight / 2;
-    return { y: clampPair(rect.top + half - origin.y, rect.bottom - half - origin.y) };
-  }
-  const half = lens.offsetWidth / 2;
-  return { x: clampPair(rect.left + half - origin.x, rect.right - half - origin.x) };
-}
-
-function syncLensLight(lens: HTMLElement | null, clientX: number, clientY: number) {
-  if (!lens) return;
-  const r = lens.getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  const lx = Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100));
-  const ly = Math.max(0, Math.min(100, ((clientY - r.top) / r.height) * 100));
-  const angle = 90 + (Math.atan2(clientY - (r.top + r.height / 2), clientX - (r.left + r.width / 2)) * 180) / Math.PI;
+function syncLensLightFast(
+  lens: HTMLElement | null,
+  centerX: number,
+  centerY: number,
+  width: number,
+  height: number,
+  clientX: number,
+  clientY: number
+) {
+  if (!lens || !width || !height) return;
+  const left = centerX - width / 2;
+  const top = centerY - height / 2;
+  const lx = Math.max(0, Math.min(100, ((clientX - left) / width) * 100));
+  const ly = Math.max(0, Math.min(100, ((clientY - top) / height) * 100));
+  const angle = 90 + (Math.atan2(clientY - centerY, clientX - centerX) * 180) / Math.PI;
   lens.style.setProperty('--lg-light-x', `${lx.toFixed(1)}%`);
   lens.style.setProperty('--lg-light-y', `${ly.toFixed(1)}%`);
   lens.style.setProperty('--lg-light-angle', `${angle.toFixed(1)}deg`);
@@ -100,6 +179,7 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const theme = useChatStore((s) => s.theme);
   const demoMode = useChatStore((s) => s.demoMode);
   const soundEnabled = useChatStore((s) => s.soundEnabled);
+  const hoverActionsEnabled = useChatStore((s) => s.hoverActionsEnabled);
   const desktopNotifyEnabled = useChatStore((s) => s.desktopNotifyEnabled);
   const authConfig = useChatStore((s) => s.authConfig);
   const presenceSettings = useChatStore((s) => s.presenceSettings);
@@ -111,6 +191,7 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const setShowPresenceModal = useChatStore((s) => s.setShowPresenceModal);
   const toggleTheme = useChatStore((s) => s.toggleTheme);
   const toggleSound = useChatStore((s) => s.toggleSound);
+  const toggleHoverActions = useChatStore((s) => s.toggleHoverActions);
   const toggleDesktopNotify = useChatStore((s) => s.toggleDesktopNotify);
   const toggleDemoMode = useChatStore((s) => s.toggleDemoMode);
   const requestConfirm = useChatStore((s) => s.requestConfirm);
@@ -172,43 +253,59 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lensRef = useRef<HTMLDivElement | null>(null);
   const lensBodyRef = useRef<HTMLSpanElement | null>(null);
-  const prevSlotRef = useRef<{ x: number; y: number } | null>(null);
   const prevTabRef = useRef(navTab);
   const navTabRef = useRef(navTab);
   navTabRef.current = navTab;
   const initializedRef = useRef(false);
   const draggedRef = useRef(false);
+  const draggingActiveRef = useRef(false);
+  const justReleasedDragRef = useRef(false);
   const suppressClickRef = useRef(false);
+  const dragGeomRef = useRef<CachedDragGeometry | null>(null);
+  const dragPreviewTabRef = useRef<NavTabKey>(navTab);
+  const dwellTimerRef = useRef<number | null>(null);
+  const hoverLightRafRef = useRef<number>(0);
+  const lastMoveRef = useRef<{ pos: number; time: number; velocity: number }>({
+    pos: 0,
+    time: 0,
+    velocity: 0
+  });
+
+  const clearDwellTimer = () => {
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearDwellTimer();
+      if (hoverLightRafRef.current) cancelAnimationFrame(hoverLightRafRef.current);
+    };
+  }, []);
 
   const totalUnread = useMemo(
     () => conversations.reduce((sum, c) => (c.muted ? sum : sum + (c.unreadCount || 0)), 0),
     [conversations]
   );
 
-  // 实时同步滑动水晶折射透镜的槽位与水滴沿运动轴弹性形变
+  // 同步滑动水晶折射透镜的槽位；拖拽进行中不改写 --lg-slot-*，彻底杜绝布局抖动与透镜跳变
   useLayoutEffect(() => {
     const track = trackRef.current;
     const lens = lensRef.current;
     if (!track || !lens) return;
 
     const place = () => {
+      if (draggingActiveRef.current) return;
       const activeEl = track.querySelector<HTMLElement>('.nav-dock-tab[aria-current="page"]');
       const firstPaint = !initializedRef.current;
       if (firstPaint) lens.style.transition = 'none';
       if (activeEl) {
-        const nx = activeEl.offsetLeft;
-        const ny = activeEl.offsetTop;
-        if (lens.getAttribute('data-pulling') === 'true' && prevSlotRef.current) {
-          const sx = parseFloat(lens.style.getPropertyValue('--lg-shift-x')) || 0;
-          const sy = parseFloat(lens.style.getPropertyValue('--lg-shift-y')) || 0;
-          lens.style.setProperty('--lg-shift-x', `${(sx - (nx - prevSlotRef.current.x)).toFixed(2)}px`);
-          lens.style.setProperty('--lg-shift-y', `${(sy - (ny - prevSlotRef.current.y)).toFixed(2)}px`);
-        }
-        prevSlotRef.current = { x: nx, y: ny };
         lens.style.width = `${activeEl.offsetWidth}px`;
         lens.style.height = `${activeEl.offsetHeight}px`;
-        lens.style.setProperty('--lg-slot-x', `${nx}px`);
-        lens.style.setProperty('--lg-slot-y', `${ny}px`);
+        lens.style.setProperty('--lg-slot-x', `${activeEl.offsetLeft}px`);
+        lens.style.setProperty('--lg-slot-y', `${activeEl.offsetTop}px`);
         lens.style.setProperty('--lg-lens-shown', '1');
         initializedRef.current = true;
       } else {
@@ -222,8 +319,15 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
 
     place();
 
-    // 点击切换 Tab 时触发通透液态水滴沿运动轴拉伸 -> 落位弹性回弹
-    if (prevTabRef.current !== navTab && !policy.reduceMotion && lens.getAttribute('data-pulling') !== 'true') {
+    // 仅在点击切换 Tab 时触发水滴拉伸；高速拖拽松手由弹簧位置过渡自然落位，避免二次重排
+    const fromDragRelease = justReleasedDragRef.current;
+    justReleasedDragRef.current = false;
+    if (
+      prevTabRef.current !== navTab &&
+      !policy.reduceMotion &&
+      !draggingActiveRef.current &&
+      !fromDragRelease
+    ) {
       const body = lensBodyRef.current;
       if (body) {
         const cls = isCompact ? 'is-gliding-x' : 'is-gliding-y';
@@ -239,55 +343,175 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
     return () => ro.disconnect();
   }, [navTab, isCompact, policy.reduceMotion]);
 
-  // 复用组件库原生液态尾迹融合（useFusion）与按住任意 Tab 可拖拽划选（usePull）
-  const fusionLayer = useFusion(trackRef, {
-    itemSelector: '.nav-dock-tab',
-    lensSelector: '.lg-selection-lens'
-  });
+  const setVisualDragTarget = (tab: NavTabKey | null) => {
+    const track = trackRef.current;
+    if (!track) return;
+    if (!tab) {
+      track.removeAttribute('data-dragging-tabs');
+      track.querySelectorAll<HTMLElement>('.nav-dock-tab[data-drag-active]').forEach((el) => {
+        el.removeAttribute('data-drag-active');
+      });
+      return;
+    }
+    track.setAttribute('data-dragging-tabs', 'true');
+    track.querySelectorAll<HTMLElement>('.nav-dock-tab').forEach((el) => {
+      if (el.dataset.tab === tab) el.setAttribute('data-drag-active', 'true');
+      else el.removeAttribute('data-drag-active');
+    });
+  };
 
+  // 高速拖拽优化版 usePull：按下一次性缓存几何数据，拖动过程 0 次 getBoundingClientRect / elementFromPoint / React 重渲染
   usePull(
     trackRef,
     {
       axis,
-      limit: 20,
-      stretch: 0.96,
-      threshold: 5,
+      limit: 18,
+      stretch: 0.92,
+      threshold: 4,
       targets: () => (lensRef.current ? [lensRef.current] : []),
-      origin: () => getLensOrigin(lensRef.current),
-      range: () => getTrackSpan(trackRef.current, lensRef.current, axis),
+      origin: () => dragGeomRef.current?.origin ?? null,
+      range: () => dragGeomRef.current?.range ?? null,
       grab: (ev) => Boolean((ev.target as HTMLElement | null)?.closest('.nav-dock-tab')),
       onPress: (ev) => {
+        clearDwellTimer();
         draggedRef.current = false;
-        syncLensLight(lensRef.current, ev.clientX, ev.clientY);
+        draggingActiveRef.current = true;
+
         const tabEl = (ev.target as HTMLElement | null)?.closest<HTMLElement>('.nav-dock-tab');
-        const pressedTab = tabEl?.dataset.tab as 'chats' | 'contacts' | undefined;
-        if (pressedTab && pressedTab !== navTabRef.current) {
+        const pressedTab = tabEl?.dataset.tab as NavTabKey | undefined;
+        const lens = lensRef.current;
+
+        // 若直接按在非激活 Tab 上，先同步把透镜槽位放到按下的 Tab 下再缓存几何，保证 1:1 跟手
+        if (pressedTab && pressedTab !== navTabRef.current && tabEl && lens) {
+          lens.style.width = `${tabEl.offsetWidth}px`;
+          lens.style.height = `${tabEl.offsetHeight}px`;
+          lens.style.setProperty('--lg-slot-x', `${tabEl.offsetLeft}px`);
+          lens.style.setProperty('--lg-slot-y', `${tabEl.offsetTop}px`);
           setNavTab(pressedTab);
+        }
+
+        const geom = measureDragGeometry(trackRef.current, lensRef.current, axis);
+        dragGeomRef.current = geom;
+        dragPreviewTabRef.current = pressedTab || navTabRef.current;
+
+        const startPos = axis === 'y' ? ev.clientY : ev.clientX;
+        lastMoveRef.current = { pos: startPos, time: performance.now(), velocity: 0 };
+
+        if (geom) {
+          syncLensLightFast(
+            lens,
+            geom.origin.x,
+            geom.origin.y,
+            geom.lensW,
+            geom.lensH,
+            ev.clientX,
+            ev.clientY
+          );
         }
       },
       onMove: (ev) => {
         draggedRef.current = true;
-        syncLensLight(lensRef.current, ev.clientX, ev.clientY);
-        const hit = elementAt(ev, '.nav-dock-tab');
-        const nextTab = hit?.dataset.tab as 'chats' | 'contacts' | undefined;
-        if (nextTab && nextTab !== navTabRef.current) {
-          setNavTab(nextTab);
+        const geom = dragGeomRef.current;
+        if (!geom) return;
+
+        const pos = geom.axis === 'y' ? ev.clientY : ev.clientX;
+        const now = performance.now();
+        const dt = Math.max(4, now - lastMoveRef.current.time);
+        const instantVel = (pos - lastMoveRef.current.pos) / dt;
+        const smoothVel = lastMoveRef.current.velocity * 0.55 + instantVel * 0.45;
+        lastMoveRef.current = { pos, time: now, velocity: smoothVel };
+
+        // 纯算术估算当前透镜中心，零布局回流更新高光方向
+        const lens = lensRef.current;
+        if (lens) {
+          const rangePair = geom.axis === 'y' ? geom.range.y : geom.range.x;
+          const rawDelta = pos - (geom.axis === 'y' ? geom.origin.y : geom.origin.x);
+          const clampedDelta = rangePair
+            ? Math.max(rangePair[0], Math.min(rangePair[1], rawDelta))
+            : 0;
+          const curCx = geom.axis === 'x' ? geom.origin.x + clampedDelta : geom.origin.x;
+          const curCy = geom.axis === 'y' ? geom.origin.y + clampedDelta : geom.origin.y;
+          syncLensLightFast(lens, curCx, curCy, geom.lensW, geom.lensH, ev.clientX, ev.clientY);
+        }
+
+        const nextTab: NavTabKey = pos < geom.splitCoord ? geom.firstTab : geom.secondTab;
+        if (nextTab !== dragPreviewTabRef.current) {
+          dragPreviewTabRef.current = nextTab;
+          setVisualDragTarget(nextTab);
+          clearDwellTimer();
+          // 短暂驻留（65ms）才同步切换面板；高速来回划动时零 React 切换开销，保持满帧丝滑
+          dwellTimerRef.current = window.setTimeout(() => {
+            dwellTimerRef.current = null;
+            if (draggingActiveRef.current && dragPreviewTabRef.current === nextTab && nextTab !== navTabRef.current) {
+              setNavTab(nextTab);
+            }
+          }, 65);
+        } else {
+          setVisualDragTarget(nextTab);
         }
       },
-      onRelease: () => {
-        if (!draggedRef.current) return;
+      onRelease: ({ dx, dy, cancelled, event }) => {
+        clearDwellTimer();
+        const wasDragged = draggedRef.current;
+        const geom = dragGeomRef.current;
+        const vel = lastMoveRef.current.velocity;
+
         draggedRef.current = false;
+        draggingActiveRef.current = false;
+        dragGeomRef.current = null;
+        setVisualDragTarget(null);
+
+        if (!wasDragged) return;
+
         suppressClickRef.current = true;
         window.setTimeout(() => {
           suppressClickRef.current = false;
         }, 0);
+
+        let finalTab: NavTabKey = navTabRef.current;
+        if (!cancelled && geom) {
+          const axisDelta = geom.axis === 'y' ? dy : dx;
+          const pos = geom.axis === 'y' ? event.clientY : event.clientX;
+          if (Math.abs(vel) > 0.32 && Math.abs(axisDelta) > 10) {
+            // 高速轻甩手势直接顺势落入目标 Tab
+            finalTab = vel > 0 ? geom.secondTab : geom.firstTab;
+          } else {
+            finalTab = pos < geom.splitCoord ? geom.firstTab : geom.secondTab;
+          }
+        }
+
+        // 在同一帧直接写入落点槽位，让透镜从松手位置直接弹簧落位，不回弹闪烁
+        const lens = lensRef.current;
+        const targetSlot = geom?.slots[finalTab];
+        if (lens && targetSlot) {
+          lens.style.width = `${targetSlot.w}px`;
+          lens.style.height = `${targetSlot.h}px`;
+          lens.style.setProperty('--lg-slot-x', `${targetSlot.x}px`);
+          lens.style.setProperty('--lg-slot-y', `${targetSlot.y}px`);
+        }
+
+        if (finalTab !== navTabRef.current) {
+          justReleasedDragRef.current = true;
+          setNavTab(finalTab);
+        }
       }
     },
     !policy.reduceMotion
   );
 
   const handleTrackPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    syncLensLight(lensRef.current, e.clientX, e.clientY);
+    if (draggingActiveRef.current) return;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    if (hoverLightRafRef.current) cancelAnimationFrame(hoverLightRafRef.current);
+    hoverLightRafRef.current = requestAnimationFrame(() => {
+      hoverLightRafRef.current = 0;
+      const lens = lensRef.current;
+      if (!lens || draggingActiveRef.current) return;
+      const r = lens.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      syncLensLightFast(lens, r.left + r.width / 2, r.top + r.height / 2, r.width, r.height, cx, cy);
+    });
   };
 
   const handleTrackClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
@@ -303,9 +527,9 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
       size="large"
       material="clear"
       radius="pill"
-      renderer={theme === 'dark' ? 'css' : 'auto'}
-      refraction={theme === 'dark' ? 0 : 34}
-      chroma={theme !== 'dark'}
+      renderer="css"
+      refraction={0}
+      chroma={false}
       className="pane-surface nav-rail nav-rail-crystal crystal-glass-shell"
       role="navigation"
       aria-label="主导航"
@@ -356,21 +580,20 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
           )}
         </button>
 
-        {/* 全高一体式液态玻璃竖栏内的可拖拽滑动折射透镜（点击水滴拉伸 + 按住拖拽透亮放大折射 + 色散边缘） */}
+        {/* 全高一体式液态玻璃竖栏内的可拖拽滑动折射透镜（纯 GPU CSS 合成 + 零回流高速跟手） */}
         <div
           ref={trackRef}
           className="nav-dock-track"
           onPointerMove={handleTrackPointerMove}
           onClickCapture={handleTrackClickCapture}
         >
-          {fusionLayer}
           <GlassSurface
             ref={lensRef}
             material="clear"
             size="small"
             radius="pill"
-            renderer={theme === 'dark' ? 'css' : 'auto'}
-            refraction={theme === 'dark' ? 0 : 34}
+            renderer="css"
+            refraction={0}
             chroma={false}
             aria-hidden="true"
             className="lg-selection-lens nav-dock-lens liquid-crystal-lens"
@@ -537,6 +760,18 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                       aria-label="新消息提示音"
                       checked={soundEnabled}
                       onCheckedChange={() => toggleSound()}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
+                    <span className="inline-flex items-center gap-2.5">
+                      <SmilePlus size={15} className="text-muted-foreground" />
+                      <span>消息悬停表态栏</span>
+                    </span>
+                    <Switch
+                      aria-label="消息悬停表态栏"
+                      checked={hoverActionsEnabled}
+                      onCheckedChange={() => toggleHoverActions()}
                     />
                   </div>
 

@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -123,6 +124,7 @@ public class LlmStreamClient {
                 .retrieve()
                 .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
                 .timeout(Duration.ofSeconds(properties.getStepTimeoutSeconds()))
+                .doFinally(signalType -> doneLatch.countDown())
                 .subscribe(
                         sse -> {
                             String data = sse.data();
@@ -143,17 +145,23 @@ public class LlmStreamClient {
                         doneLatch::countDown
                 );
 
-        activeTaskRegistry.attachStream(taskId, disposable);
+        Disposable cancelHandle = disposableOf(() -> {
+            if (!disposable.isDisposed()) {
+                disposable.dispose();
+            }
+            doneLatch.countDown();
+        });
+        activeTaskRegistry.attachStream(taskId, cancelHandle);
 
         try {
             boolean finished = doneLatch.await(properties.getStepTimeoutSeconds() + 5L, TimeUnit.SECONDS);
             if (!finished) {
-                disposable.dispose();
+                cancelHandle.dispose();
                 throw new RuntimeException("大模型流式响应超时");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            disposable.dispose();
+            cancelHandle.dispose();
         }
 
         boolean aborted = activeTaskRegistry.isCancelled(taskId);
@@ -310,7 +318,10 @@ public class LlmStreamClient {
         StringBuilder emitted = new StringBuilder();
         Integer ttftMs = null;
         boolean aborted = false;
-        int chunkSize = 6;
+        CountDownLatch cancelLatch = new CountDownLatch(1);
+        Disposable cancelHandle = disposableOf(cancelLatch::countDown);
+        activeTaskRegistry.attachStream(taskId, cancelHandle);
+        int chunkSize = 8;
         for (int i = 0; i < fullText.length(); i += chunkSize) {
             if (activeTaskRegistry.isCancelled(taskId)) {
                 aborted = true;
@@ -323,7 +334,10 @@ public class LlmStreamClient {
             emitted.append(chunk);
             onDelta.accept(chunk);
             try {
-                Thread.sleep(65L);
+                if (cancelLatch.await(55L, TimeUnit.MILLISECONDS)) {
+                    aborted = true;
+                    break;
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 aborted = true;
@@ -381,6 +395,23 @@ public class LlmStreamClient {
             }
         }
         return false;
+    }
+
+    private static Disposable disposableOf(Runnable action) {
+        AtomicBoolean disposed = new AtomicBoolean(false);
+        return new Disposable() {
+            @Override
+            public void dispose() {
+                if (disposed.compareAndSet(false, true)) {
+                    action.run();
+                }
+            }
+
+            @Override
+            public boolean isDisposed() {
+                return disposed.get();
+            }
+        };
     }
 
     private int estimateTokens(String text) {

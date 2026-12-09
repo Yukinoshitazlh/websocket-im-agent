@@ -115,9 +115,45 @@ export function PopoutChatPane({
     void loadPopoutThread(convId);
   }, [convId, loadPopoutThread]);
 
+  const hasRecallableOwnMessage = useMemo(() => {
+    if (!currentUser) return false;
+    return messages.some(
+      (m) =>
+        m.id &&
+        String(m.senderId) === String(currentUser.id) &&
+        m.status !== 2 &&
+        m.msgType !== 'REMINDER' &&
+        m.msgType !== 'SYSTEM' &&
+        nowMs - m.createdAt < 125_000
+    );
+  }, [currentUser, messages, nowMs]);
+
   useEffect(() => {
+    if (!hasRecallableOwnMessage) return;
     const t = window.setInterval(() => setNowMs(Date.now()), 5000);
     return () => window.clearInterval(t);
+  }, [hasRecallableOwnMessage]);
+
+  useEffect(() => {
+    const preventNav = (e: globalThis.DragEvent) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setDragFileActive(false);
+    };
+    window.addEventListener('dragover', preventNav);
+    window.addEventListener('drop', preventNav);
+    window.addEventListener('drop', clearDrag);
+    window.addEventListener('dragend', clearDrag);
+    return () => {
+      window.removeEventListener('dragover', preventNav);
+      window.removeEventListener('drop', preventNav);
+      window.removeEventListener('drop', clearDrag);
+      window.removeEventListener('dragend', clearDrag);
+    };
   }, []);
 
   // Pre-paint scroll-to-bottom on first hydrate & when new messages arrive while pinned to bottom
@@ -216,29 +252,60 @@ export function PopoutChatPane({
   };
 
   const handleDragEnter = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
     e.preventDefault();
     dragDepthRef.current++;
     setDragFileActive(true);
   };
   const handleDragLeave = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) setDragFileActive(false);
+    const nextTarget = e.relatedTarget as Node | null;
+    if (dragDepthRef.current === 0 || !nextTarget || !e.currentTarget.contains(nextTarget)) {
+      dragDepthRef.current = 0;
+      setDragFileActive(false);
+    }
   };
   const handleDragOver = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
     e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!dragFileActive) setDragFileActive(true);
   };
   const handleDrop = (e: DragEvent) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (!e.dataTransfer?.types || !Array.from(e.dataTransfer.types).includes('Files')) return;
     e.preventDefault();
+    e.stopPropagation();
     dragDepthRef.current = 0;
     setDragFileActive(false);
-    const files = e.dataTransfer?.files;
-    if (files?.length) {
-      Array.from(files).forEach((f) => void sendFileMessage(f, { conversationId: convId }));
+
+    const files: File[] = [];
+    let skippedDirs = 0;
+    if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
+      for (const item of Array.from(e.dataTransfer.items)) {
+        if (item.kind !== 'file') continue;
+        const entry =
+          typeof (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null })
+            .webkitGetAsEntry === 'function'
+            ? (item as DataTransferItem & { webkitGetAsEntry: () => { isDirectory?: boolean } | null }).webkitGetAsEntry()
+            : null;
+        if (entry?.isDirectory) {
+          skippedDirs++;
+          continue;
+        }
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    } else if (e.dataTransfer.files?.length) {
+      files.push(...Array.from(e.dataTransfer.files));
+    }
+
+    if (skippedDirs > 0) {
+      pushToast('暂不支持直接拖入文件夹，请压缩或选择文件', 'info');
+    }
+    if (files.length > 0) {
+      files.forEach((f) => void sendFileMessage(f, { conversationId: convId }));
     }
   };
 

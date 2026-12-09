@@ -1,7 +1,8 @@
 let audioCtx: AudioContext | null = null;
+let suspendTimer: number | null = null;
 
 /**
- * 纯原生 Web Audio API 合成的清脆液态水滴消息提示音（零音频文件依赖）
+ * 纯原生 Web Audio API 合成的清脆液态水滴消息提示音（零音频文件依赖，空闲 3 秒自动挂起释放音频线程）
  */
 export function playMessageChime() {
   try {
@@ -30,6 +31,16 @@ export function playMessageChime() {
     gain.connect(audioCtx.destination);
     osc.start(now);
     osc.stop(now + 0.17);
+
+    if (suspendTimer !== null) {
+      window.clearTimeout(suspendTimer);
+    }
+    suspendTimer = window.setTimeout(() => {
+      suspendTimer = null;
+      if (audioCtx && audioCtx.state === 'running') {
+        void audioCtx.suspend().catch(() => {});
+      }
+    }, 3000);
   } catch {
     // 忽略浏览器自动播放策略限制
   }

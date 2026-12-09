@@ -97,7 +97,7 @@ export function PopoutWindowApp({ convId }: { convId: string }) {
       theme={theme}
       renderer="auto"
       enableSvgAuto
-      quality="high"
+      quality="balanced"
       platform="auto"
       strings={ZH_STRINGS}
     >

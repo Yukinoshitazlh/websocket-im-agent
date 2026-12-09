@@ -3141,6 +3141,7 @@ body:has(dialog[open]) .auth-shell {
   position: absolute;
   inset: 0;
   z-index: 40;
+  pointer-events: none;
   background: color-mix(in srgb, var(--lg-accent) 12%, transparent);
   -webkit-backdrop-filter: blur(8px) saturate(160%);
   backdrop-filter: blur(8px) saturate(160%);

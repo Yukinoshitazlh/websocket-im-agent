@@ -79,6 +79,43 @@ import {
 import { playMessageChime } from '../utils/sound';
 import { syncWebPushSubscription } from '../utils/webpush';
 
+let lastContactsLoadedAt = 0;
+let inflightContactsLoad: Promise<void> | null = null;
+const terminatedAgentTasks = new Map<string, number>();
+const cancelAgentTimers = new Map<string, number>();
+
+function markAgentTaskTerminated(taskId: string) {
+  const now = Date.now();
+  terminatedAgentTasks.set(taskId, now);
+  const timer = cancelAgentTimers.get(taskId);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    cancelAgentTimers.delete(taskId);
+  }
+  if (terminatedAgentTasks.size > 64) {
+    for (const [k, ts] of terminatedAgentTasks.entries()) {
+      if (now - ts > 5 * 60_000) {
+        terminatedAgentTasks.delete(k);
+      }
+    }
+  }
+}
+
+function drainPendingStreamChunks(state: AgentStreamState): string {
+  let text = state.text || '';
+  const pending = state.pendingChunks;
+  if (pending) {
+    const seqs = Object.keys(pending)
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n))
+      .sort((a, b) => a - b);
+    for (const seq of seqs) {
+      text += pending[seq] || '';
+    }
+  }
+  return text;
+}
+
 export interface UnreadDigestState {
   conversationId: string;
   afterSeq: number;
@@ -140,6 +177,8 @@ function safeJsonParse<T>(raw: string | null, fallback: T): T {
 
 // Non-reactive runtime handles (timers, socket, ephemeral counters)
 let ws: WebSocket | null = null;
+let wsConnectNonce = 0;
+let wsConnecting = false;
 let heartbeatTimer: number | null = null;
 let reconnectTimer: number | null = null;
 let typingClearTimer: number | null = null;
@@ -207,22 +246,37 @@ interface MemoryThreadEntry {
   members?: ConversationMember[];
 }
 
-const MAX_MEMORY_THREAD_CACHE = 24;
+const MAX_MEMORY_THREAD_CACHE = 6;
+const MAX_CACHED_MESSAGES_PER_THREAD = 80;
+const MAX_LIVE_MESSAGES_SOFT = 260;
+const MAX_LIVE_MESSAGES_KEEP = 200;
+const MAX_POPOUT_MESSAGES = 120;
 const memoryThreadCache = new Map<string, MemoryThreadEntry>();
+
+function trimLiveMessageList(list: ChatMessage[]): { list: ChatMessage[]; trimmed: boolean } {
+  if (list.length <= MAX_LIVE_MESSAGES_SOFT) {
+    return { list, trimmed: false };
+  }
+  return { list: list.slice(-MAX_LIVE_MESSAGES_KEEP), trimmed: true };
+}
 
 function writeMemoryThreadCache(convId: string, patch: Partial<MemoryThreadEntry>) {
   if (!convId) return;
   const prev = memoryThreadCache.get(convId);
+  const rawMsgs = patch.messages ?? prev?.messages ?? [];
+  const trimmed = rawMsgs.length > MAX_CACHED_MESSAGES_PER_THREAD;
+  const boundedMsgs = trimmed ? rawMsgs.slice(-MAX_CACHED_MESSAGES_PER_THREAD) : rawMsgs;
   memoryThreadCache.delete(convId);
   memoryThreadCache.set(convId, {
-    messages: patch.messages ?? prev?.messages ?? [],
-    hasMoreHistory: patch.hasMoreHistory ?? prev?.hasMoreHistory ?? true,
+    messages: boundedMsgs,
+    hasMoreHistory: trimmed ? true : (patch.hasMoreHistory ?? prev?.hasMoreHistory ?? true),
     pins: patch.pins !== undefined ? patch.pins : prev?.pins,
     members: patch.members !== undefined ? patch.members : prev?.members
   });
-  if (memoryThreadCache.size > MAX_MEMORY_THREAD_CACHE) {
+  while (memoryThreadCache.size > MAX_MEMORY_THREAD_CACHE) {
     const oldestKey = memoryThreadCache.keys().next().value;
-    if (oldestKey) memoryThreadCache.delete(oldestKey);
+    if (!oldestKey) break;
+    memoryThreadCache.delete(oldestKey);
   }
 }
 
@@ -298,6 +352,7 @@ export interface ChatStoreState {
   theme: 'light' | 'dark';
   demoMode: boolean;
   soundEnabled: boolean;
+  hoverActionsEnabled: boolean;
   desktopNotifyEnabled: boolean;
   navTab: 'chats' | 'contacts';
   friends: UserProfile[];
@@ -380,6 +435,7 @@ export interface ChatStoreState {
   toggleTheme: () => void;
   toggleDemoMode: () => void;
   toggleSound: () => void;
+  toggleHoverActions: () => void;
   toggleDesktopNotify: () => Promise<void>;
   setNavTab: (tab: 'chats' | 'contacts') => void;
   updateServerEndpoints: (serverUrl: string, customWsUrl?: string) => Promise<void>;
@@ -389,7 +445,7 @@ export interface ChatStoreState {
   sendPasswordResetCode: (email: string, captchaId?: string, captchaCode?: string) => Promise<SendEmailCodeResp>;
   resetPasswordByEmail: (payload: { email: string; emailCode: string; newPassword: string }) => Promise<void>;
   loadFriends: (keyword?: string) => Promise<UserProfile[]>;
-  loadContactsData: () => Promise<void>;
+  loadContactsData: (opts?: { force?: boolean }) => Promise<void>;
   sendFriendRequest: (targetUserId: string, remark?: string) => Promise<void>;
   acceptFriendRequest: (requestId: string) => Promise<void>;
   rejectFriendRequest: (requestId: string) => Promise<void>;
@@ -750,8 +806,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       set((s) => {
         const res = mergeMessageIntoList(s.messages, incoming);
         wasAdded = res.added;
+        const windowed = trimLiveMessageList(res.next);
         return {
-          messages: res.next,
+          messages: windowed.list,
+          hasMoreHistory: windowed.trimmed ? true : s.hasMoreHistory,
           approvalCards: doneAgentTaskId
             ? s.approvalCards.filter((c) => c.taskId !== doneAgentTaskId)
             : s.approvalCards,
@@ -772,15 +830,24 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         hasMoreHistory: get().hasMoreHistory
       });
       if (get().popoutMessagesByConv[incoming.conversationId]) {
-        set((s) => ({
-          popoutMessagesByConv: {
-            ...s.popoutMessagesByConv,
-            [incoming.conversationId]: mergeMessageIntoList(
-              s.popoutMessagesByConv[incoming.conversationId] || [],
-              incoming
-            ).next
-          }
-        }));
+        set((s) => {
+          const mergedPopout = mergeMessageIntoList(
+            s.popoutMessagesByConv[incoming.conversationId] || [],
+            incoming
+          ).next;
+          const trimmedPopout = mergedPopout.length > MAX_POPOUT_MESSAGES;
+          return {
+            popoutMessagesByConv: {
+              ...s.popoutMessagesByConv,
+              [incoming.conversationId]: trimmedPopout
+                ? mergedPopout.slice(-MAX_POPOUT_MESSAGES)
+                : mergedPopout
+            },
+            ...(trimmedPopout
+              ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [incoming.conversationId]: true } }
+              : {})
+          };
+        });
       }
       if (isTauriRuntime() && !getPopoutConversationIdFromUrl() && get().openPopoutConvIds.length > 0) {
         void emitDesktopEvent('pulseim:ws-chat-push', incoming);
@@ -793,15 +860,24 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         writeMemoryThreadCache(incoming.conversationId, { messages: merged });
       }
       if (get().popoutMessagesByConv[incoming.conversationId]) {
-        set((s) => ({
-          popoutMessagesByConv: {
-            ...s.popoutMessagesByConv,
-            [incoming.conversationId]: mergeMessageIntoList(
-              s.popoutMessagesByConv[incoming.conversationId] || [],
-              incoming
-            ).next
-          }
-        }));
+        set((s) => {
+          const mergedPopout = mergeMessageIntoList(
+            s.popoutMessagesByConv[incoming.conversationId] || [],
+            incoming
+          ).next;
+          const trimmedPopout = mergedPopout.length > MAX_POPOUT_MESSAGES;
+          return {
+            popoutMessagesByConv: {
+              ...s.popoutMessagesByConv,
+              [incoming.conversationId]: trimmedPopout
+                ? mergedPopout.slice(-MAX_POPOUT_MESSAGES)
+                : mergedPopout
+            },
+            ...(trimmedPopout
+              ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [incoming.conversationId]: true } }
+              : {})
+          };
+        });
       }
       if (isTauriRuntime() && !getPopoutConversationIdFromUrl() && get().openPopoutConvIds.length > 0) {
         void emitDesktopEvent('pulseim:ws-chat-push', incoming);
@@ -946,29 +1022,73 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   const onAgentStream = (data: any) => {
     const convId = String(data.conversationId);
     const taskId = String(data.taskId);
+    const isTerminal = data.stage === 'done' || data.stage === 'aborted' || data.stage === 'error';
+
+    // 已中止或已完成的任务严禁被网络/MQ 迟到的 delta/thinking 帧复活
+    if (terminatedAgentTasks.has(taskId)) {
+      if ((data.stage === 'done' || data.stage === 'aborted') && convId === get().activeConvId) {
+        const finalText = typeof data.fullText === 'string' && data.fullText.length > 0 ? data.fullText : undefined;
+        const seqNum = Number(data.seq || 0);
+        const msgIdStr = data.msgId ? String(data.msgId) : undefined;
+        if (seqNum > 0 || msgIdStr || finalText) {
+          set((s) => {
+            const clientKey = 'agent-task-' + taskId;
+            const hit = s.messages.find((m) => m.clientMsgId === clientKey);
+            if (!hit) return s;
+            const patched: ChatMessage = {
+              ...hit,
+              id: msgIdStr || hit.id,
+              seq: seqNum > 0 ? seqNum : hit.seq,
+              content: finalText || hit.content,
+              localStatus: data.stage === 'aborted' ? 'aborted' : 'sent'
+            };
+            return { messages: mergeMessageIntoList(s.messages, patched).next };
+          });
+          if (seqNum > 0) {
+            sendMsgAck(convId, seqNum);
+          }
+        }
+      }
+      return;
+    }
+
     if (convId !== get().activeConvId) {
-      if (data.stage === 'done' || data.stage === 'aborted') {
-        set((s) => ({
-          approvalCards: s.approvalCards.filter((c) => c.taskId !== taskId)
-        }));
-        get().loadConversations();
-      } else if (data.stage === 'error') {
-        set((s) => ({
-          approvalCards: s.approvalCards.map((c) => (c.taskId === taskId ? { ...c, decided: 'failed' } : c))
-        }));
+      if (isTerminal) {
+        markAgentTaskTerminated(taskId);
+        set((s) => {
+          const nextStreams = { ...s.agentStreams };
+          delete nextStreams[taskId];
+          return {
+            agentStreams: nextStreams,
+            approvalCards:
+              data.stage === 'error'
+                ? s.approvalCards.map((c) => (c.taskId === taskId ? { ...c, decided: 'failed' } : c))
+                : s.approvalCards.filter((c) => c.taskId !== taskId)
+          };
+        });
+        if (data.stage !== 'error') {
+          get().loadConversations();
+        }
       }
       return;
     }
 
     const existing = get().agentStreams[taskId];
+    // 已点击「停止生成」进入中止态时，忽略所有在途非终态增量，避免继续吐字与界面抖动
+    if (existing?.stopping && !isTerminal) {
+      return;
+    }
+
     const baseState: AgentStreamState = existing
-      ? { ...existing }
+      ? { ...existing, pendingChunks: existing.pendingChunks ? { ...existing.pendingChunks } : undefined }
       : {
           taskId,
           conversationId: convId,
           stage: data.stage,
           toolName: data.toolName,
           text: '',
+          nextChunkSeq: 1,
+          pendingChunks: {},
           createdAt: Date.now()
         };
 
@@ -976,11 +1096,31 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     if (data.toolName) baseState.toolName = data.toolName;
 
     if (data.stage === 'delta' && data.delta) {
-      baseState.text += data.delta;
+      const chunkSeq = typeof data.chunkSeq === 'number' && data.chunkSeq > 0 ? Math.floor(data.chunkSeq) : null;
+      if (chunkSeq !== null) {
+        let nextSeq = baseState.nextChunkSeq ?? 1;
+        const pending = { ...(baseState.pendingChunks || {}) };
+        if (chunkSeq >= nextSeq) {
+          pending[chunkSeq] = String(data.delta);
+          while (pending[nextSeq] !== undefined) {
+            baseState.text += pending[nextSeq];
+            delete pending[nextSeq];
+            nextSeq++;
+          }
+        }
+        baseState.nextChunkSeq = nextSeq;
+        baseState.pendingChunks = pending;
+      } else {
+        baseState.text += String(data.delta);
+      }
       set((s) => ({
         agentStreams: { ...s.agentStreams, [taskId]: baseState }
       }));
     } else if (data.stage === 'done' || data.stage === 'aborted') {
+      markAgentTaskTerminated(taskId);
+      const drainedText = drainPendingStreamChunks(baseState);
+      const authoritativeText =
+        typeof data.fullText === 'string' && data.fullText.length > 0 ? data.fullText : drainedText;
       const finalMsg: ChatMessage = {
         id: data.msgId ? String(data.msgId) : undefined,
         conversationId: convId,
@@ -989,7 +1129,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         clientMsgId: 'agent-task-' + taskId,
         seq: Number(data.seq || 0),
         msgType: 'AGENT_TEXT',
-        content: baseState.text || (data.stage === 'aborted' ? '已停止生成。' : ''),
+        content: authoritativeText || (data.stage === 'aborted' ? '已停止生成。' : ''),
         reactions: [],
         status: 1,
         createdAt: baseState.createdAt,
@@ -1017,6 +1157,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         get().loadAgentMetrics();
       }, 200);
     } else if (data.stage === 'error') {
+      markAgentTaskTerminated(taskId);
+      const drainedText = drainPendingStreamChunks(baseState);
       const errText = data.errorMessage || 'AI 回复失败，请检查模型配置后重试';
       const failedMsg: ChatMessage = {
         conversationId: convId,
@@ -1025,7 +1167,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         clientMsgId: 'agent-err-' + taskId,
         seq: 0,
         msgType: 'AGENT_TEXT',
-        content: baseState.text ? `${baseState.text}\n\n> ${errText}` : errText,
+        content: drainedText ? `${drainedText}\n\n> ${errText}` : errText,
         reactions: [],
         status: 1,
         createdAt: baseState.createdAt,
@@ -1052,6 +1194,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     const convId = String(card.conversationId);
     const taskId = String(card.taskId);
     if (convId !== get().activeConvId) {
+      set((s) => {
+        if (!s.agentStreams[taskId]) return s;
+        const nextStreams = { ...s.agentStreams };
+        delete nextStreams[taskId];
+        return { agentStreams: nextStreams };
+      });
       get().loadConversations();
       return;
     }
@@ -1172,6 +1320,27 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   const connectWs = async () => {
     const { token, manualOffline, wsUrl } = get();
     if (!token || manualOffline) return;
+    if (reconnectTimer) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const myNonce = ++wsConnectNonce;
+    wsConnecting = true;
+
+    // 建新连接前静默摘除并关闭旧 socket，防止同设备两条并发连接互相顶号
+    if (ws) {
+      const stale = ws;
+      ws = null;
+      stale.onopen = null;
+      stale.onclose = null;
+      stale.onmessage = null;
+      try {
+        stale.close();
+      } catch {
+        // ignore
+      }
+    }
+
     const label = formatWsLabel(wsUrl);
     set({ wsState: 'connecting', wsStatusText: `连接中 (${label})` });
 
@@ -1185,6 +1354,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       );
       ticketParam = `ticket=${encodeURIComponent(resp.ticket)}`;
     } catch (e: any) {
+      if (myNonce !== wsConnectNonce) return;
+      wsConnecting = false;
       const msg = String(e?.message || '');
       if (msg.includes('Token') || msg.includes('失效') || msg.includes('登录') || msg.includes('禁用')) {
         get().pushToast(msg || '登录状态已失效，请重新登录', 'error');
@@ -1198,7 +1369,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       return;
     }
 
-    if (!get().token || get().manualOffline) return;
+    if (myNonce !== wsConnectNonce || !get().token || get().manualOffline) {
+      if (myNonce === wsConnectNonce) wsConnecting = false;
+      return;
+    }
     const currentUrl = get().wsUrl;
     const separator = currentUrl.includes('?') ? '&' : '?';
     const socket = new WebSocket(`${currentUrl}${separator}${ticketParam}`);
@@ -1206,6 +1380,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     socket.onopen = async () => {
       if (ws !== socket) return;
+      wsConnecting = false;
       const isReconnect = hasConnectedOnce;
       hasConnectedOnce = true;
       reconnectAttempt = 0;
@@ -1231,6 +1406,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     socket.onclose = (event) => {
       if (ws !== socket) return;
+      wsConnecting = false;
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       set({ wsRttMs: null });
       if (get().manualOffline) return;
@@ -1247,6 +1423,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     };
 
     socket.onmessage = (event) => {
+      if (ws !== socket) return;
       try {
         const pkt = JSON.parse(event.data) as WsPacket<any>;
         handleWsPacket(pkt);
@@ -1312,6 +1489,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       isLocalDevTarget() &&
       localStorage.getItem('im_demo_mode') === '1',
     soundEnabled: typeof localStorage !== 'undefined' ? localStorage.getItem('im_sound') !== '0' : true,
+    hoverActionsEnabled:
+      typeof localStorage !== 'undefined' ? localStorage.getItem('im_hover_actions') !== '0' : true,
     desktopNotifyEnabled:
       typeof localStorage !== 'undefined' ? localStorage.getItem('im_desktop_notify') === '1' : false,
     navTab: 'chats',
@@ -1469,6 +1648,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
+    toggleHoverActions: () => {
+      const next = !get().hoverActionsEnabled;
+      set({ hoverActionsEnabled: next });
+      try {
+        localStorage.setItem('im_hover_actions', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      if (isTauriRuntime()) {
+        void emitDesktopEvent('pulseim:hover-actions-change', next);
+      }
+      get().pushToast(
+        next ? '已开启消息悬停快捷操作栏' : '已关闭消息悬停快捷操作栏（仍可右键消息操作）'
+      );
+    },
+
     toggleDesktopNotify: async () => {
       if (!get().desktopNotifyEnabled) {
         if (!isDesktopNotificationSupported()) {
@@ -1499,9 +1694,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     setNavTab: (tab) => {
-      set({ navTab: tab });
+      if (get().navTab !== tab) {
+        set({ navTab: tab });
+      }
       if (tab === 'contacts') {
-        get().loadContactsData();
+        void get().loadContactsData({ force: false });
       }
     },
 
@@ -1571,19 +1768,33 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       return list;
     },
 
-    loadContactsData: async () => {
+    loadContactsData: async (opts) => {
       const token = get().token;
       if (!token) return;
-      try {
-        const [fList, rList, bList] = await Promise.all([
-          apiRequest<UserProfile[]>('/api/friends', token),
-          apiRequest<FriendRequestItem[]>('/api/friends/requests', token),
-          apiRequest<UserProfile[]>('/api/friends/blocked', token)
-        ]);
-        set({ friends: fList, friendRequests: rList, blockedUsers: bList });
-      } catch {
-        // ignore silent contacts load error
+      const force = opts?.force !== false;
+      const now = Date.now();
+      if (!force && lastContactsLoadedAt > 0 && now - lastContactsLoadedAt < 15_000) {
+        return;
       }
+      if (inflightContactsLoad) {
+        return inflightContactsLoad;
+      }
+      inflightContactsLoad = (async () => {
+        try {
+          const [fList, rList, bList] = await Promise.all([
+            apiRequest<UserProfile[]>('/api/friends', token),
+            apiRequest<FriendRequestItem[]>('/api/friends/requests', token),
+            apiRequest<UserProfile[]>('/api/friends/blocked', token)
+          ]);
+          lastContactsLoadedAt = Date.now();
+          set({ friends: fList, friendRequests: rList, blockedUsers: bList });
+        } catch {
+          // ignore silent contacts load error
+        } finally {
+          inflightContactsLoad = null;
+        }
+      })();
+      return inflightContactsLoad;
     },
 
     sendFriendRequest: async (targetUserId, remark = '') => {
@@ -1875,10 +2086,25 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     logout: (reason) => {
+      lastContactsLoadedAt = 0;
+      inflightContactsLoad = null;
+      memoryThreadCache.clear();
+      terminatedAgentTasks.clear();
+      for (const t of cancelAgentTimers.values()) {
+        window.clearTimeout(t);
+      }
+      cancelAgentTimers.clear();
+      wsConnectNonce++;
+      wsConnecting = false;
       clearRuntimeTimers();
       const currentSocket = ws;
       ws = null;
-      currentSocket?.close();
+      if (currentSocket) {
+        currentSocket.onopen = null;
+        currentSocket.onclose = null;
+        currentSocket.onmessage = null;
+        currentSocket.close();
+      }
       clearStoredAuthSession();
       void syncDesktopUnreadCount(0);
       memoryThreadCache.clear();
@@ -2608,17 +2834,31 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           createdAt,
           localStatus: isWsOpen ? 'sending' : 'failed'
         };
-        set((s) => ({
-          ...(isCurrentConv ? { messages: [...s.messages, optimistic] } : {}),
-          ...(s.popoutMessagesByConv[targetConvId]
-            ? {
-                popoutMessagesByConv: {
-                  ...s.popoutMessagesByConv,
-                  [targetConvId]: [...(s.popoutMessagesByConv[targetConvId] || []), optimistic]
+        set((s) => {
+          const nextCurrent = isCurrentConv ? trimLiveMessageList([...s.messages, optimistic]) : null;
+          const prevPopout = s.popoutMessagesByConv[targetConvId];
+          const nextPopout = prevPopout ? [...prevPopout, optimistic] : null;
+          const trimmedPopout = Boolean(nextPopout && nextPopout.length > MAX_POPOUT_MESSAGES);
+          return {
+            ...(nextCurrent
+              ? {
+                  messages: nextCurrent.list,
+                  ...(nextCurrent.trimmed ? { hasMoreHistory: true } : {})
                 }
-              }
-            : {})
-        }));
+              : {}),
+            ...(nextPopout
+              ? {
+                  popoutMessagesByConv: {
+                    ...s.popoutMessagesByConv,
+                    [targetConvId]: trimmedPopout ? nextPopout.slice(-MAX_POPOUT_MESSAGES) : nextPopout
+                  },
+                  ...(trimmedPopout
+                    ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [targetConvId]: true } }
+                    : {})
+                }
+              : {})
+          };
+        });
         if (isCurrentConv) {
           set({ replyTarget: null });
         }
@@ -2841,9 +3081,20 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     unregisterPopoutConv: (convId) => {
       if (!convId) return;
-      set((s) => ({
-        openPopoutConvIds: s.openPopoutConvIds.filter((id) => id !== convId)
-      }));
+      set((s) => {
+        const nextMsgs = { ...s.popoutMessagesByConv };
+        const nextMembers = { ...s.popoutMembersByConv };
+        const nextMore = { ...s.popoutHasMoreByConv };
+        delete nextMsgs[convId];
+        delete nextMembers[convId];
+        delete nextMore[convId];
+        return {
+          openPopoutConvIds: s.openPopoutConvIds.filter((id) => id !== convId),
+          popoutMessagesByConv: nextMsgs,
+          popoutMembersByConv: nextMembers,
+          popoutHasMoreByConv: nextMore
+        };
+      });
     },
 
     loadPopoutThread: async (convId) => {
@@ -2937,15 +3188,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     mergeIncomingForPopout: (msg) => {
       if (!msg?.conversationId) return;
-      set((s) => ({
-        popoutMessagesByConv: {
-          ...s.popoutMessagesByConv,
-          [msg.conversationId]: mergeMessageIntoList(
-            s.popoutMessagesByConv[msg.conversationId] || [],
-            msg
-          ).next
-        }
-      }));
+      set((s) => {
+        const merged = mergeMessageIntoList(
+          s.popoutMessagesByConv[msg.conversationId] || [],
+          msg
+        ).next;
+        const trimmed = merged.length > MAX_POPOUT_MESSAGES;
+        return {
+          popoutMessagesByConv: {
+            ...s.popoutMessagesByConv,
+            [msg.conversationId]: trimmed ? merged.slice(-MAX_POPOUT_MESSAGES) : merged
+          },
+          ...(trimmed
+            ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [msg.conversationId]: true } }
+            : {})
+        };
+      });
     },
 
     applyRecallForPopout: (convId, msgId, operatorNickname) => {
@@ -3281,20 +3539,74 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     cancelAgentTask: (taskId, convId) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       set((s) => {
         const target = s.agentStreams[taskId];
         if (!target) return s;
         return { agentStreams: { ...s.agentStreams, [taskId]: { ...target, stopping: true } } };
       });
-      ws.send(
-        JSON.stringify({
-          type: 'AGENT_CANCEL',
-          requestId: 'cancel-' + Date.now(),
-          timestamp: Date.now(),
-          data: { taskId, conversationId: convId }
-        })
-      );
+
+      const finalizeLocalCancel = () => {
+        markAgentTaskTerminated(taskId);
+        set((s) => {
+          const still = s.agentStreams[taskId];
+          if (!still) return s;
+          const nextStreams = { ...s.agentStreams };
+          delete nextStreams[taskId];
+          const drained = drainPendingStreamChunks(still);
+          const partialContent = drained ? `${drained}\n\n*（已停止）*` : '已停止生成。';
+          let nextMsgs = s.messages;
+          if (s.activeConvId === still.conversationId) {
+            const fallbackMsg: ChatMessage = {
+              conversationId: still.conversationId,
+              senderId: '10000',
+              senderNickname: 'AI 助手',
+              clientMsgId: 'agent-task-' + taskId,
+              seq: 0,
+              msgType: 'AGENT_TEXT',
+              content: partialContent,
+              reactions: [],
+              status: 1,
+              createdAt: still.createdAt,
+              localStatus: 'aborted'
+            };
+            nextMsgs = mergeMessageIntoList(s.messages, fallbackMsg).next;
+          }
+          return {
+            agentStreams: nextStreams,
+            messages: nextMsgs
+          };
+        });
+        if (get().activeConvId === convId) {
+          void get().loadConversations();
+        }
+      };
+
+      const prevTimer = cancelAgentTimers.get(taskId);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+        cancelAgentTimers.delete(taskId);
+      }
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'AGENT_CANCEL',
+            requestId: 'cancel-' + Date.now(),
+            timestamp: Date.now(),
+            data: { taskId, conversationId: convId }
+          })
+        );
+        // 1.2 秒快速兜底：后端正常在 <150ms 内回推 aborted；若网络抖动或旧版 Worker 延迟则立即收口并禁止迟到分片复活
+        const timerId = window.setTimeout(() => {
+          cancelAgentTimers.delete(taskId);
+          const cur = get().agentStreams[taskId];
+          if (!cur || !cur.stopping) return;
+          finalizeLocalCancel();
+        }, 1200);
+        cancelAgentTimers.set(taskId, timerId);
+      } else {
+        finalizeLocalCancel();
+      }
     },
 
     submitApproval: (card, approved) => {
@@ -3419,9 +3731,13 @@ setUnauthorizedHandler((message) => {
 function triggerImmediateReconnectIfNeeded(forceCloseStale = false) {
   const s = useChatStore.getState();
   if (!s.token || s.manualOffline) return;
+  if (!forceCloseStale && wsConnecting) return;
   if (forceCloseStale && ws) {
     const prev = ws;
     ws = null;
+    prev.onopen = null;
+    prev.onclose = null;
+    prev.onmessage = null;
     try {
       prev.close();
     } catch {
@@ -3501,6 +3817,51 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
     }
   }
   store.loadAuthConfig();
+
+  // Tauri 主窗无论启动时是否已登录，均提前注册独立小窗/独立视频通话窗的事件桥接，避免新登录后视频通话信令失联
+  if (!isPopoutChild && isTauriRuntime()) {
+    void listenDesktopEvent<{
+      conversationId: string;
+      content: string;
+      msgType?: string;
+      extra?: string;
+      atUserIds?: string[];
+    }>('pulseim:popout-send', (payload) => {
+      if (!payload?.conversationId || !payload?.content) return;
+      useChatStore.getState().sendChatMessage(payload.content, {
+        conversationId: payload.conversationId,
+        msgType: payload.msgType,
+        extra: payload.extra,
+        atUserIds: payload.atUserIds
+      });
+    });
+    void listenDesktopEvent<string>('pulseim:popout-closed', (label) => {
+      if (typeof label === 'string' && label.startsWith('popout-')) {
+        const cid = label.slice('popout-'.length);
+        useChatStore.getState().unregisterPopoutConv(cid);
+      }
+    });
+    void listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-out', (sig) => {
+      if (!sig?.signalType) return;
+      useChatStore.getState().sendRtcSignal(sig);
+    });
+    // 主窗隐藏到系统托盘时自动裁剪后台会话内存缓存，显著降低常驻内存
+    void listenDesktopEvent<boolean>('pulseim:window-hidden', () => {
+      const cur = useChatStore.getState();
+      for (const key of Array.from(memoryThreadCache.keys())) {
+        if (key !== cur.activeConvId) {
+          memoryThreadCache.delete(key);
+        }
+      }
+      if (cur.messages.length > MAX_CACHED_MESSAGES_PER_THREAD) {
+        useChatStore.setState({
+          messages: cur.messages.slice(-MAX_CACHED_MESSAGES_PER_THREAD),
+          hasMoreHistory: true
+        });
+      }
+    });
+  }
+
   if (store.token && store.currentUser) {
     try {
       const drafts = safeJsonParse<Record<string, string>>(
@@ -3527,35 +3888,6 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       });
       void syncWebPushSubscription(tok, dev.deviceId);
       store.connectWs();
-
-      // Tauri 主窗监听独立子窗发来的消息发送请求与关闭事件（共享主窗唯一 WebSocket）
-      if (isTauriRuntime()) {
-        void listenDesktopEvent<{
-          conversationId: string;
-          content: string;
-          msgType?: string;
-          extra?: string;
-          atUserIds?: string[];
-        }>('pulseim:popout-send', (payload) => {
-          if (!payload?.conversationId || !payload?.content) return;
-          useChatStore.getState().sendChatMessage(payload.content, {
-            conversationId: payload.conversationId,
-            msgType: payload.msgType,
-            extra: payload.extra,
-            atUserIds: payload.atUserIds
-          });
-        });
-        void listenDesktopEvent<string>('pulseim:popout-closed', (label) => {
-          if (typeof label === 'string' && label.startsWith('popout-')) {
-            const cid = label.slice('popout-'.length);
-            useChatStore.getState().unregisterPopoutConv(cid);
-          }
-        });
-        void listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-out', (sig) => {
-          if (!sig?.signalType) return;
-          useChatStore.getState().sendRtcSignal(sig);
-        });
-      }
     } else if (isRtcWindow) {
       if (isTauriRuntime()) {
         void listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-in', (sig) => {
@@ -3591,6 +3923,11 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
         void listenDesktopEvent<'light' | 'dark'>('pulseim:theme-change', (nextTheme) => {
           if (nextTheme === 'light' || nextTheme === 'dark') {
             useChatStore.getState().applyTheme(nextTheme);
+          }
+        });
+        void listenDesktopEvent<boolean>('pulseim:hover-actions-change', (enabled) => {
+          if (typeof enabled === 'boolean') {
+            useChatStore.setState({ hoverActionsEnabled: enabled });
           }
         });
       }

@@ -1,5 +1,7 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 use tauri::{
+    ipc::{InvokeBody, Request},
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -104,7 +106,8 @@ async fn open_chat_popout(
         .min_inner_size(360.0, 420.0)
         .resizable(true)
         .decorations(false)
-        .shadow(true);
+        .shadow(true)
+        .disable_drag_drop_handler();
 
     if let (Some(px), Some(py)) = (x, y) {
         builder = builder.position(px.max(20.0), py.max(20.0));
@@ -198,6 +201,103 @@ fn collect_diagnostic_logs(app: AppHandle) -> Result<String, String> {
     Ok(out)
 }
 
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn sanitize_download_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("download")
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(['.', ' ']).to_string();
+    if cleaned.is_empty() {
+        "download".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn pick_unique_download_path(dir: &Path, file_name: &str) -> PathBuf {
+    let initial = dir.join(file_name);
+    if !initial.exists() {
+        return initial;
+    }
+    let path_obj = Path::new(file_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(file_name);
+    let ext = path_obj.extension().and_then(|e| e.to_str());
+    for idx in 1..=9999 {
+        let candidate_name = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({idx}).{e}"),
+            _ => format!("{stem} ({idx})"),
+        };
+        let candidate = dir.join(candidate_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}_{}", std::process::id()))
+}
+
+/// 直接将拉取到的文件二进制保存到系统「下载」目录（避免跳转外部浏览器下载）
+#[tauri::command]
+fn save_file_to_downloads(app: AppHandle, request: Request<'_>) -> Result<String, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(data) => data,
+        _ => return Err("无效的文件二进制数据".to_string()),
+    };
+    let raw_name = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_utf8)
+        .unwrap_or_else(|| "download".to_string());
+    let safe_name = sanitize_download_filename(&raw_name);
+
+    let download_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().desktop_dir())
+        .or_else(|_| app.path().home_dir())
+        .map_err(|e| format!("无法定位系统下载目录: {e}"))?;
+    fs::create_dir_all(&download_dir).map_err(|e| format!("创建下载目录失败: {e}"))?;
+
+    let dest = pick_unique_download_path(&download_dir, &safe_name);
+    fs::write(&dest, bytes).map_err(|e| format!("写入本地文件失败: {e}"))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default().plugin(
@@ -233,11 +333,12 @@ pub fn run() {
             read_secure_secret,
             delete_secure_secret,
             collect_diagnostic_logs,
+            save_file_to_downloads,
             open_chat_popout,
             open_rtc_call_window
         ])
         .setup(|app| {
-            log::info!("PulseIM v4.0 desktop runtime initialized");
+            log::info!("PulseIM v4.1.3 desktop runtime initialized");
 
             let show_item = MenuItem::with_id(app, "show", "打开脉信主界面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出脉信", true, None::<&str>)?;
@@ -273,9 +374,10 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    // 主窗口关闭按钮隐藏至系统托盘常驻，真正退出通过托盘菜单触发
+                    // 主窗口关闭按钮隐藏至系统托盘常驻，并通知前端裁剪非活跃会话内存缓存
                     api.prevent_close();
                     let _ = window.hide();
+                    let _ = window.app_handle().emit("pulseim:window-hidden", true);
                 } else if window.label() == "rtc-call" {
                     // 独立音视频通话窗口关闭时通知主窗清理状态
                     let _ = window.app_handle().emit("pulseim:rtc-window-closed", true);

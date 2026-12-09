@@ -71,7 +71,7 @@ export function ContactsPanel() {
   }, [incomingPending.length]);
 
   useEffect(() => {
-    void loadContactsData();
+    void loadContactsData({ force: false });
     return () => {
       if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
       if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);

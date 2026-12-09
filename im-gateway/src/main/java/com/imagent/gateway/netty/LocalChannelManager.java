@@ -68,9 +68,9 @@ public class LocalChannelManager {
         // 1. 同一 deviceId 重复建连：替换旧 Channel
         Channel sameDevPrev = devices.put(deviceId, channel);
         if (sameDevPrev != null && sameDevPrev != channel && sameDevPrev.isActive()) {
-            log.info("同设备重复建连，关闭旧连接: userId={}, deviceId={}, oldCh={}",
+            log.info("同设备重复建连，静默关闭旧连接（不触发 FORCE_LOGOUT 避免同端重连竞态误退）: userId={}, deviceId={}, oldCh={}",
                     userId, deviceId, sameDevPrev.id().asShortText());
-            sendKickAndClose(sameDevPrev, buildDuplicateKickFrame("当前设备建立了新的连接"));
+            sameDevPrev.close();
         }
 
         // 2. 同端互斥（例如 PC 顶 PC、Web 顶 Web），保留跨平台设备继续在线（DESKTOP + WEB + MOBILE 共存）

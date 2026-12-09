@@ -73,6 +73,7 @@ import type { ChatMessage, Conversation } from './types/im';
 import { formatDateDivider, formatFileSize } from './utils/format';
 import {
   emitDesktopEvent,
+  focusDesktopWindow,
   isTauriRuntime,
   listenDesktopEvent,
   openDesktopChatPopout,
@@ -141,6 +142,53 @@ const ZH_GLASS_STRINGS: Partial<GlassStrings> = {
   morePathLevels: '更多路径层级',
   moreToolbarItems: '更多工具项'
 };
+
+function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
+  if (!dt) return false;
+  if (dt.types && Array.from(dt.types).includes('Files')) return true;
+  return Boolean(dt.files && dt.files.length > 0);
+}
+
+function isImageFileCandidate(file: File): boolean {
+  if (file.type && file.type.startsWith('image/')) return true;
+  return /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i.test(file.name || '');
+}
+
+function extractDroppedFiles(dt: DataTransfer | null | undefined): {
+  files: File[];
+  skippedDirectories: number;
+} {
+  if (!dt) return { files: [], skippedDirectories: 0 };
+  const files: File[] = [];
+  let skippedDirectories = 0;
+
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind !== 'file') continue;
+      const entry =
+        typeof (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null })
+          .webkitGetAsEntry === 'function'
+          ? (item as DataTransferItem & { webkitGetAsEntry: () => { isDirectory?: boolean } | null }).webkitGetAsEntry()
+          : null;
+      if (entry?.isDirectory) {
+        skippedDirectories++;
+        continue;
+      }
+      const f = item.getAsFile();
+      if (f) files.push(f);
+    }
+    if (files.length > 0 || skippedDirectories > 0) {
+      return { files, skippedDirectories };
+    }
+  }
+
+  if (dt.files && dt.files.length > 0) {
+    for (const f of Array.from(dt.files)) {
+      files.push(f);
+    }
+  }
+  return { files, skippedDirectories };
+}
 
 function ToastBridge() {
   const toast = useToast();
@@ -344,9 +392,18 @@ function WorkbenchShell() {
     [unregisterPopoutConv]
   );
 
+  const [contactsMounted, setContactsMounted] = useState(() => navTab === 'contacts');
+
+  useEffect(() => {
+    if (navTab === 'contacts') {
+      setContactsMounted(true);
+    }
+  }, [navTab]);
+
   useEffect(() => {
     if (!token) {
       setFloatingWindows([]);
+      setContactsMounted(false);
     }
   }, [token]);
 
@@ -532,9 +589,28 @@ function WorkbenchShell() {
     }
   }, [demoMode, activeConversation?.id]);
 
-  // 定时刷新当前时间戳用于 2 分钟可撤回校验 & Ctrl+K / Esc 快捷键处理
+  // 仅当存在 2 分钟内的己方消息时才开启撤回倒计时定时器，空闲时零定时器零重渲染
+  const hasRecallableOwnMessage = useMemo(() => {
+    if (!currentUser) return false;
+    return messages.some(
+      (m) =>
+        m.id &&
+        String(m.senderId) === String(currentUser.id) &&
+        m.status !== 2 &&
+        m.msgType !== 'REMINDER' &&
+        m.msgType !== 'SYSTEM' &&
+        nowMs - m.createdAt < 125_000
+    );
+  }, [currentUser, messages, nowMs]);
+
   useEffect(() => {
+    if (!hasRecallableOwnMessage) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, [hasRecallableOwnMessage]);
+
+  // Ctrl+K / Esc 快捷键 & 全局防文件拖放跳转处理
+  useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         if (useChatStore.getState().token) {
@@ -554,9 +630,27 @@ function WorkbenchShell() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
+
+    // 防止在窗口边缘或聊天区外误松手拖入桌面文件导致 WebView/浏览器跳转到 file:// 页面
+    const preventWindowFileDrop = (e: globalThis.DragEvent) => {
+      if (!hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+    };
+    const resetDragOverlay = () => {
+      dragDepthRef.current = 0;
+      setDragActive(false);
+    };
+    window.addEventListener('dragover', preventWindowFileDrop);
+    window.addEventListener('drop', preventWindowFileDrop);
+    window.addEventListener('drop', resetDragOverlay);
+    window.addEventListener('dragend', resetDragOverlay);
+
     return () => {
-      window.clearInterval(timer);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('dragover', preventWindowFileDrop);
+      window.removeEventListener('drop', preventWindowFileDrop);
+      window.removeEventListener('drop', resetDragOverlay);
+      window.removeEventListener('dragend', resetDragOverlay);
       clearPendingFiles();
     };
   }, [clearPendingFiles, exitMultiSelect, mentionOpen, setLightboxUrl]);
@@ -999,7 +1093,7 @@ function WorkbenchShell() {
         pushToast(`「${file.name}」超过 100MB 限制`, 'error');
         continue;
       }
-      const isImage = file.type.startsWith('image/');
+      const isImage = isImageFileCandidate(file);
       staged.push({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         file,
@@ -1009,7 +1103,7 @@ function WorkbenchShell() {
     }
     if (staged.length > 0) {
       setPendingFiles((prev) => [...prev, ...staged]);
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
     }
   };
 
@@ -1119,22 +1213,47 @@ function WorkbenchShell() {
   };
 
   const onDragEnter = (e: DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current++;
     setDragActive(true);
   };
   const onDragLeave = (e: DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) setDragActive(false);
+    const nextTarget = e.relatedTarget as Node | null;
+    if (dragDepthRef.current === 0 || !nextTarget || !e.currentTarget.contains(nextTarget)) {
+      dragDepthRef.current = 0;
+      setDragActive(false);
+    }
   };
-  const onDragOver = (e: DragEvent) => e.preventDefault();
-  const onDrop = (e: DragEvent) => {
+  const onDragOver = (e: DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
     e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = activeConvId ? 'copy' : 'none';
+    }
+    if (!dragActive) setDragActive(true);
+  };
+  const onDrop = (e: DragEvent) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
     dragDepthRef.current = 0;
     setDragActive(false);
-    const files = e.dataTransfer?.files;
-    if (files?.length) stageFilesForConfirm(Array.from(files));
+    if (!activeConvId) {
+      pushToast('请先选择一个会话再拖入文件', 'info');
+      return;
+    }
+    const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer);
+    if (skippedDirectories > 0) {
+      pushToast('暂不支持直接拖入文件夹，请压缩或选择文件', 'info');
+    }
+    if (files.length > 0) {
+      void focusDesktopWindow();
+      stageFilesForConfirm(files);
+    }
   };
 
   const handleReply = useCallback(
@@ -1144,6 +1263,88 @@ function WorkbenchShell() {
     },
     [setReplyTarget]
   );
+
+  const handleReactMsg = useCallback(
+    (id: string, emo: string) => {
+      void toggleReaction(id, emo);
+    },
+    [toggleReaction]
+  );
+
+  const handleCopyMsg = useCallback(
+    (m: ChatMessage) => {
+      void copyMessageContent(m);
+    },
+    [copyMessageContent]
+  );
+
+  const handlePinMsg = useCallback(
+    (id: string) => {
+      void pinMessage(id);
+    },
+    [pinMessage]
+  );
+
+  const handleRecallMsg = useCallback(
+    (id: string) => {
+      void recallMessage(id);
+    },
+    [recallMessage]
+  );
+
+  const handleOpenProfileMsg = useCallback(
+    (uid: string) => {
+      void openProfile(uid);
+    },
+    [openProfile]
+  );
+
+  const handleJumpToMsgIdStable = useCallback(
+    (mid: string) => {
+      void jumpToMsgId(mid);
+    },
+    [jumpToMsgId]
+  );
+
+  const handleCopiedToast = useCallback(
+    (t: string) => {
+      pushToast(t);
+    },
+    [pushToast]
+  );
+
+  const handleRetryOutboxMsg = useCallback(
+    (cid: string) => {
+      void retryOutboxMessage(cid);
+    },
+    [retryOutboxMessage]
+  );
+
+  const handleRedialCallMsg = useMemo(() => {
+    if (activeConversation?.type !== 1 || !activeConversation.peerUserId) {
+      return undefined;
+    }
+    const convId = activeConversation.id;
+    const peerUid = activeConversation.peerUserId;
+    const peerTitle = activeConversation.title;
+    const peerAvatar = activeConversation.peerAvatar || undefined;
+    return (callType: 'AUDIO' | 'VIDEO') => {
+      startRtcCall({
+        conversationId: convId,
+        peerUserId: peerUid,
+        peerNickname: peerTitle,
+        peerAvatar,
+        callType
+      });
+    };
+  }, [
+    activeConversation?.id,
+    activeConversation?.type,
+    activeConversation?.peerUserId,
+    activeConversation?.title,
+    activeConversation?.peerAvatar,
+    startRtcCall
+  ]);
 
   const handleAiSummarizeSelected = () => {
     if (selectedMsgIds.length === 0) {
@@ -1225,16 +1426,24 @@ function WorkbenchShell() {
           }`}
         >
           <NavRail onOpenDevicesModal={() => setShowDevicesModal(true)} />
-          {navTab === 'chats' ? (
-            <SidebarRail
-              onOpenGroupModal={() => setShowGroupModal(true)}
-              onJumpToConversationSeq={(cid, seq) => void handleJumpToConversationSeq(cid, seq)}
-              onOpenPopout={handleOpenPopout}
-              searchFocusNonce={searchFocusNonce}
-            />
-          ) : (
-            <ContactsPanel />
-          )}
+          <div className="nav-panel-slot">
+            <div className={`nav-panel-item${navTab === 'chats' ? '' : ' is-hidden'}`} aria-hidden={navTab !== 'chats'}>
+              <SidebarRail
+                onOpenGroupModal={() => setShowGroupModal(true)}
+                onJumpToConversationSeq={(cid, seq) => void handleJumpToConversationSeq(cid, seq)}
+                onOpenPopout={handleOpenPopout}
+                searchFocusNonce={searchFocusNonce}
+              />
+            </div>
+            {contactsMounted ? (
+              <div
+                className={`nav-panel-item${navTab === 'contacts' ? '' : ' is-hidden'}`}
+                aria-hidden={navTab !== 'contacts'}
+              >
+                <ContactsPanel />
+              </div>
+            ) : null}
+          </div>
 
           {/* 主聊天工作区（iOS 磨砂玻璃内容层 + 浮层液态玻璃控件） */}
           <MaterialView
@@ -1251,9 +1460,15 @@ function WorkbenchShell() {
               <div className="drop-overlay">
                 <div className="drop-box">
                   <Upload size={34} className="drop-icon" />
-                  <div>释放文件加入待发送区</div>
+                  <div>
+                    {activeConversation
+                      ? '释放文件到聊天框即可发送'
+                      : '请先在左侧选择一个会话'}
+                  </div>
                   <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
-                    支持图片、音频、视频与大文档（最大 100MB 分片上传，按 Enter 发送）
+                    {activeConversation
+                      ? '支持拖拽桌面图片、音频、视频与大文档（最大 100MB，按 Enter 立即发送）'
+                      : '选中任意好友或群聊后即可拖拽本地文件发送'}
                   </Text>
                 </div>
               </div>
@@ -1645,31 +1860,20 @@ function WorkbenchShell() {
                                 highlighted={Boolean(msg.seq > 0 && highlightedSeq === msg.seq)}
                                 canRecall={canRecallMsg(msg)}
                                 onReply={handleReply}
-                                onReact={(id, emo) => void toggleReaction(id, emo)}
-                                onCopy={(m) => void copyMessageContent(m)}
-                                onPin={(id) => void pinMessage(id)}
+                                onReact={handleReactMsg}
+                                onCopy={handleCopyMsg}
+                                onPin={handlePinMsg}
                                 onEnterMultiSelect={enterMultiSelect}
-                                onRecall={(id) => void recallMessage(id)}
+                                onRecall={handleRecallMsg}
                                 onToggleSelect={toggleSelectMsg}
                                 onOpenReadDetail={setReadDetailMsg}
                                 onOpenBundle={setViewingBundle}
-                                onOpenProfile={(uid) => void openProfile(uid)}
-                                onJumpToMsgId={(mid) => void jumpToMsgId(mid)}
+                                onOpenProfile={handleOpenProfileMsg}
+                                onJumpToMsgId={handleJumpToMsgIdStable}
                                 onPreviewImage={setLightboxUrl}
-                                onCopiedToast={(t) => pushToast(t)}
-                                onRetryOutbox={(cid) => void retryOutboxMessage(cid)}
-                                onRedialCall={
-                                  activeConversation.type === 1 && activeConversation.peerUserId
-                                    ? (callType) =>
-                                        startRtcCall({
-                                          conversationId: activeConversation.id,
-                                          peerUserId: activeConversation.peerUserId!,
-                                          peerNickname: activeConversation.title,
-                                          peerAvatar: activeConversation.peerAvatar || undefined,
-                                          callType
-                                        })
-                                    : undefined
-                                }
+                                onCopiedToast={handleCopiedToast}
+                                onRetryOutbox={handleRetryOutboxMsg}
+                                onRedialCall={handleRedialCallMsg}
                               />
                             </div>
                           );
@@ -2279,7 +2483,7 @@ export default function App() {
       theme={theme}
       renderer="auto"
       enableSvgAuto
-      quality="high"
+      quality="balanced"
       platform="auto"
       strings={ZH_GLASS_STRINGS}
     >

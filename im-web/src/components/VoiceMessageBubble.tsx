@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { Loader2, Pause, Play } from 'lucide-react';
 
 interface VoiceMessageBubbleProps {
@@ -44,7 +44,7 @@ function formatVoiceTime(sec: number, showClock: boolean): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-export function VoiceMessageBubble({
+export const VoiceMessageBubble = memo(function VoiceMessageBubble({
   src,
   durationSec,
   seedKey,
@@ -54,11 +54,28 @@ export function VoiceMessageBubble({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const waveRef = useRef<HTMLDivElement | null>(null);
 
+  const [activated, setActivated] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalDuration, setTotalDuration] = useState<number>(durationSec || 0);
   const [speedIdx, setSpeedIdx] = useState(0);
+
+  // 卸载时主动释放 WebView2 音频解码缓冲区
+  useEffect(() => {
+    return () => {
+      const audio = audioRef.current;
+      if (audio) {
+        try {
+          audio.pause();
+          audio.removeAttribute('src');
+          audio.load();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, []);
 
   const bars = useMemo(() => buildWaveformBars(seedKey || src || 'voice'), [seedKey, src]);
 
@@ -101,6 +118,10 @@ export function VoiceMessageBubble({
     window.dispatchEvent(new CustomEvent(VOICE_PLAY_EVENT, { detail: { id: instanceId } }));
     try {
       setLoading(true);
+      if (!activated) {
+        setActivated(true);
+        audio.src = src;
+      }
       audio.playbackRate = SPEEDS[speedIdx];
       await audio.play();
     } catch {
@@ -117,6 +138,10 @@ export function VoiceMessageBubble({
     if (!audio || !wave || !src) return;
     const rect = wave.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    if (!activated) {
+      setActivated(true);
+      audio.src = src;
+    }
     const targetDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : effectiveDuration;
     audio.currentTime = ratio * targetDur;
     setCurrentTime(audio.currentTime);
@@ -148,8 +173,8 @@ export function VoiceMessageBubble({
     >
       <audio
         ref={audioRef}
-        src={src}
-        preload="metadata"
+        src={activated ? src : undefined}
+        preload="none"
         onLoadedMetadata={(e) => {
           const dur = e.currentTarget.duration;
           if (Number.isFinite(dur) && dur > 0) {
@@ -230,4 +255,4 @@ export function VoiceMessageBubble({
       </div>
     </div>
   );
-}
+});

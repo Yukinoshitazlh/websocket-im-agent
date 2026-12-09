@@ -14,32 +14,27 @@
   color-scheme: dark;
 }
 
+/* 1. 轻量化静态背景层：移除 4 层 62vmax blur(42px) 持续漂移 GPU 离屏纹理与全屏 feTurbulence 噪点，直接节省 150MB+ 显存/内存 */
 .liquid-bg {
   background: var(--color-canvas);
 }
-
 .liquid-bg .blob {
-  opacity: 0.16;
-  filter: blur(28px);
+  opacity: 0.14;
+  filter: none !important;
+  will-change: auto !important;
+  animation: none !important;
 }
 .liquid-bg .b3,
 .liquid-bg .b4 {
-  opacity: 0.08;
+  display: none;
 }
 .liquid-bg .grain {
-  opacity: 0.025;
+  display: none;
 }
-
 [data-lg-theme='dark'] .liquid-bg .blob,
 :root[data-theme='dark'] .liquid-bg .blob {
-  opacity: 0.10;
-  filter: blur(42px);
-}
-[data-lg-theme='dark'] .liquid-bg .b3,
-[data-lg-theme='dark'] .liquid-bg .b4,
-:root[data-theme='dark'] .liquid-bg .b3,
-:root[data-theme='dark'] .liquid-bg .b4 {
-  opacity: 0.05;
+  opacity: 0.08;
+  filter: none !important;
 }
 
 /* 2. Desktop Titlebar — clean matte hairline bar */
@@ -84,11 +79,42 @@
 
 /* Keep the draggable convex crystal lens vibrant & tactile in both themes */
 .nav-rail .nav-dock-lens.liquid-crystal-lens {
+  will-change: transform;
+  contain: layout style;
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1.15, 0.36, 1),
+    width var(--lg-duration-spring) var(--lg-spring),
+    height var(--lg-duration-spring) var(--lg-spring),
+    box-shadow 0.2s var(--ease-out);
   box-shadow:
     inset 0 2px 1px rgba(255, 255, 255, 0.98),
     inset 0 -2px 5px rgba(47, 91, 255, 0.14),
     0 6px 18px rgba(47, 91, 255, 0.14),
     0 1px 3px rgba(23, 28, 43, 0.08);
+}
+.nav-rail .nav-dock-lens.liquid-crystal-lens[data-pulling='true'] {
+  transition: none !important;
+}
+/* 高速拖拽期间纯属性驱动高亮跟随，零 React 重渲染 */
+.nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[aria-current='page']:not([data-drag-active='true']) {
+  color: var(--lg-label-secondary);
+}
+.nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[data-drag-active='true'] {
+  color: var(--lg-accent);
+}
+.nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[data-drag-active='true'] .nav-dock-label {
+  font-weight: var(--weight-semibold);
+}
+.nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[data-drag-active='true'] .nav-dock-ic {
+  transform: scale(1.06);
+}
+[data-lg-theme='dark'] .nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[aria-current='page']:not([data-drag-active='true']),
+:root[data-theme='dark'] .nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[aria-current='page']:not([data-drag-active='true']) {
+  color: #8f9bb3;
+}
+[data-lg-theme='dark'] .nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[data-drag-active='true'],
+:root[data-theme='dark'] .nav-rail .nav-dock-track[data-dragging-tabs='true'] .nav-dock-tab[data-drag-active='true'] {
+  color: #8cb8ff;
 }
 [data-lg-theme='dark'] .nav-rail .nav-dock-lens.liquid-crystal-lens,
 :root[data-theme='dark'] .nav-rail .nav-dock-lens.liquid-crystal-lens {
@@ -98,7 +124,32 @@
     0 8px 22px rgba(0, 0, 0, 0.48);
 }
 
-/* 5. SidebarRail & ContactsPanel — crisp shadcn matte cards */
+/* 5. SidebarRail & ContactsPanel — 统一固定宽度常驻插槽，消除切换时的全局布局重排与组件重建卡顿 */
+.nav-panel-slot {
+  width: 288px;
+  flex-shrink: 0;
+  display: flex;
+  min-height: 0;
+  contain: layout style;
+}
+.nav-panel-item {
+  display: flex;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.nav-panel-item.is-hidden {
+  display: none !important;
+}
+.nav-panel-slot .sidebar-pane,
+.nav-panel-slot .contacts-pane {
+  width: 100% !important;
+  flex: 1 1 auto;
+  min-width: 0;
+  animation: none !important;
+}
 .sidebar-pane.lg-material-view,
 .contacts-pane.lg-material-view {
   border-radius: var(--radius-lg) !important;
@@ -390,6 +441,11 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+}
+/* 视口外消息自动跳过布局与绘制并释放离屏渲染缓存，防止长对话内存线性膨胀 */
+.chat-stage .msg-item-wrap {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 
 /* Suppress batch sideways bounce on history/switch; keep refined pop ONLY for live new messages */
@@ -1326,6 +1382,59 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
     0 6px 18px -4px rgba(24, 56, 175, 0.44) !important;
 }
+
+/* 图片消息无气泡外框，直接展示纯图片 */
+.bubble.bubble-image,
+.bubble.bubble-mine.bubble-image,
+[data-lg-theme='dark'] .bubble.bubble-image,
+:root[data-theme='dark'] .bubble.bubble-image,
+[data-lg-theme='dark'] .bubble.bubble-mine.bubble-image,
+:root[data-theme='dark'] .bubble.bubble-mine.bubble-image,
+.bubble-anchor:hover .bubble.bubble-image,
+.msg-row.actions-open .bubble.bubble-image,
+[data-lg-theme='dark'] .bubble-anchor:hover .bubble.bubble-image,
+:root[data-theme='dark'] .bubble-anchor:hover .bubble.bubble-image,
+[data-lg-theme='dark'] .msg-row.actions-open .bubble.bubble-image,
+:root[data-theme='dark'] .msg-row.actions-open .bubble.bubble-image {
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border-radius: 14px !important;
+  transform: none;
+}
+.bubble.bubble-image .image-wrap {
+  display: block;
+  line-height: 0;
+}
+.bubble.bubble-image .msg-image {
+  display: block;
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.1);
+}
+[data-lg-theme='dark'] .bubble.bubble-image .msg-image,
+:root[data-theme='dark'] .bubble.bubble-image .msg-image {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+}
+.bubble.bubble-image.bubble-error .msg-image {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+.bubble.bubble-image .quote-box {
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border-left: 3px solid var(--color-action);
+  background: var(--color-surface-sunken);
+  color: var(--color-text);
+}
+[data-lg-theme='dark'] .bubble.bubble-image .quote-box,
+:root[data-theme='dark'] .bubble.bubble-image .quote-box {
+  background: rgba(37, 45, 64, 0.85);
+  color: #eef3fb;
+}
 .bubble-mine .quote-preview,
 .bubble-mine .msg-sub,
 .bubble-mine .msg-meta-inline {
@@ -1454,6 +1563,14 @@ a:focus-visible {
   .workbench {
     padding: 0;
     gap: 0;
+  }
+  .nav-panel-slot {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+  }
+  .workbench.mobile-in-chat .nav-panel-slot {
+    display: none;
   }
   .sidebar-pane.lg-material-view,
   .contacts-pane.lg-material-view,

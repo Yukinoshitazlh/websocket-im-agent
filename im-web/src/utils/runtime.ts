@@ -531,13 +531,131 @@ export async function openExternalResource(url: string): Promise<boolean> {
   }
 }
 
+export interface DirectDownloadResult {
+  fileName: string;
+  savedPath?: string;
+}
+
+function inferDownloadFileName(url: string, preferredName?: string, contentDisposition?: string | null): string {
+  const cleanPreferred = (preferredName || '').trim();
+  if (cleanPreferred) return cleanPreferred;
+
+  if (contentDisposition) {
+    const utf8Match = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
+    if (utf8Match?.[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        // ignore decode error
+      }
+    }
+    const asciiMatch = contentDisposition.match(/filename="?([^";]+)"?/i);
+    if (asciiMatch?.[1]) {
+      return asciiMatch[1].trim();
+    }
+  }
+
+  try {
+    const parsed = new URL(url, window.location.origin);
+    const seg = parsed.pathname.split('/').pop();
+    if (seg) return decodeURIComponent(seg);
+  } catch {
+    // ignore URL parse error
+  }
+  return 'download';
+}
+
+function triggerBrowserBlobDownload(bytes: Uint8Array<ArrayBuffer>, fileName: string): void {
+  // 使用 application/octet-stream 强制浏览器/WebView2 直接触发本地下载，而非新标签预览
+  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}
+
+/**
+ * 直接下载文件到本地（不跳转外部浏览器、不新开预览标签页）：
+ * - 桌面端优先通过原生 Tauri 命令直接写入系统「下载」目录并返回绝对路径；
+ * - Web 端或旧版桌面壳自动走内存 Blob + <a download> 直接触发原生下载。
+ */
+export async function downloadFileDirectly(
+  url: string,
+  fileName?: string,
+  onProgress?: (percent: number) => void
+): Promise<DirectDownloadResult> {
+  const resolved = resolveAssetUrl(url);
+  if (!resolved) {
+    throw new Error('文件链接无效');
+  }
+
+  const res = await fetch(resolved, { method: 'GET' });
+  if (!res.ok) {
+    throw new Error(`下载失败（HTTP ${res.status}）`);
+  }
+
+  const finalName = inferDownloadFileName(resolved, fileName, res.headers.get('Content-Disposition'));
+  const totalBytes = Number(res.headers.get('Content-Length') || 0);
+
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        received += value.byteLength;
+        if (totalBytes > 0 && onProgress) {
+          onProgress(Math.min(99, Math.round((received / totalBytes) * 100)));
+        }
+      }
+    }
+    const merged = new Uint8Array(new ArrayBuffer(received));
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    bytes = merged;
+  } else {
+    bytes = new Uint8Array(await res.arrayBuffer());
+  }
+
+  onProgress?.(100);
+
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const savedPath = await invoke<string>('save_file_to_downloads', bytes, {
+        headers: {
+          'x-file-name': encodeURIComponent(finalName)
+        }
+      });
+      return { fileName: finalName, savedPath };
+    } catch {
+      // 兼容尚未重新打包原生壳的旧版 Tauri：回退至 WebView2 内置 Blob 直下（同样不跳外部浏览器）
+    }
+  }
+
+  triggerBrowserBlobDownload(bytes, finalName);
+  return { fileName: finalName };
+}
+
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.0.0-web';
+  if (!isTauriRuntime()) return '4.1.3-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.0.0';
+    return '4.1.3';
   }
 }
 

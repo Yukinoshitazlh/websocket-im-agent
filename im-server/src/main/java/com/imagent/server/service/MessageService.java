@@ -367,16 +367,19 @@ public class MessageService {
         }
 
         WsPacket<RtcSignalPayload> packet = WsPacket.of(WsPacketType.RTC_SIGNAL, payload);
-        pushDispatchExecutor.execute(() -> {
-            dispatchPushToMembers(List.of(toUserId), packet);
-            // 接听/拒接/挂断同时同步给自己的其他在线端，自动停止其他端振铃
-            if ("ANSWER".equals(sig) || "REJECT".equals(sig) || "HANGUP".equals(sig)) {
+        // 同步直推给对端，确保 OFFER / ANSWER / ICE 严格按到达顺序入队，避免线程池重排导致 ICE 抢跑
+        dispatchPushToMembers(List.of(toUserId), packet);
+        // 接听/拒接/挂断同时同步给自己的其他在线端，自动停止其他端振铃
+        if ("ANSWER".equals(sig) || "REJECT".equals(sig) || "HANGUP".equals(sig)) {
+            pushDispatchExecutor.execute(() -> {
                 dispatchPushToMembers(List.of(fromUserId), packet);
-            }
-            if ("REJECT".equals(sig) || "BUSY".equals(sig) || "HANGUP".equals(sig)) {
-                recordRtcCallEndedIfNeeded(payload, sig);
-            }
-        });
+                if ("REJECT".equals(sig) || "HANGUP".equals(sig)) {
+                    recordRtcCallEndedIfNeeded(payload, sig);
+                }
+            });
+        } else if ("BUSY".equals(sig)) {
+            pushDispatchExecutor.execute(() -> recordRtcCallEndedIfNeeded(payload, sig));
+        }
     }
 
     private void saveRtcCallOfferSession(RtcSignalPayload payload, Long callerId, Long calleeId) {

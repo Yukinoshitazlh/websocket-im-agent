@@ -20,7 +20,11 @@ public class GatewayPushConsumer {
     private final LocalChannelManager channelManager;
     private final ObjectMapper objectMapper;
 
-    @RabbitListener(queues = "#{gatewayPushQueue.name}")
+    /**
+     * 单线程严格 FIFO 消费本网关节点推送队列，彻底避免多线程并发写同一 Netty Channel 导致 AI 流式分片乱序。
+     * Netty writeAndFlush 为纯内存异步操作，单消费线程吞吐充足且天然保序。
+     */
+    @RabbitListener(queues = "#{gatewayPushQueue.name}", concurrency = "1")
     public void onPushEvent(GatewayPushEvent event) {
         if (event == null || event.getTargetUserIds() == null || event.getPacket() == null) {
             return;

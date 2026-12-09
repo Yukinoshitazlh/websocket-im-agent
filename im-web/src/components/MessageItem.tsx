@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   Bell,
   Captions,
@@ -74,7 +74,7 @@ export interface MessageItemProps {
   onRedialCall?: (callType: 'AUDIO' | 'VIDEO') => void;
 }
 
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   isMine,
   isGroup,
@@ -107,6 +107,7 @@ export function MessageItem({
   const isReminder = message.msgType === 'REMINDER';
   const isSystem = message.msgType === 'SYSTEM';
 
+  const hoverActionsEnabled = useChatStore((s) => s.hoverActionsEnabled);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
@@ -131,7 +132,7 @@ export function MessageItem({
   }, [clearCloseTimer]);
 
   const handleAnchorEnter = useCallback(() => {
-    if (multiSelect || !message.id) return;
+    if (!hoverActionsEnabled || multiSelect || !message.id) return;
     pointerInsideRef.current = true;
     clearCloseTimer();
     if (activeHoverDismiss && activeHoverDismiss !== dismissNow) {
@@ -139,7 +140,7 @@ export function MessageItem({
     }
     activeHoverDismiss = dismissNow;
     setActionsOpen(true);
-  }, [clearCloseTimer, dismissNow, message.id, multiSelect]);
+  }, [clearCloseTimer, dismissNow, hoverActionsEnabled, message.id, multiSelect]);
 
   const handleAnchorLeave = useCallback(() => {
     pointerInsideRef.current = false;
@@ -180,6 +181,13 @@ export function MessageItem({
   );
 
   useEffect(() => {
+    if (!hoverActionsEnabled) {
+      dismissNow();
+      setMenuOpen(false);
+    }
+  }, [hoverActionsEnabled, dismissNow]);
+
+  useEffect(() => {
     return () => {
       clearCloseTimer();
       if (activeHoverDismiss === dismissNow) {
@@ -188,7 +196,8 @@ export function MessageItem({
     };
   }, [clearCloseTimer, dismissNow]);
 
-  const actionsVisible = !multiSelect && Boolean(message.id) && (actionsOpen || menuOpen);
+  const actionsVisible =
+    hoverActionsEnabled && !multiSelect && Boolean(message.id) && (actionsOpen || menuOpen);
 
   const transcribeAudioMessage = useChatStore((s) => s.transcribeAudioMessage);
 
@@ -413,7 +422,7 @@ export function MessageItem({
         message.localStatus === 'failed' ? ' bubble-error' : ''
       }${
         message.msgType === 'IMAGE' || message.msgType === 'VIDEO' ? ' bubble-media' : ''
-      }${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}${
+      }${message.msgType === 'IMAGE' ? ' bubble-image' : ''}${message.msgType === 'FORWARD_BUNDLE' ? ' bubble-bundle' : ''}${
         message.msgType === 'E2EE_TEXT' ? ' bubble-e2ee' : ''
       }${message.msgType === 'CALL_RECORD' ? ' bubble-call' : ''}${
         message.msgType === 'AUDIO' ? ' bubble-audio' : ''
@@ -462,6 +471,7 @@ export function MessageItem({
             src={resolveAssetUrl(fileMeta?.thumbnailUrl || fileMeta?.url || message.content)}
             alt={fileMeta?.fileName || '图片'}
             className="msg-image"
+            loading="lazy"
             decoding="async"
             onClick={(e) => {
               e.stopPropagation();
@@ -482,7 +492,7 @@ export function MessageItem({
           <video
             controls
             playsInline
-            preload="metadata"
+            preload="none"
             src={resolveAssetUrl(fileMeta?.url)}
             className="msg-video"
           />
@@ -633,9 +643,10 @@ export function MessageItem({
               bubbleContent
             )}
 
-            {!multiSelect && message.id ? (
+            {/* 仅在当前悬停/展开菜单的唯一一条消息上按需挂载液态玻璃快捷栏，避免每条历史消息常驻 2 个 SVG 滤镜导致内存暴涨 */}
+            {actionsVisible ? (
               <div
-                className={`hover-actions${actionsVisible ? ' is-open' : ''}`}
+                className="hover-actions is-open"
                 onClick={(e) => e.stopPropagation()}
               >
                 <PearlGlassDock
@@ -830,4 +841,4 @@ export function MessageItem({
       </div>
     </div>
   );
-}
+});

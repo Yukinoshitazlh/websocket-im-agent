@@ -1,15 +1,19 @@
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   Archive,
+  Check,
   Download,
   FileCode2,
   FileSpreadsheet,
   FileText,
   Film,
+  Loader2,
   Music,
   Presentation
 } from 'lucide-react';
+import { useChatStore } from '../stores/chat';
 import { formatFileSize } from '../utils/format';
-import { isTauriRuntime, openExternalResource, resolveAssetUrl } from '../utils/runtime';
+import { downloadFileDirectly, resolveAssetUrl } from '../utils/runtime';
 
 interface FileMessageCardProps {
   fileName: string;
@@ -94,24 +98,66 @@ export function FileMessageCard({
   demoMode,
   isMine = false
 }: FileMessageCardProps) {
+  const pushToast = useChatStore((s) => s.pushToast);
+  const [downloadState, setDownloadState] = useState<'idle' | 'downloading' | 'done'>('idle');
+  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const doneTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (doneTimerRef.current !== null) {
+        window.clearTimeout(doneTimerRef.current);
+      }
+    };
+  }, []);
+
   const spec = classifyFile(fileName);
   const resolvedUrl = resolveAssetUrl(url) || '#';
 
+  const handleDirectDownload = async (e: MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!url || downloadState === 'downloading') return;
+
+    if (doneTimerRef.current !== null) {
+      window.clearTimeout(doneTimerRef.current);
+      doneTimerRef.current = null;
+    }
+
+    setDownloadState('downloading');
+    setDownloadPct(0);
+    try {
+      const result = await downloadFileDirectly(url, fileName, (pct) => {
+        setDownloadPct(pct);
+      });
+      setDownloadState('done');
+      setDownloadPct(null);
+      pushToast(
+        result.savedPath
+          ? `已下载至：${result.savedPath}`
+          : `已开始下载：${result.fileName}`,
+        'success'
+      );
+      doneTimerRef.current = window.setTimeout(() => {
+        doneTimerRef.current = null;
+        setDownloadState('idle');
+      }, 2200);
+    } catch (err: any) {
+      setDownloadState('idle');
+      setDownloadPct(null);
+      pushToast(`下载失败：${err?.message || '请稍后重试'}`, 'error');
+    }
+  };
+
   return (
     <a
-      className={`file-doc-card${isMine ? ' is-mine' : ''}`}
+      className={`file-doc-card${isMine ? ' is-mine' : ''}${downloadState === 'downloading' ? ' is-downloading' : ''}`}
       data-file-cat={spec.category}
       href={resolvedUrl}
       download={fileName}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={`点击下载 ${fileName}`}
+      title={downloadState === 'downloading' ? `正在下载 ${fileName}...` : `点击直接下载 ${fileName}`}
       onClick={(e) => {
-        e.stopPropagation();
-        if (isTauriRuntime() && url) {
-          e.preventDefault();
-          void openExternalResource(url);
-        }
+        void handleDirectDownload(e);
       }}
     >
       <div className={`file-doc-badge is-${spec.category}`} aria-hidden="true">
@@ -122,16 +168,32 @@ export function FileMessageCard({
       <div className="file-doc-body">
         <div className="file-doc-name">{fileName}</div>
         <div className="file-doc-meta">
-          <span>{spec.label}</span>
-          <span className="file-doc-dot">·</span>
-          <span className="tabular">{formatFileSize(fileSize)}</span>
-          {demoMode && storageType ? <span>{storageType}</span> : null}
-          {demoMode && instantHit ? <strong className="file-doc-instant">秒传</strong> : null}
+          {downloadState === 'downloading' ? (
+            <span className="tabular text-primary">
+              {downloadPct && downloadPct > 0 ? `下载中 ${downloadPct}%` : '正在下载...'}
+            </span>
+          ) : downloadState === 'done' ? (
+            <span className="text-primary">已下载</span>
+          ) : (
+            <>
+              <span>{spec.label}</span>
+              <span className="file-doc-dot">·</span>
+              <span className="tabular">{formatFileSize(fileSize)}</span>
+              {demoMode && storageType ? <span>{storageType}</span> : null}
+              {demoMode && instantHit ? <strong className="file-doc-instant">秒传</strong> : null}
+            </>
+          )}
         </div>
       </div>
 
       <span className="file-doc-download" aria-hidden="true">
-        <Download size={15} strokeWidth={2.2} />
+        {downloadState === 'downloading' ? (
+          <Loader2 size={15} strokeWidth={2.2} className="spin" />
+        ) : downloadState === 'done' ? (
+          <Check size={15} strokeWidth={2.4} />
+        ) : (
+          <Download size={15} strokeWidth={2.2} />
+        )}
       </span>
     </a>
   );

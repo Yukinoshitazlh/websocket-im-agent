@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { GlassProvider, ToastProvider } from '@ttqtt/liquid-glass-react';
-import { useChatStore } from '../stores/chat';
+import { GlassProvider, ToastProvider, useToast } from '@ttqtt/liquid-glass-react';
+import { registerToastBridge, useChatStore } from '../stores/chat';
 import type { RtcSignalPayload } from '../types/im';
 import {
   closeDesktopWindow,
@@ -8,6 +8,21 @@ import {
   listenDesktopEvent
 } from '../utils/runtime';
 import { RtcCallModal, type OutgoingCallRequest } from './RtcCallModal';
+
+function RtcToastBridge() {
+  const toast = useToast();
+  useEffect(() => {
+    registerToastBridge((text, type) => {
+      toast({
+        message: text,
+        tone: type === 'info' ? 'neutral' : type,
+        duration: 3500
+      });
+    });
+    return () => registerToastBridge(null);
+  }, [toast]);
+  return null;
+}
 
 /**
  * Tauri 桌面端独立系统级音视频通话窗口根组件（通过 `?rtc=1` 启动）。
@@ -48,8 +63,9 @@ export function RtcCallWindowApp() {
   }, []);
 
   return (
-    <GlassProvider theme={theme}>
-      <ToastProvider>
+    <GlassProvider theme={theme} quality="balanced">
+      <ToastProvider limit={2}>
+        <RtcToastBridge />
         <div className="desktop-rtc-root">
           <RtcCallModal
             standaloneMode="desktop"

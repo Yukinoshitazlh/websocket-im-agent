@@ -3,9 +3,15 @@ import type { ChatMessage, OutboxItem } from '../types/im';
 const DB_NAME = 'pulse_im_cache_v2';
 const MSG_STORE = 'messages';
 const OUTBOX_STORE = 'outbox';
+const MAX_IDB_MESSAGES_PER_CONV = 80;
+
+let sharedDbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (sharedDbPromise) {
+    return sharedDbPromise;
+  }
+  sharedDbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -18,9 +24,23 @@ function openDb(): Promise<IDBDatabase> {
         outbox.createIndex('by_user', 'userId', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        sharedDbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        sharedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      sharedDbPromise = null;
+      reject(req.error);
+    };
   });
+  return sharedDbPromise;
 }
 
 export async function cacheConversationMessages(
@@ -32,13 +52,26 @@ export async function cacheConversationMessages(
     const db = await openDb();
     const tx = db.transaction(MSG_STORE, 'readwrite');
     const store = tx.objectStore(MSG_STORE);
-    const valid = messages.filter((m) => m.seq > 0).slice(-120);
+    const valid = messages.filter((m) => m.seq > 0).slice(-MAX_IDB_MESSAGES_PER_CONV);
+    const keepKeys = new Set<string>();
     for (const msg of valid) {
+      const cacheKey = `${userId}:${conversationId}:${msg.seq}`;
+      keepKeys.add(cacheKey);
       store.put({
         ...msg,
-        cacheKey: `${userId}:${conversationId}:${msg.seq}`
+        cacheKey
       });
     }
+    // 同步清理超出窗口的历史缓存键，避免本地 IndexedDB 随聊天无限膨胀
+    const prefix = `${userId}:${conversationId}:`;
+    const keysReq = store.index('by_conv').getAllKeys(IDBKeyRange.only(conversationId));
+    keysReq.onsuccess = () => {
+      for (const key of keysReq.result || []) {
+        if (typeof key === 'string' && key.startsWith(prefix) && !keepKeys.has(key)) {
+          store.delete(key);
+        }
+      }
+    };
   } catch {
     // 浏览器隐私模式禁用 IndexedDB 时静默降级
   }
@@ -58,7 +91,8 @@ export async function loadCachedMessages(
         const prefix = `${userId}:${conversationId}:`;
         const rows = (req.result || [])
           .filter((item: any) => typeof item.cacheKey === 'string' && item.cacheKey.startsWith(prefix))
-          .sort((a: ChatMessage, b: ChatMessage) => a.seq - b.seq);
+          .sort((a: ChatMessage, b: ChatMessage) => a.seq - b.seq)
+          .slice(-MAX_IDB_MESSAGES_PER_CONV);
         resolve(rows);
       };
       req.onerror = () => resolve([]);

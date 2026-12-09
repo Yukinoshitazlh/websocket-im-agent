@@ -301,6 +301,8 @@ export interface AgentStreamState {
   stage: 'thinking' | 'tool_call' | 'delta' | 'done' | 'aborted' | 'error';
   toolName?: string;
   text: string;
+  nextChunkSeq?: number;
+  pendingChunks?: Record<number, string>;
   seq?: number;
   errorMessage?: string;
   stopping?: boolean;

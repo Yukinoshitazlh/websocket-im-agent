@@ -32,3 +32,4 @@ im-web/src-tauri/gen/schemas/
 # Local fallback file uploads and rolling logs
 uploads/
 logs/
+deploy/bin/
