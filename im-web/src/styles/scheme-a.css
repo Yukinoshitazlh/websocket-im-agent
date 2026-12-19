@@ -442,10 +442,17 @@
   flex-direction: column;
   width: 100%;
 }
-/* 视口外消息自动跳过布局与绘制并释放离屏渲染缓存，防止长对话内存线性膨胀 */
+/* 视口外消息自动跳过布局与绘制并释放离屏渲染缓存，防止长对话内存线性膨胀；
+   展开悬停表态栏或聚焦操作时切回 visible 并提升层级，避免 content-visibility: auto 隐含的 contain: paint 裁切溢出气泡上方的表态栏 */
 .chat-stage .msg-item-wrap {
+  position: relative;
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+}
+.chat-stage .msg-item-wrap:has(.msg-row.actions-open),
+.chat-stage .msg-item-wrap:has(.hover-actions:focus-within) {
+  content-visibility: visible;
+  z-index: 40;
 }
 
 /* Suppress batch sideways bounce on history/switch; keep refined pop ONLY for live new messages */

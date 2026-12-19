@@ -10,7 +10,10 @@ import App from './App';
 import { PopoutWindowApp } from './components/PopoutWindowApp';
 import { RtcCallWindowApp } from './components/RtcCallWindowApp';
 import { bootstrapChatStore } from './stores/chat';
+import { installContextMenuGuard } from './utils/contextMenuGuard';
 import { getPopoutConversationIdFromUrl, isRtcWindowFromUrl } from './utils/runtime';
+
+installContextMenuGuard(document);
 
 const popoutConvId = getPopoutConversationIdFromUrl();
 const isRtcWindow = isRtcWindowFromUrl();

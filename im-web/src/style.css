@@ -4010,10 +4010,19 @@ body:has(dialog[open]) .auth-shell {
   opacity: 0.85;
 }
 
+.msg-item-wrap {
+  position: relative;
+}
+.msg-item-wrap:has(.msg-row.actions-open),
+.msg-item-wrap:has(.hover-actions:focus-within) {
+  z-index: 40;
+}
+
 .hover-actions {
   position: absolute;
   bottom: 100%;
   left: 0;
+  width: max-content;
   padding-bottom: 8px;
   z-index: 32;
   opacity: 0;

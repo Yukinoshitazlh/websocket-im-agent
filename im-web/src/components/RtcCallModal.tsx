@@ -22,6 +22,7 @@ import {
 import { GlassButton, GlassSurface, Text, Tooltip } from '@ttqtt/liquid-glass-react';
 import { registerRtcSignalListener, useChatStore } from '../stores/chat';
 import type { RtcSignalPayload } from '../types/im';
+import { installContextMenuGuard } from '../utils/contextMenuGuard';
 import {
   closeDesktopWindow,
   isDesktopWindowFullscreen,
@@ -137,6 +138,8 @@ function hydratePopupDocument(win: Window, title: string): HTMLElement | null {
       'html, body, #pulseim-rtc-popup-root { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0b1020; }';
     doc.head.appendChild(baseStyle);
   }
+
+  installContextMenuGuard(doc);
 
   let root = doc.getElementById('pulseim-rtc-popup-root');
   if (!root) {

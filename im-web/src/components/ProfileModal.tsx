@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Ban,
-  Bell,
-  BellOff,
   Camera,
   Check,
   Copy,
@@ -12,15 +10,11 @@ import {
   KeyRound,
   Mail,
   MessageCircle,
-  Moon,
   RotateCcw,
   Sparkles,
-  Sun,
   UserCheck,
   UserMinus,
-  UserPlus,
-  Volume2,
-  VolumeX
+  UserPlus
 } from 'lucide-react';
 import {
   Banner,
@@ -39,7 +33,6 @@ import {
 } from '@ttqtt/liquid-glass-react';
 import { selectPresenceSummaryText, useChatStore } from '../stores/chat';
 import type { UserProfile } from '../types/im';
-import { playMessageChime } from '../utils/sound';
 import { UserAvatar } from './UserAvatar';
 
 const STATUS_PRESETS = [
@@ -59,9 +52,6 @@ interface ProfileModalProps {
 export function ProfileModal({ profile, onClose }: ProfileModalProps) {
   const currentUser = useChatStore((s) => s.currentUser);
   const wsState = useChatStore((s) => s.wsState);
-  const soundEnabled = useChatStore((s) => s.soundEnabled);
-  const desktopNotifyEnabled = useChatStore((s) => s.desktopNotifyEnabled);
-  const theme = useChatStore((s) => s.theme);
   const demoMode = useChatStore((s) => s.demoMode);
   const authConfig = useChatStore((s) => s.authConfig);
   const presenceSettings = useChatStore((s) => s.presenceSettings);
@@ -74,9 +64,6 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
   const sendBindEmailCode = useChatStore((s) => s.sendBindEmailCode);
   const updateMyEmail = useChatStore((s) => s.updateMyEmail);
   const changeMyPassword = useChatStore((s) => s.changeMyPassword);
-  const toggleSound = useChatStore((s) => s.toggleSound);
-  const toggleDesktopNotify = useChatStore((s) => s.toggleDesktopNotify);
-  const toggleTheme = useChatStore((s) => s.toggleTheme);
   const toggleDemoMode = useChatStore((s) => s.toggleDemoMode);
   const sendFriendRequest = useChatStore((s) => s.sendFriendRequest);
   const acceptFriendRequest = useChatStore((s) => s.acceptFriendRequest);
@@ -644,47 +631,9 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
               </div>
 
               {/* 体验偏好开关 */}
-              <List variant="insetGrouped" className="glass-options-list">
-                <ListSection header="体验偏好">
-                  <ListRow
-                    label="新消息清脆提示音"
-                    leading={soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
-                    accessory={
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                        <GlassButton variant="plain" controlSize="small" onClick={playMessageChime}>
-                          试听
-                        </GlassButton>
-                        <GlassSwitch
-                          aria-label="新消息提示音"
-                          checked={soundEnabled}
-                          onCheckedChange={() => toggleSound()}
-                        />
-                      </span>
-                    }
-                  />
-                  <ListRow
-                    label="浏览器桌面通知"
-                    leading={desktopNotifyEnabled ? <Bell size={15} /> : <BellOff size={15} />}
-                    accessory={
-                      <GlassSwitch
-                        aria-label="浏览器桌面通知"
-                        checked={desktopNotifyEnabled}
-                        onCheckedChange={() => void toggleDesktopNotify()}
-                      />
-                    }
-                  />
-                  <ListRow
-                    label="深色暗夜液态玻璃"
-                    leading={theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
-                    accessory={
-                      <GlassSwitch
-                        aria-label="深色外观"
-                        checked={theme === 'dark'}
-                        onCheckedChange={() => toggleTheme()}
-                      />
-                    }
-                  />
-                  {authConfig.showDemoMode ? (
+              {authConfig.showDemoMode ? (
+                <List variant="insetGrouped" className="glass-options-list">
+                  <ListSection header="体验偏好">
                     <ListRow
                       label="面试演练模式"
                       secondaryLabel="双网关 / 断网 / 幂等 / AI 观测"
@@ -697,9 +646,9 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
                         />
                       }
                     />
-                  ) : null}
-                </ListSection>
-              </List>
+                  </ListSection>
+                </List>
+              ) : null}
 
               {/* 折叠区：绑定/更换邮箱 */}
               <DisclosureGroup
