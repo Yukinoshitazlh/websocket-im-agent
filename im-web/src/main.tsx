@@ -7,13 +7,11 @@ import './styles/scheme-a.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { GlobalTextContextMenu } from './components/GlobalTextContextMenu';
 import { PopoutWindowApp } from './components/PopoutWindowApp';
 import { RtcCallWindowApp } from './components/RtcCallWindowApp';
 import { bootstrapChatStore } from './stores/chat';
-import { installContextMenuGuard } from './utils/contextMenuGuard';
 import { getPopoutConversationIdFromUrl, isRtcWindowFromUrl } from './utils/runtime';
-
-installContextMenuGuard(document);
 
 const popoutConvId = getPopoutConversationIdFromUrl();
 const isRtcWindow = isRtcWindowFromUrl();
@@ -28,5 +26,6 @@ createRoot(document.getElementById('root')!).render(
     ) : (
       <App />
     )}
+    <GlobalTextContextMenu />
   </StrictMode>
 );
