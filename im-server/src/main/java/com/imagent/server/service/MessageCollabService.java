@@ -18,6 +18,7 @@ import com.imagent.server.mapper.ImMessageMapper;
 import com.imagent.server.mapper.ImMessageReactionMapper;
 import com.imagent.server.mapper.ImUserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -48,6 +49,12 @@ public class MessageCollabService {
     private final UserService userService;
     private final ConversationService conversationService;
     private final MessagePushHelper pushHelper;
+    private MessageCryptoService messageCryptoService;
+
+    @Autowired(required = false)
+    public void setMessageCryptoService(MessageCryptoService messageCryptoService) {
+        this.messageCryptoService = messageCryptoService;
+    }
 
     /**
      * 幂等切换某条消息的表情表态，并向会话所有在线成员广播 MSG_REACTION
@@ -275,16 +282,37 @@ public class MessageCollabService {
     }
 
     private String buildPinPreview(ImMessage msg) {
-        if ("IMAGE".equals(msg.getMsgType())) {
+        String msgType = msg.getMsgType();
+        if (MessageCryptoService.MSG_TYPE_E2EE.equals(msgType)) {
+            return "[端到端加密消息]";
+        }
+        if ("IMAGE".equals(msgType)) {
             return "[图片]";
         }
-        if ("FILE".equals(msg.getMsgType())) {
-            return "[文件] " + msg.getContent();
+        if ("AUDIO".equals(msgType)) {
+            return "[语音]";
         }
-        if ("FORWARD_BUNDLE".equals(msg.getMsgType())) {
-            return "[合并转发] " + msg.getContent();
+        if ("VIDEO".equals(msgType)) {
+            return "[视频]";
         }
-        String text = msg.getContent() == null ? "" : msg.getContent().replace('\n', ' ');
+        String plain = decryptFromStorage(msgType, msg.getContent());
+        if ("FILE".equals(msgType)) {
+            return "[文件] " + plain;
+        }
+        if ("FORWARD_BUNDLE".equals(msgType)) {
+            return "[合并转发] " + plain;
+        }
+        String text = plain.replace('\n', ' ');
         return text.length() > 72 ? text.substring(0, 72) + "..." : text;
+    }
+
+    private String decryptFromStorage(String msgType, String stored) {
+        if (stored == null || stored.isEmpty()) {
+            return "";
+        }
+        if (messageCryptoService == null) {
+            return stored;
+        }
+        return messageCryptoService.decryptFromStorage(msgType, stored);
     }
 }

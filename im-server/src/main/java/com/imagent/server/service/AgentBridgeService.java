@@ -22,6 +22,7 @@ import com.imagent.server.mapper.ImUserMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -58,6 +59,12 @@ public class AgentBridgeService {
     private final UserLlmConfigService userLlmConfigService;
     private final StringRedisTemplate redisTemplate;
     private final RabbitTemplate rabbitTemplate;
+    private MessageCryptoService messageCryptoService;
+
+    @Autowired(required = false)
+    public void setMessageCryptoService(MessageCryptoService messageCryptoService) {
+        this.messageCryptoService = messageCryptoService;
+    }
 
     public boolean shouldTriggerAgent(Boolean mentionFlag, String content) {
         if (Boolean.TRUE.equals(mentionFlag)) {
@@ -153,17 +160,41 @@ public class AgentBridgeService {
     }
 
     private String formatMsgForSummary(ImMessage m) {
-        if ("IMAGE".equals(m.getMsgType())) {
+        String msgType = m.getMsgType();
+        if (MessageCryptoService.MSG_TYPE_E2EE.equals(msgType)) {
+            return "[端到端加密消息，AI 不可见]";
+        }
+        if ("IMAGE".equals(msgType)) {
             return "[分享了一张图片]";
         }
-        if ("FILE".equals(m.getMsgType())) {
-            return "[分享了文件: " + m.getContent() + "]";
+        if ("AUDIO".equals(msgType)) {
+            return "[发送了一条语音消息]";
         }
-        if ("FORWARD_BUNDLE".equals(m.getMsgType())) {
-            return "[合并转发聊天记录: " + m.getContent() + "]";
+        if ("VIDEO".equals(msgType)) {
+            return "[发送了一段视频]";
         }
-        String text = m.getContent() == null ? "" : m.getContent().replace('\n', ' ');
+        String plain = decryptFromStorage(msgType, m.getContent());
+        if ("FILE".equals(msgType)) {
+            return "[分享了文件: " + plain + "]";
+        }
+        if ("FORWARD_BUNDLE".equals(msgType)) {
+            return "[合并转发聊天记录: " + plain + "]";
+        }
+        if ("CALL_RECORD".equals(msgType)) {
+            return "[音视频通话: " + plain + "]";
+        }
+        String text = plain.replace('\n', ' ');
         return text.length() > 160 ? text.substring(0, 160) + "..." : text;
+    }
+
+    private String decryptFromStorage(String msgType, String stored) {
+        if (stored == null || stored.isEmpty()) {
+            return "";
+        }
+        if (messageCryptoService == null) {
+            return stored;
+        }
+        return messageCryptoService.decryptFromStorage(msgType, stored);
     }
 
     private Long submitTask(Long conversationId, Long triggerUserId, Long triggerMsgId, String prompt) {
