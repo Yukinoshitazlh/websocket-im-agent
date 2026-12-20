@@ -399,6 +399,10 @@ public class MessageService {
                     RedisKeys.rtcCallSession(payload.getCallId()),
                     objectMapper.writeValueAsString(meta),
                     Duration.ofHours(4));
+            redisTemplate.opsForValue().set(
+                    RedisKeys.rtcPendingOffer(payload.getConversationId(), callerId),
+                    payload.getCallId(),
+                    Duration.ofSeconds(60));
         } catch (Exception e) {
             log.debug("记录 RTC 通话会话元数据失败: callId={}, err={}", payload.getCallId(), e.getMessage());
         }
@@ -416,11 +420,17 @@ public class MessageService {
             }
             ObjectNode meta = (ObjectNode) objectMapper.readTree(raw);
             long answeredAt = meta.path("answeredAt").asLong(0L);
+            long callerId = meta.path("callerId").asLong(0L);
             long calleeId = meta.path("calleeId").asLong(0L);
+            long convId = meta.path("conversationId").asLong(0L);
             // 仅在被叫首次接听时记录接通时刻，后续屏幕共享 RENEGOTIATE 的 ANSWER 不覆盖接通时间
             if (answeredAt == 0L && calleeId == answerUserId) {
                 meta.put("answeredAt", System.currentTimeMillis());
                 redisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(meta), Duration.ofHours(4));
+                if (convId > 0L) {
+                    redisTemplate.delete(RedisKeys.rtcPendingOffer(convId, callerId));
+                    redisTemplate.delete(RedisKeys.rtcPendingOffer(convId, calleeId));
+                }
             }
         } catch (Exception e) {
             log.debug("更新 RTC 通话接通时间失败: callId={}, err={}", callId, e.getMessage());
@@ -451,6 +461,20 @@ public class MessageService {
             long answeredAt = meta.path("answeredAt").asLong(0L);
             if (convId <= 0L || callerId <= 0L || calleeId <= 0L) {
                 return;
+            }
+            String callerPendingKey = RedisKeys.rtcPendingOffer(convId, callerId);
+            String callerPendingCallId = redisTemplate.opsForValue().get(callerPendingKey);
+            if (callId.equals(callerPendingCallId)) {
+                redisTemplate.delete(callerPendingKey);
+            }
+            // 同会话双向同时呼叫碰撞兜底：若对方同期也向本方发起了未应答 OFFER，则旧端回复的 BUSY 属于呼叫碰撞，不写入「忙线未接听」垃圾记录
+            if ("BUSY".equals(endSignal) && answeredAt == 0L) {
+                String reversePendingCallId = redisTemplate.opsForValue().get(RedisKeys.rtcPendingOffer(convId, calleeId));
+                if (reversePendingCallId != null && !reversePendingCallId.isBlank() && !reversePendingCallId.equals(callId)) {
+                    log.info("检测到同会话双向同时呼叫碰撞，跳过忙线落库: convId={}, callId={}, reverseCallId={}",
+                            convId, callId, reversePendingCallId);
+                    return;
+                }
             }
 
             String callStatus;

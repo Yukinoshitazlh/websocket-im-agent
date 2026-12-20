@@ -5705,167 +5705,725 @@ html.is-window-inactive .liquid-bg {
   white-space: nowrap;
 }
 
-/* 8. WebRTC 1v1 非阻塞可拖拽悬浮窗 & 画中画小窗（支持通话同时正常操作主界面） */
+/* 8. WebRTC 1v1 微信式独立窗口 & 方案 A 极简沉浸液态磨砂玻璃通话界面 */
 .rtc-floating-shell {
   position: fixed;
   z-index: 75;
   pointer-events: auto;
   user-select: none;
   -webkit-user-select: none;
-  animation: pop-in 0.28s var(--ease-spring) both;
+  animation: pop-in 0.24s var(--ease-spring) both;
 }
 .rtc-floating-shell.is-dragging {
   transition: none !important;
 }
+
 .rtc-call-card {
-  width: 344px;
+  position: relative;
+  overflow: hidden;
+  width: 356px;
+  height: 530px;
   max-width: calc(100vw - 24px);
-  padding: 12px 14px 14px;
+  max-height: calc(100vh - 24px);
+  border-radius: 26px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  box-shadow: 0 18px 46px rgba(15, 23, 42, 0.24);
+  isolation: isolate;
+  box-shadow:
+    0 28px 68px rgba(15, 23, 42, 0.28),
+    0 6px 18px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
+
+/* 视频态：深邃暗夜极光沉浸玻璃 */
 .rtc-call-card.is-video {
-  width: min(500px, calc(100vw - 24px));
+  color: #f8fafc;
+  background: linear-gradient(155deg, #090e1d 0%, #0e162e 52%, #070b16 100%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
 }
+
+.rtc-call-card.is-video .rtc-ambient-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(circle at 22% 18%, rgba(56, 189, 248, 0.28), transparent 48%),
+    radial-gradient(circle at 80% 24%, rgba(168, 85, 247, 0.22), transparent 50%),
+    radial-gradient(circle at 52% 86%, rgba(37, 99, 235, 0.24), transparent 54%);
+}
+
+/* 语音态（浅色主题）：高纯净冰晶液态磨砂玻璃，彻底隔绝背后杂乱文字 */
+.rtc-call-card.is-audio {
+  color: #0f172a;
+  background: linear-gradient(
+    158deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(241, 247, 255, 0.78) 54%,
+    rgba(255, 255, 255, 0.84) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(44px) saturate(225%) brightness(1.03);
+  backdrop-filter: blur(44px) saturate(225%) brightness(1.03);
+  box-shadow:
+    0 26px 64px rgba(15, 23, 42, 0.18),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 4px rgba(59, 130, 246, 0.12);
+}
+
+.rtc-call-card.is-audio .rtc-ambient-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(circle at 50% 26%, rgba(236, 72, 153, 0.14), transparent 56%),
+    radial-gradient(circle at 82% 84%, rgba(56, 189, 248, 0.16), transparent 54%),
+    radial-gradient(circle at 18% 76%, rgba(99, 102, 241, 0.11), transparent 52%);
+}
+
+/* 语音态（暗色主题）：深邃烟熏极光液态磨砂 */
+[data-lg-theme='dark'] .rtc-call-card.is-audio,
+:root[data-theme='dark'] .rtc-call-card.is-audio {
+  color: #f8fafc;
+  background: linear-gradient(158deg, rgba(19, 25, 42, 0.92) 0%, rgba(13, 18, 32, 0.94) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 28px 68px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ambient-backdrop,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ambient-backdrop {
+  background:
+    radial-gradient(circle at 50% 24%, rgba(236, 72, 153, 0.22), transparent 54%),
+    radial-gradient(circle at 80% 82%, rgba(56, 189, 248, 0.20), transparent 52%);
+}
+
+/* 顶部悬浮极简液态顶栏 */
 .rtc-float-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 2px 4px;
+  padding: 13px 14px;
   cursor: grab;
-  border-bottom: 1px solid var(--border);
+  transition: opacity 240ms ease, transform 240ms ease;
 }
 .rtc-float-header:active {
   cursor: grabbing;
 }
+.rtc-call-card.is-video .rtc-float-header {
+  background: linear-gradient(180deg, rgba(6, 10, 22, 0.54) 0%, rgba(6, 10, 22, 0) 100%);
+}
+.rtc-call-card.is-chrome-idle .rtc-float-header {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+}
+
 .rtc-float-title {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
+  gap: 7px;
   min-width: 0;
+  max-width: 68%;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
 }
+
+.rtc-call-card.is-video .rtc-float-title {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.rtc-call-card.is-audio .rtc-float-title {
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-float-title,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-float-title {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  box-shadow: none;
+}
+
+.rtc-header-clock,
+.rtc-header-mode {
+  font-size: 11.5px;
+  font-weight: 500;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+
 .rtc-live-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
   flex-shrink: 0;
 }
 .rtc-live-dot.connected {
-  background: #1fc46a;
-  box-shadow: 0 0 0 3px rgba(31, 196, 106, 0.2);
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
 }
 .rtc-live-dot.ringing {
-  background: #f59e0b;
-  animation: ping 1.2s ease-in-out infinite;
+  background: #38bdf8;
+  animation: ping 1.3s ease-in-out infinite;
 }
+
 .rtc-float-icon-btn {
-  width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: 8px;
-  background: var(--lg-fill-quaternary);
-  color: var(--ink-secondary);
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.14s, color 0.14s, transform 0.14s;
-}
-.rtc-float-icon-btn:hover {
-  background: var(--lg-fill-tertiary);
-  color: var(--ink);
-  transform: scale(1.06);
-}
-.rtc-float-icon-btn.danger {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
-}
-.rtc-float-icon-btn.danger:hover {
-  background: var(--color-danger-fill);
-  color: var(--color-action-on-fill);
-}
-.rtc-float-icon-btn.active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease, border-color 0.14s ease;
 }
 
-.rtc-audio-stage {
-  padding: 14px 10px 6px;
+.rtc-call-card.is-video .rtc-float-icon-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(248, 250, 252, 0.92);
+}
+.rtc-call-card.is-video .rtc-float-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.rtc-call-card.is-video .rtc-float-icon-btn.active {
+  background: rgba(56, 189, 248, 0.28);
+  border-color: rgba(125, 211, 252, 0.5);
+  color: #e0f2fe;
+}
+.rtc-call-card.is-video .rtc-float-icon-btn.danger {
+  background: rgba(244, 63, 94, 0.24);
+  border-color: rgba(251, 113, 133, 0.34);
+  color: #fecdd3;
+}
+.rtc-call-card.is-video .rtc-float-icon-btn.danger:hover {
+  background: #e11d48;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.rtc-call-card.is-audio .rtc-float-icon-btn {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+.rtc-call-card.is-audio .rtc-float-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.95);
+  color: #0f172a;
+}
+.rtc-call-card.is-audio .rtc-float-icon-btn.active {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.32);
+  color: #2563eb;
+}
+.rtc-call-card.is-audio .rtc-float-icon-btn.danger {
+  background: rgba(244, 63, 94, 0.12);
+  border-color: rgba(244, 63, 94, 0.2);
+  color: #e11d48;
+}
+.rtc-call-card.is-audio .rtc-float-icon-btn.danger:hover {
+  background: #e11d48;
+  border-color: transparent;
+  color: #ffffff;
+}
+
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-float-icon-btn,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-float-icon-btn {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+}
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-float-icon-btn:hover,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-float-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-float-icon-btn.danger,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-float-icon-btn.danger {
+  background: rgba(244, 63, 94, 0.24);
+  border-color: rgba(251, 113, 133, 0.34);
+  color: #fecdd3;
+}
+
+.rtc-float-icon-btn:active {
+  transform: scale(0.93);
+}
+
+/* 语音舞台与视频等待舞台（三段式居中，彻底消灭任何尺寸下的留白） */
+.rtc-audio-stage,
+.rtc-waiting-stage {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 64px 24px 132px;
   text-align: center;
 }
+.rtc-waiting-stage {
+  position: absolute;
+  inset: 0;
+  padding-bottom: 112px;
+}
+
 .rtc-avatar-ring {
-  padding: 7px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 30px;
 }
-.rtc-avatar-ring.pulsing {
-  animation: pop-in 1.4s ease-in-out infinite alternate;
+.rtc-avatar-ring .avatar {
+  width: clamp(78px, 18vmin, 108px) !important;
+  height: clamp(78px, 18vmin, 108px) !important;
+  font-size: clamp(28px, 6.5vmin, 40px) !important;
+  border-radius: 28px !important;
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.24);
+  border: 2.5px solid rgba(255, 255, 255, 0.62);
 }
+
+.rtc-ripple {
+  position: absolute;
+  border-radius: 38px;
+  pointer-events: none;
+  opacity: 0;
+}
+.rtc-ripple-1 {
+  inset: -12px;
+  border: 1.5px solid rgba(56, 189, 248, 0.34);
+}
+.rtc-ripple-2 {
+  inset: -26px;
+  border: 1.5px solid rgba(147, 197, 253, 0.18);
+}
+.rtc-avatar-ring.pulsing .rtc-ripple-1 {
+  animation: rtcRipple 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.rtc-avatar-ring.pulsing .rtc-ripple-2 {
+  animation: rtcRipple 2.4s cubic-bezier(0.22, 1, 0.36, 1) 0.7s infinite;
+}
+
+@keyframes rtcRipple {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.94);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.16);
+  }
+}
+
+.rtc-stage-name {
+  margin: 4px 0 0;
+  font-size: clamp(19px, 3.6vmin, 25px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.rtc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+.rtc-call-card.is-video .rtc-status-pill {
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: rgba(226, 232, 240, 0.9);
+}
+.rtc-call-card.is-audio .rtc-status-pill {
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  color: #475569;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+}
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-status-pill,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-status-pill {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #cbd5e1;
+  box-shadow: none;
+}
+
+.rtc-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 13px;
+}
+.rtc-wave i {
+  display: block;
+  width: 2.5px;
+  height: 6px;
+  border-radius: 3px;
+  background: #38bdf8;
+  animation: rtcWaveBar 1.15s ease-in-out infinite;
+}
+.rtc-call-card.is-audio .rtc-wave i {
+  background: #2563eb;
+}
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-wave i,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-wave i {
+  background: #38bdf8;
+}
+.rtc-wave i:nth-child(2) { animation-delay: 0.14s; }
+.rtc-wave i:nth-child(3) { animation-delay: 0.28s; }
+.rtc-wave i:nth-child(4) { animation-delay: 0.42s; }
+.rtc-wave i:nth-child(5) { animation-delay: 0.56s; }
+
+@keyframes rtcWaveBar {
+  0%, 100% { height: 4px; opacity: 0.6; }
+  50% { height: 13px; opacity: 1; }
+}
+
+/* 视频舞台：100% 全出血撑满，彻底消除底部留白 */
 .rtc-video-stage {
   position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
   width: 100%;
-  aspect-ratio: 16 / 10;
-  border-radius: 16px;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
-  background: #0b1020;
+  background: transparent;
 }
 .rtc-remote-video {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: opacity 240ms ease;
 }
-.rtc-local-video {
+.rtc-remote-video.is-hidden {
+  opacity: 0;
+}
+.rtc-remote-video.is-contain {
+  object-fit: contain;
+  background: #05070e;
+}
+
+/* 右下角磨砂圆角自身预览 PiP */
+.rtc-pip-preview {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
-  width: 132px;
-  max-width: 34%;
+  right: 14px;
+  bottom: 112px;
+  z-index: 6;
+  width: 108px;
+  aspect-ratio: 3 / 4;
+  padding: 0;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.44);
+  cursor: default;
+  transition: transform 160ms ease, bottom 220ms ease, width 220ms ease, border-color 160ms ease;
+}
+.rtc-call-card.is-expanded .rtc-pip-preview {
+  right: 22px;
+  bottom: 94px;
+  width: 176px;
   aspect-ratio: 16 / 10;
-  object-fit: cover;
-  border-radius: 10px;
-  border: 2px solid rgba(255, 255, 255, 0.72);
-  background: #161d30;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
 }
-.rtc-video-overlay-bar {
+.rtc-call-card.is-chrome-idle .rtc-pip-preview {
+  bottom: 20px;
+}
+.rtc-pip-preview.is-swappable {
+  cursor: pointer;
+}
+.rtc-pip-preview.is-swappable:hover {
+  transform: scale(1.03);
+  border-color: rgba(255, 255, 255, 0.72);
+}
+.rtc-local-video-el {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 底部悬浮控制区：竖版小窗圆钮组 ⇄ 最大化/全屏悬浮液态玻璃控制坞 */
+.rtc-controls-wrap {
   position: absolute;
-  left: 10px;
-  top: 10px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  padding: 14px 16px 24px;
+  pointer-events: none;
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+.rtc-call-card.is-video .rtc-controls-wrap {
+  background: linear-gradient(0deg, rgba(6, 10, 22, 0.62) 0%, rgba(6, 10, 22, 0) 100%);
+}
+.rtc-call-card.is-chrome-idle .rtc-controls-wrap {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.rtc-controls {
+  pointer-events: auto;
   display: inline-flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 20px;
+}
+
+.rtc-ctrl-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 7px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(10, 15, 28, 0.56);
-  color: #fff;
-  font-size: 11.5px;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
+  cursor: pointer;
+  color: inherit;
+  transition: transform 120ms ease;
 }
-.rtc-controls {
-  display: flex;
+.rtc-ctrl-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.rtc-ctrl-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.rtc-ctrl-circle {
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  -webkit-backdrop-filter: blur(26px) saturate(200%);
+  backdrop-filter: blur(26px) saturate(200%);
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
 }
-.rtc-btn-danger {
-  color: var(--danger) !important;
+.rtc-ctrl-label {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
 }
-.rtc-btn-accept {
-  --lg-accent: #16a34a;
+
+/* 暗底（视频 / 深色语音）圆钮配色 */
+.rtc-call-card.is-video .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+.rtc-call-card.is-video .rtc-ctrl-btn:hover .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn:hover .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn:hover .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.24);
+}
+.rtc-call-card.is-video .rtc-ctrl-btn.is-off .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: #ffffff;
+  color: #0f172a;
+}
+.rtc-call-card.is-video .rtc-ctrl-label,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-label,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-label {
+  color: rgba(226, 232, 240, 0.86);
+}
+
+/* 浅底（浅色语音）圆钮配色 */
+.rtc-call-card.is-audio .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.09), inset 0 1px 0 #ffffff;
+}
+.rtc-call-card.is-audio .rtc-ctrl-btn:hover .rtc-ctrl-circle {
+  background: #ffffff;
+}
+.rtc-call-card.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-circle {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+.rtc-call-card.is-audio .rtc-ctrl-label {
+  color: #475569;
+}
+
+/* 语义态：开启共享 / 接听 / 挂断 */
+.rtc-ctrl-btn.is-active .rtc-ctrl-circle {
+  background: linear-gradient(180deg, #3b82f6, #2563eb) !important;
+  border-color: rgba(255, 255, 255, 0.34) !important;
+  color: #ffffff !important;
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.38) !important;
+}
+.rtc-ctrl-btn.is-accept .rtc-ctrl-circle {
+  background: linear-gradient(180deg, #22c55e, #16a34a) !important;
+  border-color: rgba(255, 255, 255, 0.34) !important;
+  color: #ffffff !important;
+  box-shadow: 0 10px 24px rgba(22, 163, 74, 0.42) !important;
+}
+.rtc-ctrl-btn.is-danger .rtc-ctrl-circle {
+  background: linear-gradient(180deg, #f43f5e, #e11d48) !important;
+  border-color: rgba(255, 255, 255, 0.32) !important;
+  color: #ffffff !important;
+  box-shadow: 0 10px 26px rgba(225, 29, 72, 0.44) !important;
+}
+
+/* 方案 A 最大化 / 全屏态：底部蜕变为高通透液态玻璃悬浮控制坞（Dock） */
+.rtc-call-card.is-expanded .rtc-controls-wrap {
+  padding-bottom: 22px;
+}
+.rtc-call-card.is-expanded .rtc-controls {
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 999px;
+  -webkit-backdrop-filter: blur(36px) saturate(215%);
+  backdrop-filter: blur(36px) saturate(215%);
+}
+.rtc-call-card.is-expanded.is-video .rtc-controls,
+[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-controls,
+:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-controls {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.44), inset 0 1.5px 1px rgba(255, 255, 255, 0.32);
+}
+.rtc-call-card.is-expanded.is-audio .rtc-controls {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.80), rgba(241, 247, 255, 0.58));
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.12), inset 0 1.5px 1px #ffffff;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn {
+  flex-direction: row;
+  gap: 7px;
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 999px;
+  transition: background 150ms ease, transform 120ms ease, border-color 150ms ease;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-circle {
+  width: auto;
+  height: auto;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn,
+[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn,
+:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+}
+.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn:hover,
+[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn:hover,
+:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn.is-off,
+[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off,
+:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off {
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+}
+.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn.is-off .rtc-ctrl-label,
+[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-label,
+:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-label {
+  color: #0f172a;
+}
+.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn {
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn:hover {
+  background: #ffffff;
+}
+.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off {
+  background: #0f172a;
+  color: #ffffff;
+}
+.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-label {
+  color: #ffffff;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn.is-active {
+  background: linear-gradient(180deg, #3b82f6, #2563eb) !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  color: #ffffff !important;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn.is-active .rtc-ctrl-label {
+  color: #ffffff !important;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn.is-accept {
+  background: linear-gradient(180deg, #22c55e, #16a34a) !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  color: #ffffff !important;
+  padding: 0 22px;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn.is-accept .rtc-ctrl-label {
+  color: #ffffff !important;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn.is-danger {
+  background: linear-gradient(180deg, #f43f5e, #e11d48) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  color: #ffffff !important;
+  padding: 0 22px;
+  box-shadow: 0 8px 22px rgba(225, 29, 72, 0.42);
+}
+.rtc-call-card.is-expanded .rtc-ctrl-btn.is-danger .rtc-ctrl-label {
+  color: #ffffff !important;
 }
 
 /* 语音最小化悬浮胶囊 */
@@ -6126,6 +6684,899 @@ html.is-window-inactive .liquid-bg {
 
 @media (prefers-reduced-motion: reduce) {
   .global-text-ctx-menu {
+    animation: none;
+  }
+}
+
+/* ============================================================================
+ * 方案 A：顶部悬浮液态玻璃全局提醒 Toast（强化通透折射质感）
+ * ============================================================================ */
+.liquid-toast-viewport {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147482900;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  width: min(448px, calc(100vw - 28px));
+}
+
+.liquid-toast-card {
+  position: relative;
+  overflow: hidden;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  max-width: 100%;
+  min-width: 224px;
+  padding: 10px 12px 10px 11px;
+  border-radius: 22px;
+  color: #101828;
+  background: linear-gradient(
+    152deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(236, 245, 255, 0.34) 52%,
+    rgba(255, 255, 255, 0.48) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  -webkit-backdrop-filter: blur(42px) saturate(240%) brightness(1.06);
+  backdrop-filter: blur(42px) saturate(240%) brightness(1.06);
+  box-shadow:
+    0 20px 46px rgba(16, 34, 84, 0.14),
+    0 5px 14px rgba(16, 34, 84, 0.06),
+    0 0 0 0.5px rgba(56, 102, 240, 0.12),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 4px rgba(96, 154, 255, 0.22),
+    inset 1px 0 2px rgba(255, 255, 255, 0.56);
+  transform-origin: top center;
+  animation: liquidToastIn 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.liquid-toast-card.has-desc {
+  align-items: flex-start;
+  padding: 12px 13px 12px 12px;
+}
+
+.liquid-toast-card:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 24px 52px rgba(16, 34, 84, 0.17),
+    0 6px 16px rgba(16, 34, 84, 0.08),
+    0 0 0 0.5px rgba(56, 102, 240, 0.18),
+    inset 0 1.5px 1px rgba(255, 255, 255, 1),
+    inset 0 -1.5px 5px rgba(96, 154, 255, 0.28),
+    inset 1px 0 2px rgba(255, 255, 255, 0.68);
+}
+
+.liquid-toast-card.is-leaving {
+  animation: liquidToastOut 210ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.liquid-toast-card.is-error {
+  border-color: rgba(255, 224, 228, 0.9);
+  box-shadow:
+    0 20px 46px rgba(145, 24, 48, 0.14),
+    0 5px 14px rgba(16, 34, 84, 0.06),
+    0 0 0 0.5px rgba(239, 68, 68, 0.16),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 4px rgba(244, 63, 94, 0.18);
+}
+
+.liquid-toast-card.is-warning {
+  border-color: rgba(255, 242, 214, 0.9);
+  box-shadow:
+    0 20px 46px rgba(146, 86, 12, 0.13),
+    0 5px 14px rgba(16, 34, 84, 0.06),
+    0 0 0 0.5px rgba(245, 158, 11, 0.18),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 4px rgba(245, 158, 11, 0.2);
+}
+
+.liquid-toast-card.is-success {
+  border-color: rgba(220, 252, 235, 0.9);
+  box-shadow:
+    0 20px 46px rgba(16, 108, 68, 0.12),
+    0 5px 14px rgba(16, 34, 84, 0.06),
+    0 0 0 0.5px rgba(16, 185, 129, 0.16),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 4px rgba(16, 185, 129, 0.18);
+}
+
+.liquid-toast-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.64) 0%,
+      rgba(255, 255, 255, 0.14) 44%,
+      rgba(255, 255, 255, 0) 64%
+    ),
+    radial-gradient(
+      120% 70% at 15% 0%,
+      rgba(255, 255, 255, 0.44) 0%,
+      rgba(255, 255, 255, 0) 58%
+    );
+}
+
+.liquid-toast-badge {
+  position: relative;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.liquid-toast-card.has-desc .liquid-toast-badge {
+  margin-top: 1px;
+}
+
+.liquid-toast-badge.is-info {
+  background: linear-gradient(145deg, rgba(59, 130, 246, 0.22), rgba(47, 91, 255, 0.1));
+  color: #2452f0;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(47, 91, 255, 0.18);
+}
+
+.liquid-toast-badge.is-success {
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.24), rgba(5, 150, 105, 0.1));
+  color: #059669;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(16, 185, 129, 0.2);
+}
+
+.liquid-toast-badge.is-warning {
+  background: linear-gradient(145deg, rgba(245, 158, 11, 0.26), rgba(217, 119, 6, 0.12));
+  color: #c26a06;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(245, 158, 11, 0.22);
+}
+
+.liquid-toast-badge.is-error {
+  background: linear-gradient(145deg, rgba(244, 63, 94, 0.24), rgba(225, 29, 72, 0.11));
+  color: #dc2626;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 2px 8px rgba(244, 63, 94, 0.2);
+}
+
+.liquid-toast-body {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.liquid-toast-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: #0f172a;
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+  word-break: break-word;
+}
+
+.liquid-toast-desc {
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.45;
+  color: rgba(30, 41, 59, 0.78);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.42);
+  word-break: break-word;
+}
+
+.liquid-toast-action {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  border: 1px solid rgba(47, 91, 255, 0.24);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.76), rgba(235, 243, 255, 0.56));
+  color: #2452f0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 2px 6px rgba(36, 82, 240, 0.1);
+  transition: background 140ms ease, transform 110ms ease, border-color 140ms ease;
+}
+
+.liquid-toast-action:hover {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(226, 237, 255, 0.8));
+  border-color: rgba(47, 91, 255, 0.42);
+}
+
+.liquid-toast-action:active {
+  transform: scale(0.96);
+}
+
+.liquid-toast-close {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.05);
+  color: rgba(30, 41, 59, 0.58);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, transform 110ms ease;
+}
+
+.liquid-toast-close:hover {
+  background: rgba(15, 23, 42, 0.11);
+  color: #0f172a;
+}
+
+.liquid-toast-close:active {
+  transform: scale(0.92);
+}
+
+/* 暗色主题：通透烟熏液态玻璃 Toast */
+[data-lg-theme='dark'] .liquid-toast-card,
+:root[data-theme='dark'] .liquid-toast-card {
+  color: #f1f5ff;
+  background: linear-gradient(
+    152deg,
+    rgba(30, 39, 58, 0.58) 0%,
+    rgba(19, 25, 40, 0.44) 54%,
+    rgba(28, 36, 54, 0.54) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.18);
+  -webkit-backdrop-filter: blur(42px) saturate(210%) brightness(1.04);
+  backdrop-filter: blur(42px) saturate(210%) brightness(1.04);
+  box-shadow:
+    0 22px 52px rgba(0, 0, 0, 0.48),
+    0 4px 14px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1.5px 4px rgba(96, 154, 255, 0.16);
+}
+
+[data-lg-theme='dark'] .liquid-toast-card.is-error,
+:root[data-theme='dark'] .liquid-toast-card.is-error {
+  border-color: rgba(251, 113, 133, 0.28);
+  box-shadow:
+    0 22px 52px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1.5px 4px rgba(244, 63, 94, 0.22);
+}
+
+[data-lg-theme='dark'] .liquid-toast-card.is-warning,
+:root[data-theme='dark'] .liquid-toast-card.is-warning {
+  border-color: rgba(251, 191, 36, 0.26);
+}
+
+[data-lg-theme='dark'] .liquid-toast-card.is-success,
+:root[data-theme='dark'] .liquid-toast-card.is-success {
+  border-color: rgba(52, 211, 153, 0.26);
+}
+
+[data-lg-theme='dark'] .liquid-toast-sheen,
+:root[data-theme='dark'] .liquid-toast-sheen {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.04) 44%,
+      rgba(255, 255, 255, 0) 68%
+    ),
+    radial-gradient(
+      110% 70% at 18% 0%,
+      rgba(130, 178, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0) 60%
+    );
+}
+
+[data-lg-theme='dark'] .liquid-toast-title,
+:root[data-theme='dark'] .liquid-toast-title {
+  color: #f8fafc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+[data-lg-theme='dark'] .liquid-toast-desc,
+:root[data-theme='dark'] .liquid-toast-desc {
+  color: rgba(203, 213, 225, 0.8);
+  text-shadow: none;
+}
+
+[data-lg-theme='dark'] .liquid-toast-badge.is-info,
+:root[data-theme='dark'] .liquid-toast-badge.is-info {
+  background: rgba(96, 165, 250, 0.2);
+  color: #93c5fd;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-lg-theme='dark'] .liquid-toast-badge.is-success,
+:root[data-theme='dark'] .liquid-toast-badge.is-success {
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-lg-theme='dark'] .liquid-toast-badge.is-warning,
+:root[data-theme='dark'] .liquid-toast-badge.is-warning {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fcd34d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-lg-theme='dark'] .liquid-toast-badge.is-error,
+:root[data-theme='dark'] .liquid-toast-badge.is-error {
+  background: rgba(251, 113, 133, 0.22);
+  color: #fda4af;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+[data-lg-theme='dark'] .liquid-toast-action,
+:root[data-theme='dark'] .liquid-toast-action {
+  background: rgba(96, 148, 255, 0.18);
+  border-color: rgba(147, 197, 253, 0.28);
+  color: #bfdbfe;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+[data-lg-theme='dark'] .liquid-toast-action:hover,
+:root[data-theme='dark'] .liquid-toast-action:hover {
+  background: rgba(96, 148, 255, 0.28);
+  border-color: rgba(147, 197, 253, 0.44);
+}
+
+[data-lg-theme='dark'] .liquid-toast-close,
+:root[data-theme='dark'] .liquid-toast-close {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(226, 232, 240, 0.72);
+}
+
+[data-lg-theme='dark'] .liquid-toast-close:hover,
+:root[data-theme='dark'] .liquid-toast-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+@keyframes liquidToastIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes liquidToastOut {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+}
+
+/* ============================================================================
+ * 方案 B：居中视觉头图液态磨砂玻璃更新弹窗（UpdateModal）
+ * ============================================================================ */
+.update-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147482500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(11, 16, 32, 0.34);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: updateBackdropIn 200ms ease-out forwards;
+}
+
+.update-modal-card {
+  position: relative;
+  overflow: hidden;
+  width: min(432px, calc(100vw - 28px));
+  border-radius: 28px;
+  color: #0f172a;
+  background: linear-gradient(
+    162deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(244, 248, 255, 0.78) 54%,
+    rgba(255, 255, 255, 0.86) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(36px) saturate(210%);
+  backdrop-filter: blur(36px) saturate(210%);
+  box-shadow:
+    0 28px 68px rgba(15, 23, 42, 0.2),
+    0 8px 22px rgba(15, 23, 42, 0.08),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+    inset 0 -1px 2px rgba(71, 122, 255, 0.12);
+  animation: updateModalIn 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.update-modal-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.56) 0%,
+    rgba(255, 255, 255, 0.08) 32%,
+    rgba(255, 255, 255, 0) 58%
+  );
+}
+
+.update-modal-hero {
+  position: relative;
+  z-index: 1;
+  padding: 28px 26px 20px;
+  text-align: center;
+  background: radial-gradient(
+    circle at 50% 0%,
+    rgba(47, 91, 255, 0.14) 0%,
+    rgba(14, 165, 233, 0.04) 48%,
+    transparent 76%
+  );
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.update-modal-orb {
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 14px;
+  border-radius: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  background: linear-gradient(145deg, #537cff 0%, #2f5bff 56%, #1d44d8 100%);
+  box-shadow:
+    0 14px 30px rgba(47, 91, 255, 0.34),
+    0 4px 10px rgba(47, 91, 255, 0.2),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.55);
+}
+
+.update-modal-orb.is-pulsing {
+  animation: updateOrbPulse 1.8s ease-in-out infinite;
+}
+
+.update-modal-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+
+.update-modal-meta {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #64748b;
+}
+
+.update-modal-body {
+  position: relative;
+  z-index: 1;
+  padding: 18px 26px 20px;
+}
+
+.update-notes-heading {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #64748b;
+  margin-bottom: 12px;
+}
+
+.update-notes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.update-notes-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: #1e293b;
+}
+
+.update-notes-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  margin-top: 7.5px;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #2f5bff 0%, #38bdf8 100%);
+  box-shadow: 0 0 0 3px rgba(47, 91, 255, 0.14);
+}
+
+.update-notes-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.update-notes-text strong {
+  font-weight: 650;
+  color: #0f172a;
+}
+
+.update-notes-detail {
+  color: #475569;
+  font-weight: 450;
+}
+
+.update-error-banner {
+  margin-top: 14px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: #be123c;
+  background: rgba(244, 63, 94, 0.09);
+  border: 1px solid rgba(244, 63, 94, 0.2);
+}
+
+.update-progress-panel {
+  padding: 16px 16px 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(47, 91, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.update-progress-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.update-progress-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.update-progress-pct {
+  font-size: 15px;
+  font-weight: 700;
+  color: #2f5bff;
+}
+
+.update-progress-track {
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.08);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2f5bff 0%, #3b82f6 55%, #38bdf8 100%);
+  box-shadow: 0 0 12px rgba(47, 91, 255, 0.36);
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.update-progress-sub {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.update-modal-actions {
+  position: relative;
+  z-index: 1;
+  padding: 0 26px 24px;
+  display: grid;
+  grid-template-columns: 1fr 1.35fr;
+  gap: 10px;
+}
+
+.update-btn-secondary,
+.update-btn-primary {
+  height: 42px;
+  padding: 0 16px;
+  border-radius: 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: transform 110ms ease, background 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+}
+
+.update-btn-full {
+  grid-column: 1 / -1;
+}
+
+.update-btn-secondary {
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.68);
+  color: #334155;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.update-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #0f172a;
+}
+
+.update-btn-primary {
+  border: 0;
+  color: #ffffff;
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  box-shadow:
+    0 10px 24px rgba(15, 23, 42, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.update-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #27344a 0%, #162035 100%);
+  box-shadow:
+    0 12px 28px rgba(15, 23, 42, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.update-btn-secondary:active:not(:disabled),
+.update-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.update-btn-primary:disabled {
+  opacity: 0.82;
+  cursor: default;
+}
+
+/* 暗色主题：方案 B 更新弹窗 */
+[data-lg-theme='dark'] .update-modal-card,
+:root[data-theme='dark'] .update-modal-card {
+  color: #f1f5ff;
+  background: linear-gradient(
+    162deg,
+    rgba(28, 35, 52, 0.88) 0%,
+    rgba(19, 24, 38, 0.82) 55%,
+    rgba(24, 31, 46, 0.86) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 30px 72px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 2px rgba(96, 154, 255, 0.14);
+}
+
+[data-lg-theme='dark'] .update-modal-sheen,
+:root[data-theme='dark'] .update-modal-sheen {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(255, 255, 255, 0.02) 34%,
+    rgba(255, 255, 255, 0) 60%
+  );
+}
+
+[data-lg-theme='dark'] .update-modal-hero,
+:root[data-theme='dark'] .update-modal-hero {
+  background: radial-gradient(
+    circle at 50% 0%,
+    rgba(75, 118, 255, 0.22) 0%,
+    rgba(56, 189, 248, 0.06) 46%,
+    transparent 76%
+  );
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-lg-theme='dark'] .update-modal-title,
+:root[data-theme='dark'] .update-modal-title {
+  color: #f8fafc;
+}
+
+[data-lg-theme='dark'] .update-modal-meta,
+:root[data-theme='dark'] .update-modal-meta,
+[data-lg-theme='dark'] .update-notes-heading,
+:root[data-theme='dark'] .update-notes-heading,
+[data-lg-theme='dark'] .update-progress-sub,
+:root[data-theme='dark'] .update-progress-sub {
+  color: #94a3b8;
+}
+
+[data-lg-theme='dark'] .update-notes-item,
+:root[data-theme='dark'] .update-notes-item {
+  color: #dbe4f5;
+}
+
+[data-lg-theme='dark'] .update-notes-text strong,
+:root[data-theme='dark'] .update-notes-text strong {
+  color: #f8fafc;
+}
+
+[data-lg-theme='dark'] .update-notes-detail,
+:root[data-theme='dark'] .update-notes-detail {
+  color: #a6b6d0;
+}
+
+[data-lg-theme='dark'] .update-error-banner,
+:root[data-theme='dark'] .update-error-banner {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.16);
+  border-color: rgba(251, 113, 133, 0.28);
+}
+
+[data-lg-theme='dark'] .update-progress-panel,
+:root[data-theme='dark'] .update-progress-panel {
+  background: rgba(15, 23, 42, 0.48);
+  border-color: rgba(147, 197, 253, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+[data-lg-theme='dark'] .update-progress-label,
+:root[data-theme='dark'] .update-progress-label {
+  color: #f1f5f9;
+}
+
+[data-lg-theme='dark'] .update-progress-pct,
+:root[data-theme='dark'] .update-progress-pct {
+  color: #93c5fd;
+}
+
+[data-lg-theme='dark'] .update-progress-track,
+:root[data-theme='dark'] .update-progress-track {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+[data-lg-theme='dark'] .update-btn-secondary,
+:root[data-theme='dark'] .update-btn-secondary {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+[data-lg-theme='dark'] .update-btn-secondary:hover,
+:root[data-theme='dark'] .update-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+[data-lg-theme='dark'] .update-btn-primary,
+:root[data-theme='dark'] .update-btn-primary {
+  background: linear-gradient(180deg, #4b74ff 0%, #2f5bff 100%);
+  box-shadow:
+    0 12px 28px rgba(47, 91, 255, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+[data-lg-theme='dark'] .update-btn-primary:hover:not(:disabled),
+:root[data-theme='dark'] .update-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #5d84ff 0%, #3a65ff 100%);
+}
+
+@keyframes updateBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes updateModalIn {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes updateOrbPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 14px 30px rgba(47, 91, 255, 0.34),
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.55);
+  }
+  50% {
+    transform: scale(1.04);
+    box-shadow:
+      0 18px 38px rgba(47, 91, 255, 0.48),
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.7);
+  }
+}
+
+/* ============================================================================
+ * 全局 AlertDialog 液态磨砂玻璃质感升级
+ * ============================================================================ */
+.liquid-alert-dialog-content {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(244, 248, 255, 0.78) 56%,
+    rgba(255, 255, 255, 0.86) 100%
+  ) !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  -webkit-backdrop-filter: blur(34px) saturate(205%);
+  backdrop-filter: blur(34px) saturate(205%);
+  box-shadow:
+    0 26px 64px rgba(15, 23, 42, 0.18),
+    0 6px 18px rgba(15, 23, 42, 0.08),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96) !important;
+}
+
+[data-lg-theme='dark'] .liquid-alert-dialog-content,
+:root[data-theme='dark'] .liquid-alert-dialog-content {
+  background: linear-gradient(
+    160deg,
+    rgba(28, 35, 52, 0.88) 0%,
+    rgba(19, 24, 38, 0.82) 56%,
+    rgba(24, 31, 46, 0.86) 100%
+  ) !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  box-shadow:
+    0 28px 68px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liquid-toast-card,
+  .liquid-toast-card.is-leaving,
+  .update-modal-backdrop,
+  .update-modal-card,
+  .update-modal-orb.is-pulsing {
     animation: none;
   }
 }

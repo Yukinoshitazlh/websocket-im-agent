@@ -1,14 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { X } from 'lucide-react';
 import {
   BackdropToneProvider,
   GlassIconButton,
   GlassProvider,
-  ToastProvider,
-  useToast,
   type GlassStrings
 } from '@ttqtt/liquid-glass-react';
-import { registerToastBridge, useChatStore } from '../stores/chat';
+import { useChatStore } from '../stores/chat';
 import {
   closeDesktopWindow,
   minimizeDesktopWindow,
@@ -24,21 +22,6 @@ const ZH_STRINGS: Partial<GlassStrings> = {
   cancel: '取消',
   back: '返回'
 };
-
-function PopoutToastBridge() {
-  const toast = useToast();
-  useEffect(() => {
-    registerToastBridge((text, type) => {
-      toast({
-        message: text,
-        tone: type === 'info' ? 'neutral' : type,
-        duration: 3000
-      });
-    });
-    return () => registerToastBridge(null);
-  }, [toast]);
-  return null;
-}
 
 function PopoutWindowShell({ convId }: { convId: string }) {
   const [pinned, setPinned] = useState(false);
@@ -102,10 +85,7 @@ export function PopoutWindowApp({ convId }: { convId: string }) {
       strings={ZH_STRINGS}
     >
       <BackdropToneProvider tone={theme}>
-        <ToastProvider limit={2}>
-          <PopoutToastBridge />
-          <PopoutWindowShell convId={convId} />
-        </ToastProvider>
+        <PopoutWindowShell convId={convId} />
       </BackdropToneProvider>
     </GlassProvider>
   );

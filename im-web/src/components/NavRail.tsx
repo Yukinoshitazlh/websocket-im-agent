@@ -47,8 +47,10 @@ import {
 import {
   checkDesktopUpdate,
   exportDiagnosticLogs,
-  isTauriRuntime
+  isTauriRuntime,
+  type DesktopUpdateResult
 } from '../utils/runtime';
+import { UpdateModal } from './UpdateModal';
 import { UserAvatar } from './UserAvatar';
 
 type NavTabKey = 'chats' | 'contacts';
@@ -194,12 +196,12 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const toggleHoverActions = useChatStore((s) => s.toggleHoverActions);
   const toggleDesktopNotify = useChatStore((s) => s.toggleDesktopNotify);
   const toggleDemoMode = useChatStore((s) => s.toggleDemoMode);
-  const requestConfirm = useChatStore((s) => s.requestConfirm);
   const pushToast = useChatStore((s) => s.pushToast);
   const logout = useChatStore((s) => s.logout);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState<DesktopUpdateResult | null>(null);
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
@@ -207,26 +209,23 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
     try {
       const res = await checkDesktopUpdate();
       if (!res.available) {
-        pushToast('当前已是最新版本', 'success');
+        const curVer = (res.currentVersion || '').replace(/-web$/, '');
+        pushToast('当前已是最新版本', 'success', {
+          description: curVer ? `脉信 v${curVer} 正在运行` : undefined
+        });
         return;
       }
-      const ok = await requestConfirm({
-        title: `发现新版本 v${res.version}`,
-        message: res.body
-          ? `${res.body.slice(0, 260)}\n\n是否立即下载并安装更新？完成后将自动重启客户端。`
-          : `发现 PulseIM 新版本 v${res.version}，是否立即下载并安装更新？`,
-        confirmLabel: '立即更新并重启'
-      });
-      if (!ok || !res.install) return;
-      pushToast('正在下载更新安装包，请稍候...', 'info');
-      await res.install((pct) => {
-        if (pct === 100) {
-          pushToast('下载完成，正在安装并重启客户端...', 'success');
+      setPendingUpdate(res);
+    } catch {
+      pushToast('暂时无法获取更新信息', 'error', {
+        description: '请检查当前网络或稍后再试',
+        action: {
+          label: '重试',
+          onClick: () => {
+            void handleCheckUpdate();
+          }
         }
       });
-    } catch (e: any) {
-      const detail = typeof e === 'string' ? e : e?.message;
-      pushToast('检查更新失败：' + (detail || '请确认网络连接或发布仓库配置'), 'error');
     } finally {
       setCheckingUpdate(false);
     }
@@ -241,9 +240,9 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
         conversationCount: conversations.length,
         deviceCount: devices.length
       });
-      pushToast(`诊断日志已导出：${filename}`, 'success');
-    } catch (e: any) {
-      pushToast('导出日志失败：' + (e?.message || '未知错误'), 'error');
+      pushToast('诊断日志已导出', 'success', { description: filename });
+    } catch {
+      pushToast('导出诊断日志失败', 'error', { description: '请稍后重试' });
     }
   };
 
@@ -860,6 +859,7 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
           </div>
         </div>
       </div>
+      <UpdateModal update={pendingUpdate} onClose={() => setPendingUpdate(null)} />
     </GlassSurface>
   );
 }

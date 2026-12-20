@@ -284,5 +284,16 @@ class V4SecurityAndMediaTest {
         assertTrue(inserted.get(1).getContent().startsWith("通话时长 "));
         assertTrue(inserted.get(1).getExtra().contains("\"callStatus\":\"COMPLETED\""));
         assertTrue(inserted.get(1).getExtra().contains("\"mediaType\":\"VIDEO\""));
+
+        // 场景 C：同会话双方同时互相呼叫碰撞，即使旧版客户端回复 BUSY 也不应写入「忙线未接听」
+        when(presenceService.isOnlineVisibleTo(callerId, calleeId)).thenReturn(true);
+        svc.relayRtcSignal(callerId, RtcSignalPayload.builder()
+                .callId("c-glare-a").conversationId(convId).toUserId(calleeId).signalType("OFFER").mediaType("AUDIO").sdp("v=0").build());
+        svc.relayRtcSignal(calleeId, RtcSignalPayload.builder()
+                .callId("c-glare-b").conversationId(convId).toUserId(callerId).signalType("OFFER").mediaType("AUDIO").sdp("v=0").build());
+        svc.relayRtcSignal(calleeId, RtcSignalPayload.builder()
+                .callId("c-glare-a").conversationId(convId).toUserId(callerId).signalType("BUSY").mediaType("AUDIO").reason("对方正在通话中").build());
+
+        assertEquals(2, inserted.size(), "同会话双向同时呼叫碰撞不应落库忙线未接听记录");
     }
 }

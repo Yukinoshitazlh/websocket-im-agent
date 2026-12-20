@@ -119,7 +119,7 @@ async fn open_chat_popout(
     Ok(())
 }
 
-/// 打开或聚焦独立音视频通话系统窗口（可自由缩放、全屏、置顶）
+/// 打开或聚焦微信式独立音视频通话系统窗口（默认 360×540 竖版停靠主窗右侧，可自由拖出、最大化与全屏）
 /// 同样必须为 `async fn`，避免 Windows WebView2 主线程死锁。
 #[tauri::command]
 async fn open_rtc_call_window(
@@ -139,23 +139,61 @@ async fn open_rtc_call_window(
         return Ok(());
     }
 
-    let w = width.unwrap_or(840.0).clamp(420.0, 1600.0);
-    let h = height.unwrap_or(560.0).clamp(320.0, 1080.0);
+    let w = width.unwrap_or(360.0).clamp(320.0, 1600.0);
+    let h = height.unwrap_or(540.0).clamp(440.0, 1080.0);
     let url = WebviewUrl::App("index.html?rtc=1".into());
-    WebviewWindowBuilder::new(&app, label, url)
+    let mut builder = WebviewWindowBuilder::new(&app, label, url)
         .title(if title.trim().is_empty() {
-            "脉信音视频通话".to_string()
+            "脉信通话".to_string()
         } else {
             title
         })
         .inner_size(w, h)
-        .min_inner_size(380.0, 300.0)
+        .min_inner_size(320.0, 440.0)
         .resizable(true)
         .decorations(false)
-        .shadow(true)
-        .center()
-        .build()
-        .map_err(|e| e.to_string())?;
+        .shadow(true);
+
+    // 优先紧贴主聊天窗口右侧弹出（微信式体验）；右侧空间不足时自动退回主窗左侧或屏幕右上角
+    let docked_pos: Option<(f64, f64)> = app.get_webview_window("main").and_then(|main_win| {
+        let scale = main_win.scale_factor().ok().filter(|s| *s > 0.0).unwrap_or(1.0);
+        let pos = main_win.outer_position().ok()?;
+        let size = main_win.outer_size().ok()?;
+        let main_x = pos.x as f64 / scale;
+        let main_y = pos.y as f64 / scale;
+        let main_w = size.width as f64 / scale;
+
+        if let Ok(Some(mon)) = main_win.current_monitor() {
+            let mon_x = mon.position().x as f64 / scale;
+            let mon_y = mon.position().y as f64 / scale;
+            let mon_w = mon.size().width as f64 / scale;
+            let mon_h = mon.size().height as f64 / scale;
+            let gap = 14.0;
+
+            let right_x = main_x + main_w + gap;
+            let left_x = main_x - w - gap;
+            let chosen_x = if right_x + w <= mon_x + mon_w - 12.0 {
+                right_x
+            } else if left_x >= mon_x + 12.0 {
+                left_x
+            } else {
+                (mon_x + mon_w - w - 24.0).max(mon_x + 12.0)
+            };
+            let max_y = (mon_y + mon_h - h - 48.0).max(mon_y + 16.0);
+            let chosen_y = main_y.clamp(mon_y + 16.0, max_y);
+            Some((chosen_x, chosen_y))
+        } else {
+            Some(((main_x + main_w + 14.0).max(20.0), main_y.max(20.0)))
+        }
+    });
+
+    if let Some((px, py)) = docked_pos {
+        builder = builder.position(px, py);
+    } else {
+        builder = builder.center();
+    }
+
+    builder.build().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -338,7 +376,7 @@ pub fn run() {
             open_rtc_call_window
         ])
         .setup(|app| {
-            log::info!("PulseIM v4.1.6 desktop runtime initialized");
+            log::info!("PulseIM v4.1.7 desktop runtime initialized");
 
             let show_item = MenuItem::with_id(app, "show", "打开脉信主界面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出脉信", true, None::<&str>)?;

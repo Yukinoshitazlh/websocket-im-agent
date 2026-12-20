@@ -85,10 +85,10 @@ jobs:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('PulseIM {0}', github.ref_name) || '' }}
           releaseBody: |
-            ## 脉信 PulseIM v4.1.6 桌面客户端（Tauri 2）
-            - **音视频通话动态 TURN 中继与稳定性升级**：发起/接听通话前自动拉取服务端 `GET /api/rtc/ice-servers` 下发的 STUN/TURN 临时凭证（兼容 Cloudflare Calls TURN / Metered OpenRelay / 自建 coturn），移除国内常超时 STUN 并修复重协商 ICE 候选乱序，跨网与复杂 NAT 环境稳定接通
-            - **服务端 AI 总结与置顶解密修复**：修复静态落盘加密开启时 AI 未读/多选总结与置顶预览出现 `ENC1:` 密文的问题
-            - **包含 v4.1.5 全部交互升级**：全局静默屏蔽空白处浏览器原生右键菜单、输入框与划选文本替换为液态玻璃编辑菜单、修复消息悬停表态栏裁切、精简个人资料弹窗
+            - **微信式独立通话窗口**：语音、视频及来电均默认以 360×540 竖版独立小窗停靠主窗右侧，最大化/全屏自动展开为极简沉浸液态磨砂玻璃大屏
+            - **双向同时呼叫自动接通**：双方同时拨打语音或视频时自动合并直连，不再互相弹出「忙线未接听」；摄像头被拦截或占用时自动降级语音继续通话
+            - **更新弹窗与全局提醒焕新**：全新居中液态磨砂玻璃更新弹窗（支持实时下载进度与后台下载），以及高通透悬浮液态玻璃全局提示与更自然的中文文案
+            - **细节体验优化**：支持语音通话中一键转视频、点击本地小窗切换主副画面，以及全局确认弹窗统一液态玻璃质感
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

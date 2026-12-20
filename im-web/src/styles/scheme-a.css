@@ -2160,19 +2160,19 @@ a:focus-visible {
 }
 
 /* ==========================================================================
-   10. Video / Audio Call Window: Free Resize, Fullscreen & Standalone OS Window
+   10. Video / Audio Call Window: Standalone OS Window, Resize & Fullscreen
    ========================================================================== */
 .desktop-rtc-root {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  background: #0b1020;
+  background: #090e1d;
 }
 
 .rtc-header-actions {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -2181,16 +2181,12 @@ a:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--color-text);
-  font-weight: var(--weight-semibold);
+  color: inherit;
+  font-weight: 600;
 }
 
 .rtc-floating-shell.is-resizing {
   transition: none !important;
-}
-
-.rtc-call-card {
-  position: relative;
 }
 
 .rtc-floating-shell.is-custom-size .rtc-call-card {
@@ -2200,23 +2196,10 @@ a:focus-visible {
   max-height: none !important;
 }
 
-.rtc-floating-shell.is-custom-size .rtc-video-stage,
-.rtc-call-card.is-standalone .rtc-video-stage,
-.rtc-call-card.is-fullscreen .rtc-video-stage {
-  flex: 1 1 auto;
-  min-height: 0;
-  aspect-ratio: auto;
-}
-
-.rtc-remote-video.is-contain {
-  object-fit: contain;
-  background: #05070e;
-}
-
 /* 八向自由缩放热区（仅页内浮窗模式显示） */
 .rtc-resize-handle {
   position: absolute;
-  z-index: 12;
+  z-index: 16;
   touch-action: none;
 }
 .rtc-resize-n {
@@ -2278,17 +2261,17 @@ a:focus-visible {
 .rtc-resize-se::after {
   content: '';
   position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 8px;
-  height: 8px;
-  border-right: 2px solid color-mix(in srgb, var(--color-text-muted) 48%, transparent);
-  border-bottom: 2px solid color-mix(in srgb, var(--color-text-muted) 48%, transparent);
+  right: 6px;
+  bottom: 6px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid rgba(148, 163, 184, 0.45);
+  border-bottom: 2px solid rgba(148, 163, 184, 0.45);
   border-bottom-right-radius: 2px;
   pointer-events: none;
 }
 
-/* 独立系统窗口模式（Web 独立 OS 弹窗 & Tauri 原生 rtc-call 窗口） */
+/* 微信式独立系统窗口模式（Web 独立 OS 弹窗 & Tauri 原生 rtc-call 窗口） */
 .rtc-floating-shell.is-standalone {
   position: fixed;
   inset: 0;
@@ -2302,52 +2285,10 @@ a:focus-visible {
   width: 100% !important;
   height: 100% !important;
   max-width: none !important;
+  max-height: none !important;
   border-radius: 0 !important;
-  padding: 10px 14px 14px;
-  background: linear-gradient(180deg, #101627 0%, #0b1020 100%) !important;
+  border: 0 !important;
   box-shadow: none !important;
-  color: #f8fafc;
-}
-
-.rtc-call-card.is-standalone .rtc-float-header {
-  border-bottom-color: rgba(255, 255, 255, 0.10);
-  padding-bottom: 8px;
-}
-
-.rtc-call-card.is-standalone .rtc-float-title,
-.rtc-call-card.is-standalone .rtc-float-peer {
-  color: #f1f5f9;
-}
-
-.rtc-call-card.is-standalone .rtc-float-icon-btn {
-  background: rgba(255, 255, 255, 0.08);
-  color: #e2e8f0;
-}
-
-.rtc-call-card.is-standalone .rtc-float-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
-}
-
-.rtc-call-card.is-standalone .rtc-float-icon-btn.active {
-  background: rgba(59, 130, 246, 0.28);
-  color: #93c5fd;
-}
-
-.rtc-call-card.is-standalone .rtc-float-icon-btn.danger {
-  background: rgba(239, 68, 68, 0.22);
-  color: #fca5a5;
-}
-
-.rtc-call-card.is-standalone .rtc-float-icon-btn.danger:hover {
-  background: #ef4444;
-  color: #ffffff;
-}
-
-.rtc-call-card.is-standalone .rtc-audio-stage {
-  flex: 1 1 auto;
-  justify-content: center;
-  color: #f8fafc;
 }
 
 /* 全屏影院模式（覆盖页内浮窗、Web 独立弹窗与 Tauri 原生窗口） */
@@ -2359,80 +2300,44 @@ a:focus-visible {
   height: 100vh !important;
   z-index: 9999;
   animation: none;
-  background: #05070e;
 }
 
 .rtc-call-card.is-fullscreen {
   width: 100% !important;
   height: 100% !important;
   max-width: none !important;
-  padding: 0 !important;
-  gap: 0 !important;
+  max-height: none !important;
   border-radius: 0 !important;
-  background: #05070e !important;
+  border: 0 !important;
   box-shadow: none !important;
 }
 
 .rtc-call-card.is-fullscreen .rtc-float-header {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 8;
-  padding: 14px 18px 20px;
-  border-bottom: 0;
   cursor: default;
-  background: linear-gradient(180deg, rgba(5, 7, 14, 0.76) 0%, rgba(5, 7, 14, 0) 100%);
 }
 
-.rtc-call-card.is-fullscreen .rtc-float-title,
-.rtc-call-card.is-fullscreen .rtc-float-peer {
-  color: #f8fafc;
+/* 迷你收起态按钮兜底样式（脱离 rtc-call-card 时使用） */
+.rtc-mini-pill .rtc-float-icon-btn,
+.rtc-pip-card .rtc-float-icon-btn {
+  width: 26px;
+  height: 26px;
+  background: var(--lg-fill-quaternary);
+  color: var(--ink-secondary);
 }
-
-.rtc-call-card.is-fullscreen .rtc-float-icon-btn {
-  background: rgba(255, 255, 255, 0.14);
-  color: #f8fafc;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
+.rtc-mini-pill .rtc-float-icon-btn:hover,
+.rtc-pip-card .rtc-float-icon-btn:hover {
+  background: var(--lg-fill-tertiary);
+  color: var(--ink);
 }
-
-.rtc-call-card.is-fullscreen .rtc-float-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.26);
+.rtc-mini-pill .rtc-float-icon-btn.danger,
+.rtc-pip-card .rtc-float-icon-btn.danger {
+  background: rgba(244, 63, 94, 0.14);
+  color: #e11d48;
+}
+.rtc-mini-pill .rtc-float-icon-btn.danger:hover,
+.rtc-pip-card .rtc-float-icon-btn.danger:hover {
+  background: #e11d48;
   color: #ffffff;
-}
-
-.rtc-call-card.is-fullscreen .rtc-video-stage {
-  width: 100%;
-  height: 100%;
-  border-radius: 0 !important;
-}
-
-.rtc-call-card.is-fullscreen .rtc-video-overlay-bar {
-  top: 56px;
-  left: 18px;
-}
-
-.rtc-call-card.is-fullscreen .rtc-local-video {
-  right: 20px;
-  bottom: 84px;
-  width: 200px;
-  max-width: 24vw;
-}
-
-.rtc-call-card.is-fullscreen .rtc-controls {
-  position: absolute;
-  bottom: 22px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 8;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: rgba(11, 16, 32, 0.70);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
 }
 
 /* ==========================================================================

@@ -401,9 +401,9 @@ export function isRtcWindowFromUrl(): boolean {
 }
 
 export async function openDesktopRtcWindow(
-  title = '脉信视频通话',
-  width = 840,
-  height = 560
+  title = '脉信通话',
+  width = 360,
+  height = 540
 ): Promise<boolean> {
   if (!isTauriRuntime()) return false;
   try {
@@ -650,34 +650,43 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.1.6-web';
+  if (!isTauriRuntime()) return '4.1.7-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.1.6';
+    return '4.1.7';
   }
+}
+
+export interface DesktopUpdateProgress {
+  percent: number;
+  downloaded: number;
+  total: number;
 }
 
 export interface DesktopUpdateResult {
   available: boolean;
+  currentVersion?: string;
   version?: string;
   body?: string;
-  install?: (onProgress?: (percent: number) => void) => Promise<void>;
+  install?: (onProgress?: (progress: DesktopUpdateProgress) => void) => Promise<void>;
 }
 
 /**
  * 复用官方 tauri-plugin-updater 检查 GitHub Releases 最新版本并支持热更新重启
  */
 export async function checkDesktopUpdate(): Promise<DesktopUpdateResult> {
-  if (!isTauriRuntime()) return { available: false };
+  const currentVersion = await getDesktopAppVersion();
+  if (!isTauriRuntime()) return { available: false, currentVersion };
   const { check } = await import('@tauri-apps/plugin-updater');
   const update = await check();
   if (!update) {
-    return { available: false };
+    return { available: false, currentVersion };
   }
   return {
     available: true,
+    currentVersion,
     version: update.version,
     body: update.body || '',
     install: async (onProgress) => {
@@ -686,13 +695,13 @@ export async function checkDesktopUpdate(): Promise<DesktopUpdateResult> {
       await update.downloadAndInstall((event) => {
         if (event.event === 'Started') {
           total = event.data.contentLength || 0;
+          onProgress?.({ percent: 0, downloaded: 0, total });
         } else if (event.event === 'Progress') {
           downloaded += event.data.chunkLength;
-          if (total > 0 && onProgress) {
-            onProgress(Math.min(100, Math.round((downloaded / total) * 100)));
-          }
-        } else if (event.event === 'Finished' && onProgress) {
-          onProgress(100);
+          const percent = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+          onProgress?.({ percent, downloaded, total });
+        } else if (event.event === 'Finished') {
+          onProgress?.({ percent: 100, downloaded: total || downloaded, total: total || downloaded });
         }
       });
       const { relaunch } = await import('@tauri-apps/plugin-process');

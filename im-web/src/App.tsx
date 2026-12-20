@@ -45,9 +45,7 @@ import {
   Kbd,
   MaterialView,
   Text,
-  ToastProvider,
   Tooltip,
-  useToast,
   type GlassMenuItem,
   type GlassStrings
 } from '@ttqtt/liquid-glass-react';
@@ -65,11 +63,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
-  registerToastBridge,
+  registerRtcSignalListener,
   selectActiveConversation,
   useChatStore
 } from './stores/chat';
-import type { ChatMessage, Conversation } from './types/im';
+import type { ChatMessage, Conversation, RtcSignalPayload } from './types/im';
 import { formatDateDivider, formatFileSize } from './utils/format';
 import {
   emitDesktopEvent,
@@ -188,21 +186,6 @@ function extractDroppedFiles(dt: DataTransfer | null | undefined): {
     }
   }
   return { files, skippedDirectories };
-}
-
-function ToastBridge() {
-  const toast = useToast();
-  useEffect(() => {
-    registerToastBridge((text, type) => {
-      toast({
-        message: text,
-        tone: type === 'info' ? 'neutral' : type,
-        duration: 3500
-      });
-    });
-    return () => registerToastBridge(null);
-  }, [toast]);
-  return null;
 }
 
 function WorkbenchShell() {
@@ -452,60 +435,129 @@ function WorkbenchShell() {
   const [searchFocusNonce, setSearchFocusNonce] = useState(0);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
   const clearOutgoingCall = useCallback(() => setOutgoingCall(null), []);
+  const [desktopRtcFallback, setDesktopRtcFallback] = useState(false);
+  const [desktopRtcOpen, setDesktopRtcOpen] = useState(false);
+  const desktopRtcOpenRef = useRef(false);
+  desktopRtcOpenRef.current = desktopRtcOpen;
   const pendingDesktopRtcReqRef = useRef<Omit<OutgoingCallRequest, 'popupWindow'> | null>(null);
+  const pendingDesktopOfferRef = useRef<RtcSignalPayload | null>(null);
   const desktopRtcReadyRef = useRef(false);
+  const pendingDesktopRtcSignalsRef = useRef<RtcSignalPayload[]>([]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
     const unsubs: Array<() => void> = [];
+    const unsubRtcDispatch = registerRtcSignalListener((sig) => {
+      const myUserId = useChatStore.getState().currentUser?.id ? String(useChatStore.getState().currentUser?.id) : '';
+      const isSelfEcho = Boolean(sig.fromUserId && myUserId && String(sig.fromUserId) === myUserId);
+
+      // 桌面端收到来电 OFFER 且尚未打开独立通话窗时，像微信一样自动弹出 360×540 独立系统小窗
+      if (sig.signalType === 'OFFER' && !isSelfEcho && !desktopRtcOpenRef.current) {
+        pendingDesktopOfferRef.current = sig;
+        setDesktopRtcFallback(false);
+        setDesktopRtcOpen(true);
+        desktopRtcOpenRef.current = true;
+        const callLabel = sig.mediaType === 'VIDEO' || sig.mediaType === 'SCREEN' ? '视频通话' : '语音通话';
+        const peerName = sig.fromNickname || '联系人';
+        void openDesktopRtcWindow(`${callLabel} · ${peerName} - 脉信 PulseIM`, 360, 540).then((ok) => {
+          if (!ok) {
+            pendingDesktopOfferRef.current = null;
+            pendingDesktopRtcSignalsRef.current = [];
+            desktopRtcOpenRef.current = false;
+            setDesktopRtcOpen(false);
+            setDesktopRtcFallback(true);
+            return;
+          }
+          if (desktopRtcReadyRef.current && pendingDesktopOfferRef.current === sig) {
+            pendingDesktopOfferRef.current = null;
+            void emitDesktopEvent('pulseim:rtc-incoming-offer', sig);
+          }
+        });
+        return;
+      }
+
+      if (desktopRtcOpenRef.current && !desktopRtcReadyRef.current) {
+        if (pendingDesktopRtcSignalsRef.current.length < 32) {
+          pendingDesktopRtcSignalsRef.current.push(sig);
+        }
+      }
+    });
     void (async () => {
       const u1 = await listenDesktopEvent<boolean>('pulseim:rtc-window-ready', () => {
         if (!active) return;
         desktopRtcReadyRef.current = true;
+        desktopRtcOpenRef.current = true;
+        setDesktopRtcOpen(true);
+        const pendingOffer = pendingDesktopOfferRef.current;
+        if (pendingOffer) {
+          pendingDesktopOfferRef.current = null;
+          void emitDesktopEvent('pulseim:rtc-incoming-offer', pendingOffer);
+        }
         const pending = pendingDesktopRtcReqRef.current;
         if (pending) {
           pendingDesktopRtcReqRef.current = null;
           void emitDesktopEvent('pulseim:rtc-start-call', pending);
         }
+        const buffered = pendingDesktopRtcSignalsRef.current;
+        if (buffered.length > 0) {
+          pendingDesktopRtcSignalsRef.current = [];
+          window.setTimeout(() => {
+            buffered.forEach((sig) => {
+              void emitDesktopEvent('pulseim:rtc-signal-in', sig);
+            });
+          }, 60);
+        }
       });
       const u2 = await listenDesktopEvent<boolean>('pulseim:rtc-window-closed', () => {
         if (!active) return;
         desktopRtcReadyRef.current = false;
+        desktopRtcOpenRef.current = false;
         pendingDesktopRtcReqRef.current = null;
+        pendingDesktopOfferRef.current = null;
+        pendingDesktopRtcSignalsRef.current = [];
+        setDesktopRtcOpen(false);
       });
       unsubs.push(u1, u2);
     })();
     return () => {
       active = false;
+      unsubRtcDispatch();
       unsubs.forEach((fn) => fn());
     };
   }, []);
 
   const startRtcCall = useCallback(
     (req: Omit<OutgoingCallRequest, 'popupWindow'>) => {
-      // 视频通话默认以独立系统窗口打开（Tauri 原生系统窗 / Web 独立 OS 弹窗）
-      if (req.callType === 'VIDEO') {
-        if (isTauriRuntime()) {
-          pendingDesktopRtcReqRef.current = req;
-          void openDesktopRtcWindow(`视频通话 · ${req.peerNickname} - 脉信 PulseIM`, 860, 580).then((ok) => {
-            if (!ok) {
-              pendingDesktopRtcReqRef.current = null;
-              setOutgoingCall(req);
-              return;
-            }
-            if (desktopRtcReadyRef.current) {
-              pendingDesktopRtcReqRef.current = null;
-              void emitDesktopEvent('pulseim:rtc-start-call', req);
-            }
-          });
-          return;
-        }
-        const popupWindow = openCallPopupWindow(`视频通话 · ${req.peerNickname} - 脉信 PulseIM`);
-        setOutgoingCall({ ...req, popupWindow });
+      const label = req.callType === 'VIDEO' ? '视频通话' : '语音通话';
+      const title = `${label} · ${req.peerNickname} - 脉信 PulseIM`;
+
+      // 微信式统一独立系统窗口：语音与视频通话均默认以 360×540 竖版独立小窗停靠主窗右侧弹出
+      if (isTauriRuntime()) {
+        setDesktopRtcFallback(false);
+        pendingDesktopRtcReqRef.current = req;
+        desktopRtcOpenRef.current = true;
+        setDesktopRtcOpen(true);
+        void openDesktopRtcWindow(title, 360, 540).then((ok) => {
+          if (!ok) {
+            pendingDesktopRtcReqRef.current = null;
+            pendingDesktopRtcSignalsRef.current = [];
+            desktopRtcOpenRef.current = false;
+            setDesktopRtcOpen(false);
+            setDesktopRtcFallback(true);
+            setOutgoingCall(req);
+            return;
+          }
+          if (desktopRtcReadyRef.current) {
+            pendingDesktopRtcReqRef.current = null;
+            void emitDesktopEvent('pulseim:rtc-start-call', req);
+          }
+        });
         return;
       }
-      setOutgoingCall(req);
+
+      const popupWindow = openCallPopupWindow(title, true, 360, 540);
+      setOutgoingCall({ ...req, popupWindow });
     },
     []
   );
@@ -2426,7 +2478,11 @@ function WorkbenchShell() {
       <ReadDetailModal message={readDetailMsg} members={activeMembers} onClose={() => setReadDetailMsg(null)} />
       <ForwardModal open={showForwardModal} onClose={() => setShowForwardModal(false)} />
       <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} />
-      <RtcCallModal outgoingRequest={outgoingCall} onClearOutgoing={clearOutgoingCall} />
+      <RtcCallModal
+        outgoingRequest={outgoingCall}
+        onClearOutgoing={clearOutgoingCall}
+        suspended={isTauriRuntime() ? !desktopRtcFallback : desktopRtcOpen}
+      />
 
       {/* 全局二次确认弹窗（shadcn AlertDialog，严格遵循动作金字塔与危险动作升格规范） */}
       <AlertDialog
@@ -2488,10 +2544,7 @@ export default function App() {
       strings={ZH_GLASS_STRINGS}
     >
       <BackdropToneProvider tone={theme}>
-        <ToastProvider limit={3}>
-          <ToastBridge />
-          <WorkbenchShell />
-        </ToastProvider>
+        <WorkbenchShell />
       </BackdropToneProvider>
     </GlassProvider>
   );

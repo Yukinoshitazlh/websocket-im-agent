@@ -35,6 +35,7 @@ import {
   setUnauthorizedHandler,
   uploadFileWithInstantCheck
 } from '../utils/api';
+import type { ToastOptions, ToastTone } from '../utils/userFeedback';
 import {
   cacheConversationMessages,
   clearCachedMessages,
@@ -135,12 +136,12 @@ export interface UploadProgressState {
   percent: number;
 }
 
-type ToastToneType = 'info' | 'success' | 'error';
-type ToastBridgeFn = (text: string, type: ToastToneType) => void;
+type ToastToneType = ToastTone;
+type ToastBridgeFn = (text: string, type: ToastToneType, options?: ToastOptions) => void;
 type RtcSignalListener = (signal: RtcSignalPayload) => void;
 
 let toastBridge: ToastBridgeFn | null = null;
-const queuedToasts: Array<{ text: string; type: ToastToneType }> = [];
+const queuedToasts: Array<{ text: string; type: ToastToneType; options?: ToastOptions }> = [];
 const rtcSignalListeners = new Set<RtcSignalListener>();
 
 export function registerRtcSignalListener(fn: RtcSignalListener): () => void {
@@ -153,7 +154,7 @@ export function registerToastBridge(fn: ToastBridgeFn | null) {
   if (fn && queuedToasts.length > 0) {
     while (queuedToasts.length > 0) {
       const next = queuedToasts.shift();
-      if (next) fn(next.text, next.type);
+      if (next) fn(next.text, next.type, next.options);
     }
   }
 }
@@ -474,7 +475,7 @@ export interface ChatStoreState {
   sendBindEmailCode: (email: string) => Promise<SendEmailCodeResp>;
   updateMyEmail: (payload: { email: string; emailCode?: string; currentPassword: string }) => Promise<void>;
   changeMyPassword: (oldPassword: string, newPassword: string) => Promise<void>;
-  pushToast: (text: string, type?: ToastToneType) => void;
+  pushToast: (text: string, type?: ToastToneType, options?: ToastOptions) => void;
   flashHighlightSeq: (seq: number) => void;
   setDraft: (convId: string, text: string) => void;
   getDraft: (convId: string) => string;
@@ -2019,11 +2020,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
-    pushToast: (text, type = 'info') => {
+    pushToast: (text, type = 'info', options) => {
       if (toastBridge) {
-        toastBridge(text, type);
+        toastBridge(text, type, options);
       } else {
-        queuedToasts.push({ text, type });
+        queuedToasts.push({ text, type, options });
       }
     },
 

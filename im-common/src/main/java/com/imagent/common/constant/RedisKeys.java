@@ -38,6 +38,11 @@ public final class RedisKeys {
         return "im:rtc:call:rec:" + callId;
     }
 
+    /** WebRTC 双向同向呼叫碰撞检测（记录会话内用户最近发出的未应答 OFFER）：im:rtc:offer:{convId}:{callerId} */
+    public static String rtcPendingOffer(Long conversationId, Long callerId) {
+        return "im:rtc:offer:" + conversationId + ":" + callerId;
+    }
+
     /** 会话级严格递增序列号：im:seq:conv:{conversationId} */
     public static String conversationSeq(Long conversationId) {
         return "im:seq:conv:" + conversationId;

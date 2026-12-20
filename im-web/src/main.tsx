@@ -8,6 +8,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { GlobalTextContextMenu } from './components/GlobalTextContextMenu';
+import { LiquidToastHost } from './components/LiquidToastHost';
 import { PopoutWindowApp } from './components/PopoutWindowApp';
 import { RtcCallWindowApp } from './components/RtcCallWindowApp';
 import { bootstrapChatStore } from './stores/chat';
@@ -27,5 +28,6 @@ createRoot(document.getElementById('root')!).render(
       <App />
     )}
     <GlobalTextContextMenu />
+    <LiquidToastHost />
   </StrictMode>
 );

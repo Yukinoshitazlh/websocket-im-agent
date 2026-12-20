@@ -14,7 +14,7 @@ const AlertDialogOverlay = React.forwardRef<
   <AlertDialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      'fixed inset-0 z-[80] bg-[#0b0e1a]/50 backdrop-blur-[3px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
+      'fixed inset-0 z-[80] bg-[#0b1020]/32 backdrop-blur-[8px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
       className
     )}
     {...props}
@@ -31,7 +31,7 @@ const AlertDialogContent = React.forwardRef<
     <AlertDialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed top-1/2 left-1/2 z-[81] grid w-[calc(100%-24px)] max-w-[448px] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[24px] border border-sh-border bg-card p-6 text-card-foreground shadow-[0_20px_44px_hsla(226,41%,7%,0.24),0_4px_12px_hsla(226,41%,7%,0.06)] dark:shadow-[0_24px_56px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.10)] duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
+        'liquid-alert-dialog-content fixed top-1/2 left-1/2 z-[81] grid w-[calc(100%-24px)] max-w-[432px] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-[26px] p-6 text-card-foreground duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
         className
       )}
       {...props}
