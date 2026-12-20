@@ -6004,14 +6004,15 @@ html.is-window-inactive .liquid-bg {
   padding: 6px;
   border-radius: 30px;
 }
+.rtc-avatar-ring .u-avatar,
 .rtc-avatar-ring .avatar {
-  width: clamp(78px, 18vmin, 108px) !important;
-  height: clamp(78px, 18vmin, 108px) !important;
-  font-size: clamp(28px, 6.5vmin, 40px) !important;
+  width: clamp(82px, 18vmin, 110px) !important;
+  height: clamp(82px, 18vmin, 110px) !important;
+  font-size: clamp(30px, 6.5vmin, 42px) !important;
   border-radius: 28px !important;
   position: relative;
   z-index: 2;
-  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.24);
+  box-shadow: 0 18px 38px rgba(15, 23, 42, 0.28);
   border: 2.5px solid rgba(255, 255, 255, 0.62);
 }
 
@@ -6182,7 +6183,7 @@ html.is-window-inactive .liquid-bg {
   display: block;
 }
 
-/* 底部悬浮控制区：竖版小窗圆钮组 ⇄ 最大化/全屏悬浮液态玻璃控制坞 */
+/* 底部悬浮控制区：全尺寸统一微信风格大圆形图标 + 液态玻璃输入/输出设备选择浮层 */
 .rtc-controls-wrap {
   position: absolute;
   left: 0;
@@ -6190,13 +6191,14 @@ html.is-window-inactive .liquid-bg {
   bottom: 0;
   z-index: 10;
   display: flex;
-  justify-content: center;
-  padding: 14px 16px 24px;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 14px 26px;
   pointer-events: none;
   transition: opacity 240ms ease, transform 240ms ease;
 }
 .rtc-call-card.is-video .rtc-controls-wrap {
-  background: linear-gradient(0deg, rgba(6, 10, 22, 0.62) 0%, rgba(6, 10, 22, 0) 100%);
+  background: linear-gradient(0deg, rgba(6, 10, 22, 0.66) 0%, rgba(6, 10, 22, 0) 100%);
 }
 .rtc-call-card.is-chrome-idle .rtc-controls-wrap {
   opacity: 0;
@@ -6208,7 +6210,37 @@ html.is-window-inactive .liquid-bg {
   display: inline-flex;
   align-items: flex-start;
   justify-content: center;
-  gap: 20px;
+  gap: 18px;
+  max-width: 100%;
+  transition: padding 180ms ease, gap 180ms ease, background 180ms ease;
+}
+
+.rtc-call-card.is-expanded .rtc-controls {
+  gap: 28px;
+  padding: 14px 28px 12px;
+  border-radius: 30px;
+  -webkit-backdrop-filter: blur(36px) saturate(210%);
+  backdrop-filter: blur(36px) saturate(210%);
+}
+.rtc-call-card.is-expanded.is-video .rtc-controls,
+[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-controls,
+:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-controls {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.06));
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.44), inset 0 1.5px 1px rgba(255, 255, 255, 0.28);
+}
+.rtc-call-card.is-expanded.is-audio .rtc-controls {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.78), rgba(241, 247, 255, 0.56));
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.12), inset 0 1.5px 1px #ffffff;
+}
+
+.rtc-ctrl-slot {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 54px;
 }
 
 .rtc-ctrl-btn {
@@ -6232,15 +6264,22 @@ html.is-window-inactive .liquid-bg {
 }
 
 .rtc-ctrl-circle {
-  width: 50px;
-  height: 50px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   -webkit-backdrop-filter: blur(26px) saturate(200%);
   backdrop-filter: blur(26px) saturate(200%);
-  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
+  transition: background 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease, transform 140ms ease;
+}
+.rtc-call-card.is-expanded .rtc-ctrl-circle {
+  width: 56px;
+  height: 56px;
+}
+.rtc-ctrl-btn:hover .rtc-ctrl-circle {
+  transform: translateY(-1px);
 }
 .rtc-ctrl-label {
   font-size: 11px;
@@ -6249,47 +6288,58 @@ html.is-window-inactive .liquid-bg {
   white-space: nowrap;
 }
 
-/* 暗底（视频 / 深色语音）圆钮配色 */
-.rtc-call-card.is-video .rtc-ctrl-circle,
-[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-circle,
-:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-circle {
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  color: #f8fafc;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-}
-.rtc-call-card.is-video .rtc-ctrl-btn:hover .rtc-ctrl-circle,
-[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn:hover .rtc-ctrl-circle,
-:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn:hover .rtc-ctrl-circle {
-  background: rgba(255, 255, 255, 0.24);
-}
-.rtc-call-card.is-video .rtc-ctrl-btn.is-off .rtc-ctrl-circle,
-[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-circle,
-:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-circle {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: #ffffff;
+/* 暗底（视频 / 深色语音）圆钮配色：开启态为微信同款洁白圆钮，关闭态为通透烟熏玻璃圆钮 */
+.rtc-call-card.is-video .rtc-ctrl-btn.is-on .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-on .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-on .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.98);
   color: #0f172a;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.30), inset 0 1px 0 #ffffff;
+}
+.rtc-call-card.is-video .rtc-ctrl-btn.is-on:hover .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-on:hover .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-on:hover .rtc-ctrl-circle {
+  background: #ffffff;
+}
+.rtc-call-card.is-video .rtc-ctrl-btn.is-muted .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-muted .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-muted .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #f8fafc;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.rtc-call-card.is-video .rtc-ctrl-btn.is-muted:hover .rtc-ctrl-circle,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-muted:hover .rtc-ctrl-circle,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-btn.is-muted:hover .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.26);
 }
 .rtc-call-card.is-video .rtc-ctrl-label,
 [data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-label,
 :root[data-theme='dark'] .rtc-call-card.is-audio .rtc-ctrl-label {
-  color: rgba(226, 232, 240, 0.86);
+  color: rgba(226, 232, 240, 0.88);
 }
 
 /* 浅底（浅色语音）圆钮配色 */
-.rtc-call-card.is-audio .rtc-ctrl-circle {
-  background: rgba(255, 255, 255, 0.84);
+.rtc-call-card.is-audio .rtc-ctrl-btn.is-on .rtc-ctrl-circle {
+  background: rgba(255, 255, 255, 0.92);
   border: 1px solid rgba(15, 23, 42, 0.08);
   color: #0f172a;
-  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.09), inset 0 1px 0 #ffffff;
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.10), inset 0 1px 0 #ffffff;
 }
-.rtc-call-card.is-audio .rtc-ctrl-btn:hover .rtc-ctrl-circle {
+.rtc-call-card.is-audio .rtc-ctrl-btn.is-on:hover .rtc-ctrl-circle {
   background: #ffffff;
 }
-.rtc-call-card.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-circle {
-  background: #0f172a;
-  border-color: #0f172a;
-  color: #ffffff;
+.rtc-call-card.is-audio .rtc-ctrl-btn.is-muted .rtc-ctrl-circle {
+  background: rgba(15, 23, 42, 0.09);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: #334155;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+.rtc-call-card.is-audio .rtc-ctrl-btn.is-muted:hover .rtc-ctrl-circle {
+  background: rgba(15, 23, 42, 0.15);
+  color: #0f172a;
 }
 .rtc-call-card.is-audio .rtc-ctrl-label {
   color: #475569;
@@ -6312,118 +6362,160 @@ html.is-window-inactive .liquid-bg {
   background: linear-gradient(180deg, #f43f5e, #e11d48) !important;
   border-color: rgba(255, 255, 255, 0.32) !important;
   color: #ffffff !important;
-  box-shadow: 0 10px 26px rgba(225, 29, 72, 0.44) !important;
+  box-shadow: 0 10px 26px rgba(225, 29, 72, 0.46) !important;
 }
 
-/* 方案 A 最大化 / 全屏态：底部蜕变为高通透液态玻璃悬浮控制坞（Dock） */
-.rtc-call-card.is-expanded .rtc-controls-wrap {
-  padding-bottom: 22px;
-}
-.rtc-call-card.is-expanded .rtc-controls {
+/* 按钮右上角精致设备切换小角标 */
+.rtc-device-trigger {
+  position: absolute;
+  top: -3px;
+  right: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(15, 23, 42, 0.68);
+  color: #f8fafc;
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 999px;
-  -webkit-backdrop-filter: blur(36px) saturate(215%);
-  backdrop-filter: blur(36px) saturate(215%);
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.28);
+  transition: transform 140ms ease, background 140ms ease, color 140ms ease;
 }
-.rtc-call-card.is-expanded.is-video .rtc-controls,
-[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-controls,
-:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-controls {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.08));
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.44), inset 0 1.5px 1px rgba(255, 255, 255, 0.32);
+.rtc-device-trigger:hover {
+  background: #2563eb;
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #ffffff;
+  transform: scale(1.08);
 }
-.rtc-call-card.is-expanded.is-audio .rtc-controls {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.80), rgba(241, 247, 255, 0.58));
-  border: 1px solid rgba(255, 255, 255, 0.95);
-  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.12), inset 0 1.5px 1px #ffffff;
+.rtc-device-trigger.is-open {
+  background: #2563eb;
+  color: #ffffff;
+  transform: rotate(180deg);
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn {
-  flex-direction: row;
-  gap: 7px;
-  height: 42px;
-  padding: 0 16px;
-  border-radius: 999px;
-  transition: background 150ms ease, transform 120ms ease, border-color 150ms ease;
+.rtc-call-card.is-audio .rtc-device-trigger {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #334155;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.12);
 }
-.rtc-call-card.is-expanded .rtc-ctrl-circle {
-  width: auto;
-  height: auto;
-  border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+.rtc-call-card.is-audio .rtc-device-trigger:hover,
+.rtc-call-card.is-audio .rtc-device-trigger.is-open {
+  background: #2563eb;
+  border-color: transparent;
+  color: #ffffff;
 }
-.rtc-call-card.is-expanded .rtc-ctrl-label {
-  font-size: 13px;
-  font-weight: 600;
-}
-.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn,
-[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn,
-:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn {
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-device-trigger,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-device-trigger {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(255, 255, 255, 0.28);
   color: #f8fafc;
 }
-.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn:hover,
-[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn:hover,
-:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn:hover {
-  background: rgba(255, 255, 255, 0.22);
+
+/* 液态磨砂玻璃输入/输出设备切换浮层 */
+.rtc-device-popover {
+  pointer-events: auto;
+  width: min(304px, calc(100% - 12px));
+  margin-bottom: 12px;
+  padding: 8px;
+  border-radius: 18px;
+  -webkit-backdrop-filter: blur(36px) saturate(215%);
+  backdrop-filter: blur(36px) saturate(215%);
+  animation: rtcPopoverIn 160ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
-.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn.is-off,
-[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off,
-:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off {
-  background: rgba(255, 255, 255, 0.92);
+.rtc-call-card.is-video .rtc-device-popover,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-device-popover,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-device-popover {
+  background: linear-gradient(155deg, rgba(24, 32, 50, 0.86), rgba(15, 20, 34, 0.90));
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  color: #f8fafc;
+}
+.rtc-call-card.is-audio .rtc-device-popover {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.90), rgba(241, 247, 255, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16), inset 0 1px 0 #ffffff;
   color: #0f172a;
 }
-.rtc-call-card.is-expanded.is-video .rtc-ctrl-btn.is-off .rtc-ctrl-label,
-[data-lg-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-label,
-:root[data-theme='dark'] .rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-label {
-  color: #0f172a;
+
+.rtc-device-popover-title {
+  padding: 4px 8px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.68;
 }
-.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn {
-  background: rgba(255, 255, 255, 0.82);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  color: #0f172a;
+.rtc-device-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 176px;
+  overflow-y: auto;
 }
-.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn:hover {
-  background: #ffffff;
+.rtc-device-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 8px 10px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
-.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off {
-  background: #0f172a;
-  color: #ffffff;
+.rtc-call-card.is-video .rtc-device-item:hover,
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-device-item:hover,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-device-item:hover {
+  background: rgba(255, 255, 255, 0.11);
 }
-.rtc-call-card.is-expanded.is-audio .rtc-ctrl-btn.is-off .rtc-ctrl-label {
-  color: #ffffff;
+.rtc-call-card.is-audio .rtc-device-item:hover {
+  background: rgba(37, 99, 235, 0.08);
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn.is-active {
-  background: linear-gradient(180deg, #3b82f6, #2563eb) !important;
-  border-color: rgba(255, 255, 255, 0.3) !important;
-  color: #ffffff !important;
+.rtc-device-item.is-selected {
+  font-weight: 600;
+  color: #38bdf8;
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn.is-active .rtc-ctrl-label {
-  color: #ffffff !important;
+.rtc-call-card.is-audio .rtc-device-item.is-selected {
+  color: #2563eb;
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn.is-accept {
-  background: linear-gradient(180deg, #22c55e, #16a34a) !important;
-  border-color: rgba(255, 255, 255, 0.3) !important;
-  color: #ffffff !important;
-  padding: 0 22px;
+[data-lg-theme='dark'] .rtc-call-card.is-audio .rtc-device-item.is-selected,
+:root[data-theme='dark'] .rtc-call-card.is-audio .rtc-device-item.is-selected {
+  color: #38bdf8;
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn.is-accept .rtc-ctrl-label {
-  color: #ffffff !important;
+.rtc-device-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn.is-danger {
-  background: linear-gradient(180deg, #f43f5e, #e11d48) !important;
-  border-color: rgba(255, 255, 255, 0.28) !important;
-  color: #ffffff !important;
-  padding: 0 22px;
-  box-shadow: 0 8px 22px rgba(225, 29, 72, 0.42);
+.rtc-device-check {
+  flex-shrink: 0;
 }
-.rtc-call-card.is-expanded .rtc-ctrl-btn.is-danger .rtc-ctrl-label {
-  color: #ffffff !important;
+.rtc-device-empty {
+  padding: 10px;
+  font-size: 12px;
+  opacity: 0.65;
+  text-align: center;
+}
+
+@keyframes rtcPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 /* 语音最小化悬浮胶囊 */

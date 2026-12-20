@@ -22,7 +22,8 @@
         "resizable": true,
         "decorations": false,
         "shadow": true,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --auto-accept-camera-and-microphone-capture --use-fake-ui-for-media-stream"
       }
     ],
     "security": {

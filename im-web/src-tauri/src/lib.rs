@@ -11,6 +11,55 @@ use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 const TRAY_ID: &str = "pulseim-tray";
 const KEYRING_SERVICE: &str = "com.pulseim.desktop";
 
+/// Windows WebView2 全局统一启动参数（所有共享同一数据目录的窗口必须完全一致）：
+/// 保留 Tauri 默认禁用特性，同时自动放行真实摄像头/麦克风授权，避免无地址栏桌面端误点拒绝后永久锁死
+#[cfg(target_os = "windows")]
+const WINDOWS_WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --auto-accept-camera-and-microphone-capture --use-fake-ui-for-media-stream";
+
+/// 启动前自愈 Windows WebView2 缓存中曾误点「拒绝」的摄像头/麦克风权限（2 -> 1），保留登录态不丢缓存
+#[cfg(target_os = "windows")]
+fn heal_windows_webview2_media_permissions() {
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let pref_path = PathBuf::from(local_app_data)
+        .join(KEYRING_SERVICE)
+        .join("EBWebView")
+        .join("Default")
+        .join("Preferences");
+    let Ok(raw) = fs::read_to_string(&pref_path) else {
+        return;
+    };
+    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(exceptions) = root
+        .get_mut("profile")
+        .and_then(|v| v.get_mut("content_settings"))
+        .and_then(|v| v.get_mut("exceptions"))
+        .and_then(|v| v.as_object_mut())
+    {
+        for key in ["media_stream_camera", "media_stream_mic"] {
+            if let Some(origins) = exceptions.get_mut(key).and_then(|v| v.as_object_mut()) {
+                for entry in origins.values_mut() {
+                    if let Some(obj) = entry.as_object_mut() {
+                        if obj.get("setting").and_then(|v| v.as_i64()) == Some(2) {
+                            obj.insert("setting".to_string(), serde_json::json!(1));
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        if let Ok(updated) = serde_json::to_string(&root) {
+            let _ = fs::write(&pref_path, updated);
+        }
+    }
+}
+
 fn reveal_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -109,6 +158,11 @@ async fn open_chat_popout(
         .shadow(true)
         .disable_drag_drop_handler();
 
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args(WINDOWS_WEBVIEW_ARGS);
+    }
+
     if let (Some(px), Some(py)) = (x, y) {
         builder = builder.position(px.max(20.0), py.max(20.0));
     } else {
@@ -153,6 +207,11 @@ async fn open_rtc_call_window(
         .resizable(true)
         .decorations(false)
         .shadow(true);
+
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.additional_browser_args(WINDOWS_WEBVIEW_ARGS);
+    }
 
     // 优先紧贴主聊天窗口右侧弹出（微信式体验）；右侧空间不足时自动退回主窗左侧或屏幕右上角
     let docked_pos: Option<(f64, f64)> = app.get_webview_window("main").and_then(|main_win| {
@@ -338,6 +397,9 @@ fn save_file_to_downloads(app: AppHandle, request: Request<'_>) -> Result<String
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    heal_windows_webview2_media_permissions();
+
     let mut builder = tauri::Builder::default().plugin(
         tauri_plugin_log::Builder::new()
             .level(log::LevelFilter::Info)

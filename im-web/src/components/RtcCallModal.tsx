@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
+  Check,
+  ChevronUp,
   Expand,
   ExternalLink,
   GripHorizontal,
@@ -15,8 +17,11 @@ import {
   PhoneOff,
   Pin,
   Shrink,
+  Square,
   Video,
   VideoOff,
+  Volume2,
+  VolumeX,
   X
 } from 'lucide-react';
 import { GlassSurface, Tooltip } from '@ttqtt/liquid-glass-react';
@@ -337,16 +342,64 @@ function describeMediaDegradeReason(err: any, deviceLabel: string): string {
   return `${deviceLabel}暂不可用`;
 }
 
+const RTC_MIC_DEVICE_KEY = 'pulseim_rtc_mic_id';
+const RTC_SPEAKER_DEVICE_KEY = 'pulseim_rtc_speaker_id';
+const RTC_CAM_DEVICE_KEY = 'pulseim_rtc_cam_id';
+
+function readSavedDeviceId(key: string): string {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) || '' : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveDeviceId(key: string, id: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (id) localStorage.setItem(key, id);
+    else localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatDeviceLabel(device: MediaDeviceInfo, fallbackPrefix: string, index: number): string {
+  const raw = (device.label || '').trim();
+  if (!raw) {
+    if (device.deviceId === 'default') return `系统默认${fallbackPrefix}`;
+    return `${fallbackPrefix} ${index + 1}`;
+  }
+  const cleaned = raw
+    .replace(/\s*\([0-9a-fA-F]{4}:[0-9a-fA-F]{4}\)\s*$/g, '')
+    .replace(/^Default\s*-\s*/i, '默认 · ')
+    .replace(/^Communications\s*-\s*/i, '通信 · ')
+    .trim();
+  return cleaned || `${fallbackPrefix} ${index + 1}`;
+}
+
 /**
  * 微信式容错采集本地媒体流：
  * 1) 视频通话摄像头权限被拦截、被占用或无摄像头时，自动降级为「仅语音 + 观看对方画面」，绝不直接挂断；
  * 2) 麦克风同样不可用时，降级为「仅收听/观看模式」继续接通，并给出明确引导提示。
  */
-async function acquireLocalMediaStream(wantVideo: boolean): Promise<AcquiredMediaResult> {
+async function acquireLocalMediaStream(
+  wantVideo: boolean,
+  preferredMicId?: string,
+  preferredCamId?: string
+): Promise<AcquiredMediaResult> {
+  const audioConstraint: boolean | MediaTrackConstraints = preferredMicId
+    ? { deviceId: { ideal: preferredMicId } }
+    : true;
+  const videoConstraint: boolean | MediaTrackConstraints = wantVideo
+    ? preferredCamId
+      ? { deviceId: { ideal: preferredCamId } }
+      : true
+    : false;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: wantVideo
+      audio: audioConstraint,
+      video: videoConstraint
     });
     return {
       stream,
@@ -358,7 +411,7 @@ async function acquireLocalMediaStream(wantVideo: boolean): Promise<AcquiredMedi
       const camReason = describeMediaDegradeReason(firstErr, '摄像头');
       try {
         const audioOnlyStream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: audioConstraint,
           video: false
         });
         return {
@@ -442,6 +495,7 @@ export function RtcCallModal({
     avatar?: string;
   } | null>(null);
   const [muted, setMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
   const [accepting, setAccepting] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
@@ -458,8 +512,26 @@ export function RtcCallModal({
   const [isExpandedLayout, setIsExpandedLayout] = useState(false);
   const [chromeIdle, setChromeIdle] = useState(false);
   const [swapLocalMain, setSwapLocalMain] = useState(false);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>(() => readSavedDeviceId(RTC_MIC_DEVICE_KEY));
+  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>(() => readSavedDeviceId(RTC_SPEAKER_DEVICE_KEY));
+  const [selectedCamId, setSelectedCamId] = useState<string>(() => readSavedDeviceId(RTC_CAM_DEVICE_KEY));
+  const [deviceMenu, setDeviceMenu] = useState<'mic' | 'speaker' | 'cam' | null>(null);
   const [popupPortalContainer, setPopupPortalContainer] = useState<HTMLElement | null>(null);
   const chromeIdleTimerRef = useRef<number | null>(null);
+  const speakerMutedRef = useRef(false);
+  speakerMutedRef.current = speakerMuted;
+  const selectedMicIdRef = useRef(selectedMicId);
+  selectedMicIdRef.current = selectedMicId;
+  const selectedSpeakerIdRef = useRef(selectedSpeakerId);
+  selectedSpeakerIdRef.current = selectedSpeakerId;
+  const selectedCamIdRef = useRef(selectedCamId);
+  selectedCamIdRef.current = selectedCamId;
+  const deviceMenuRef = useRef(deviceMenu);
+  deviceMenuRef.current = deviceMenu;
+  const controlsWrapRef = useRef<HTMLDivElement | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
@@ -570,7 +642,11 @@ export function RtcCallModal({
       if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
       }
-      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.muted = speakerMutedRef.current;
+      const sinkId = selectedSpeakerIdRef.current;
+      if (sinkId && typeof (remoteAudioRef.current as any).setSinkId === 'function') {
+        void (remoteAudioRef.current as any).setSinkId(sinkId).catch(() => {});
+      }
       void remoteAudioRef.current.play().catch(() => {});
     }
   }, []);
@@ -636,6 +712,8 @@ export function RtcCallModal({
       setStatus('idle');
       setPeerInfo(null);
       setMuted(false);
+      setSpeakerMuted(false);
+      setDeviceMenu(null);
       setCameraOff(false);
       setScreenSharing(false);
       setRemoteHasVideo(false);
@@ -1066,7 +1144,11 @@ export function RtcCallModal({
       try {
         const iceConfigPromise = resolveRuntimeIceServers(tokenRef.current);
         const wantVideo = req.callType === 'VIDEO';
-        const mediaPromise = acquireLocalMediaStream(wantVideo);
+        const mediaPromise = acquireLocalMediaStream(
+          wantVideo,
+          selectedMicIdRef.current,
+          selectedCamIdRef.current
+        );
         pendingMediaPromiseRef.current = { wantVideo, promise: mediaPromise };
         const acquired = await mediaPromise;
         if (pendingMediaPromiseRef.current?.promise === mediaPromise) {
@@ -1673,7 +1755,11 @@ export function RtcCallModal({
         }
 
         if (!stream && !hasAudio) {
-          const acquired = await acquireLocalMediaStream(wantVideo);
+          const acquired = await acquireLocalMediaStream(
+            wantVideo,
+            selectedMicIdRef.current,
+            selectedCamIdRef.current
+          );
           stream = acquired.stream;
           hasAudio = acquired.hasAudio;
           hasVideo = acquired.hasVideo;
@@ -2024,15 +2110,227 @@ export function RtcCallModal({
     return () => ownerWin.removeEventListener('resize', onResize);
   }, [status, isFullscreen, isMaximized, popupPortalContainer]);
 
+  const refreshMediaDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter((d) => d.kind === 'audioinput');
+      const speakers = devices.filter((d) => d.kind === 'audiooutput');
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      setAudioInputs(mics);
+      setAudioOutputs(speakers);
+      setVideoInputs(cams);
+
+      const activeAudioId = localStreamRef.current?.getAudioTracks()[0]?.getSettings?.().deviceId;
+      if (activeAudioId && (!selectedMicIdRef.current || !mics.some((d) => d.deviceId === activeAudioId))) {
+        if (mics.some((d) => d.deviceId === activeAudioId)) {
+          setSelectedMicId(activeAudioId);
+        }
+      } else if (!selectedMicIdRef.current && mics.length > 0) {
+        setSelectedMicId(mics[0].deviceId);
+      }
+
+      if (!selectedSpeakerIdRef.current && speakers.length > 0) {
+        setSelectedSpeakerId(speakers[0].deviceId);
+      }
+
+      const activeCamId = localStreamRef.current?.getVideoTracks()[0]?.getSettings?.().deviceId;
+      if (activeCamId && cams.some((d) => d.deviceId === activeCamId)) {
+        setSelectedCamId(activeCamId);
+      } else if (!selectedCamIdRef.current && cams.length > 0) {
+        setSelectedCamId(cams[0].deviceId);
+      }
+    } catch {
+      // ignore enumerateDevices failures
+    }
+  }, []);
+
+  useEffect(() => {
+    if (status === 'idle') return;
+    void refreshMediaDevices();
+    const md = navigator.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onChange = () => void refreshMediaDevices();
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
+  }, [status, refreshMediaDevices]);
+
+  // 点击外部或按 Esc 关闭设备选择浮层
+  useEffect(() => {
+    if (!deviceMenu) return;
+    const ownerDoc = popupWinRef.current && !popupWinRef.current.closed ? popupWinRef.current.document : document;
+    const onPointerDown = (e: MouseEvent) => {
+      if (controlsWrapRef.current && !controlsWrapRef.current.contains(e.target as Node)) {
+        setDeviceMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDeviceMenu(null);
+    };
+    ownerDoc.addEventListener('mousedown', onPointerDown, true);
+    ownerDoc.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      ownerDoc.removeEventListener('mousedown', onPointerDown, true);
+      ownerDoc.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [deviceMenu, popupPortalContainer]);
+
+  const toggleSpeaker = () => {
+    const next = !speakerMuted;
+    setSpeakerMuted(next);
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = next;
+    }
+  };
+
+  const switchAudioInput = async (deviceId: string, label: string) => {
+    setDeviceMenu(null);
+    setSelectedMicId(deviceId);
+    saveDeviceId(RTC_MIC_DEVICE_KEY, deviceId);
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({
+        audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+        video: false
+      });
+      const newTrack = nextStream.getAudioTracks()[0];
+      if (!newTrack) return;
+      newTrack.enabled = !muted;
+
+      const pc = pcRef.current;
+      if (pc) {
+        const audioTransceiver = pc
+          .getTransceivers()
+          .find((t) => t.sender.track?.kind === 'audio' || t.receiver.track?.kind === 'audio');
+        if (audioTransceiver) {
+          const needsRenegotiate =
+            audioTransceiver.currentDirection !== 'sendrecv' &&
+            audioTransceiver.currentDirection !== 'sendonly';
+          audioTransceiver.direction = 'sendrecv';
+          await audioTransceiver.sender.replaceTrack(newTrack);
+          if (needsRenegotiate) {
+            await renegotiateWithPeer(pc, baseCallTypeRef.current);
+          }
+        } else {
+          const hostStream = localStreamRef.current || new MediaStream();
+          localStreamRef.current = hostStream;
+          pc.addTrack(newTrack, hostStream);
+          await renegotiateWithPeer(pc, baseCallTypeRef.current);
+        }
+      }
+
+      if (localStreamRef.current) {
+        localStreamRef.current.getAudioTracks().forEach((old) => {
+          old.stop();
+          localStreamRef.current?.removeTrack(old);
+        });
+        localStreamRef.current.addTrack(newTrack);
+      } else {
+        localStreamRef.current = nextStream;
+      }
+      pushToastRef.current(`已切换麦克风：${label}`, 'success');
+    } catch (err: any) {
+      pushToastRef.current(formatMediaError(err, false), 'warning');
+    }
+  };
+
+  const switchAudioOutput = async (deviceId: string, label: string) => {
+    setDeviceMenu(null);
+    setSelectedSpeakerId(deviceId);
+    saveDeviceId(RTC_SPEAKER_DEVICE_KEY, deviceId);
+    const audioEl = remoteAudioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (!audioEl || typeof audioEl.setSinkId !== 'function') {
+      pushToastRef.current('当前浏览器暂不支持切换扬声器输出设备', 'warning');
+      return;
+    }
+    try {
+      await audioEl.setSinkId(deviceId);
+      pushToastRef.current(`已切换扬声器：${label}`, 'success');
+    } catch {
+      pushToastRef.current('切换扬声器设备失败，请检查设备连接状态', 'warning');
+    }
+  };
+
+  const switchVideoInput = async (deviceId: string, label: string) => {
+    setDeviceMenu(null);
+    setSelectedCamId(deviceId);
+    saveDeviceId(RTC_CAM_DEVICE_KEY, deviceId);
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const nextStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: deviceId ? { deviceId: { exact: deviceId } } : true
+      });
+      const newTrack = nextStream.getVideoTracks()[0];
+      if (!newTrack) return;
+      newTrack.enabled = !cameraOff;
+
+      const pc = pcRef.current;
+      if (pc && !screenSharingRef.current) {
+        const videoTransceiver = pc
+          .getTransceivers()
+          .find((t) => t.sender === screenSenderRef.current || t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
+        if (videoTransceiver) {
+          const needsRenegotiate =
+            videoTransceiver.currentDirection !== 'sendrecv' &&
+            videoTransceiver.currentDirection !== 'sendonly';
+          videoTransceiver.direction = 'sendrecv';
+          await videoTransceiver.sender.replaceTrack(newTrack);
+          screenSenderRef.current = videoTransceiver.sender;
+          if (needsRenegotiate) {
+            await renegotiateWithPeer(pc, 'VIDEO');
+          }
+        } else {
+          const hostStream = localStreamRef.current || new MediaStream();
+          localStreamRef.current = hostStream;
+          screenSenderRef.current = pc.addTrack(newTrack, hostStream);
+          await renegotiateWithPeer(pc, 'VIDEO');
+        }
+      }
+
+      if (localStreamRef.current) {
+        localStreamRef.current.getVideoTracks().forEach((old) => {
+          old.stop();
+          localStreamRef.current?.removeTrack(old);
+        });
+        localStreamRef.current.addTrack(newTrack);
+      } else {
+        localStreamRef.current = nextStream;
+      }
+      baseCallTypeRef.current = 'VIDEO';
+      setBaseCallType('VIDEO');
+      attachStreams();
+      pushToastRef.current(`已切换摄像头：${label}`, 'success');
+    } catch (err: any) {
+      pushToastRef.current(formatMediaError(err, true), 'warning');
+    }
+  };
+
+  const openDeviceMenu = (kind: 'mic' | 'speaker' | 'cam') => {
+    if (deviceMenu === kind) {
+      setDeviceMenu(null);
+      return;
+    }
+    setChromeIdle(false);
+    void refreshMediaDevices();
+    setDeviceMenu(kind);
+  };
+
   const bumpChromeActivity = useCallback(() => {
     setChromeIdle(false);
     if (chromeIdleTimerRef.current) {
       window.clearTimeout(chromeIdleTimerRef.current);
       chromeIdleTimerRef.current = null;
     }
-    if (statusRef.current === 'connected' && (baseCallTypeRef.current === 'VIDEO' || screenSharingRef.current)) {
+    if (
+      !deviceMenuRef.current &&
+      statusRef.current === 'connected' &&
+      (baseCallTypeRef.current === 'VIDEO' || screenSharingRef.current)
+    ) {
       chromeIdleTimerRef.current = window.setTimeout(() => {
-        setChromeIdle(true);
+        if (!deviceMenuRef.current) {
+          setChromeIdle(true);
+        }
       }, 3200);
     }
   }, []);
@@ -2306,15 +2604,6 @@ export function RtcCallModal({
           </button>
           <button
             type="button"
-            className={`rtc-float-icon-btn${isFullscreen ? ' active' : ''}`}
-            title={isFullscreen ? '退出全屏 (Esc)' : '全屏'}
-            aria-label={isFullscreen ? '退出全屏' : '全屏'}
-            onClick={() => void handleToggleFullscreen()}
-          >
-            {isFullscreen ? <Shrink size={13} /> : <Expand size={13} />}
-          </button>
-          <button
-            type="button"
             className="rtc-float-icon-btn"
             title="最小化"
             aria-label="最小化"
@@ -2324,12 +2613,12 @@ export function RtcCallModal({
           </button>
           <button
             type="button"
-            className="rtc-float-icon-btn"
+            className={`rtc-float-icon-btn${isMaximized ? ' active' : ''}`}
             title={isMaximized ? '还原窗口' : '最大化'}
             aria-label={isMaximized ? '还原窗口' : '最大化'}
             onClick={() => void handleToggleMaximizeDesktop()}
           >
-            {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {isMaximized ? <Minimize2 size={13} /> : <Square size={12} />}
           </button>
           <button
             type="button"
@@ -2662,84 +2951,235 @@ export function RtcCallModal({
             </div>
           )}
 
-          {/* 底部控制区：小窗竖版为极简圆钮组，最大化/全屏自动蜕变为悬浮液态玻璃控制坞 */}
-          <div className="rtc-controls-wrap">
+          {/* 底部控制区：统一微信风格大圆形图标 + 实时输入/输出设备切换菜单 */}
+          <div ref={controlsWrapRef} className="rtc-controls-wrap">
+            {deviceMenu ? (
+              <div className="rtc-device-popover" role="menu" aria-label="音视频设备选择">
+                <div className="rtc-device-popover-title">
+                  {deviceMenu === 'mic'
+                    ? '选择麦克风（输入设备）'
+                    : deviceMenu === 'speaker'
+                      ? '选择扬声器（输出设备）'
+                      : '选择摄像头'}
+                </div>
+                <div className="rtc-device-popover-list">
+                  {deviceMenu === 'mic' ? (
+                    audioInputs.length > 0 ? (
+                      audioInputs.map((d, i) => {
+                        const label = formatDeviceLabel(d, '麦克风', i);
+                        const active = d.deviceId === selectedMicId || (!selectedMicId && i === 0);
+                        return (
+                          <button
+                            key={d.deviceId || `mic-${i}`}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`rtc-device-item${active ? ' is-selected' : ''}`}
+                            onClick={() => void switchAudioInput(d.deviceId, label)}
+                          >
+                            <span className="rtc-device-item-name">{label}</span>
+                            {active ? <Check size={14} className="rtc-device-check" /> : null}
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="rtc-device-empty">未检测到可用麦克风</div>
+                    )
+                  ) : deviceMenu === 'speaker' ? (
+                    audioOutputs.length > 0 ? (
+                      audioOutputs.map((d, i) => {
+                        const label = formatDeviceLabel(d, '扬声器', i);
+                        const active = d.deviceId === selectedSpeakerId || (!selectedSpeakerId && i === 0);
+                        return (
+                          <button
+                            key={d.deviceId || `spk-${i}`}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`rtc-device-item${active ? ' is-selected' : ''}`}
+                            onClick={() => void switchAudioOutput(d.deviceId, label)}
+                          >
+                            <span className="rtc-device-item-name">{label}</span>
+                            {active ? <Check size={14} className="rtc-device-check" /> : null}
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <div className="rtc-device-empty">使用系统默认输出设备</div>
+                    )
+                  ) : videoInputs.length > 0 ? (
+                    videoInputs.map((d, i) => {
+                      const label = formatDeviceLabel(d, '摄像头', i);
+                      const active = d.deviceId === selectedCamId || (!selectedCamId && i === 0);
+                      return (
+                        <button
+                          key={d.deviceId || `cam-${i}`}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`rtc-device-item${active ? ' is-selected' : ''}`}
+                          onClick={() => void switchVideoInput(d.deviceId, label)}
+                        >
+                          <span className="rtc-device-item-name">{label}</span>
+                          {active ? <Check size={14} className="rtc-device-check" /> : null}
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="rtc-device-empty">未检测到可用摄像头</div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
             <div className="rtc-controls">
               {status === 'ringing-in' ? (
                 <>
-                  <button
-                    type="button"
-                    className="rtc-ctrl-btn is-danger"
-                    onClick={() => teardownCall(true, 'REJECT')}
-                  >
-                    <span className="rtc-ctrl-circle">
-                      <PhoneOff size={18} />
-                    </span>
-                    <span className="rtc-ctrl-label">拒绝</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="rtc-ctrl-btn is-accept"
-                    disabled={accepting}
-                    onClick={() => void handleAcceptIncoming()}
-                  >
-                    <span className="rtc-ctrl-circle">
-                      {baseCallType === 'VIDEO' ? <Video size={18} /> : <Phone size={18} />}
-                    </span>
-                    <span className="rtc-ctrl-label">{accepting ? '接听中…' : '接听'}</span>
-                  </button>
+                  <div className="rtc-ctrl-slot">
+                    <button
+                      type="button"
+                      className="rtc-ctrl-btn is-danger"
+                      onClick={() => teardownCall(true, 'REJECT')}
+                    >
+                      <span className="rtc-ctrl-circle">
+                        <PhoneOff size={21} />
+                      </span>
+                      <span className="rtc-ctrl-label">拒绝</span>
+                    </button>
+                  </div>
+                  <div className="rtc-ctrl-slot">
+                    <button
+                      type="button"
+                      className="rtc-ctrl-btn is-accept"
+                      disabled={accepting}
+                      onClick={() => void handleAcceptIncoming()}
+                    >
+                      <span className="rtc-ctrl-circle">
+                        {baseCallType === 'VIDEO' ? <Video size={21} /> : <Phone size={21} />}
+                      </span>
+                      <span className="rtc-ctrl-label">{accepting ? '接听中…' : '接听'}</span>
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    className={`rtc-ctrl-btn${muted ? ' is-off' : ''}`}
-                    onClick={toggleMute}
-                  >
-                    <span className="rtc-ctrl-circle">
-                      {muted ? <MicOff size={18} /> : <Mic size={18} />}
-                    </span>
-                    <span className="rtc-ctrl-label">{muted ? '已静音' : '静音'}</span>
-                  </button>
+                  {/* 麦克风开关 + 输入设备切换 */}
+                  <div className="rtc-ctrl-slot">
+                    <button
+                      type="button"
+                      className={`rtc-ctrl-btn${muted ? ' is-muted' : ' is-on'}`}
+                      onClick={toggleMute}
+                    >
+                      <span className="rtc-ctrl-circle">
+                        {muted ? <MicOff size={21} /> : <Mic size={21} />}
+                      </span>
+                      <span className="rtc-ctrl-label">{muted ? '已静音' : '麦克风已开'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`rtc-device-trigger${deviceMenu === 'mic' ? ' is-open' : ''}`}
+                      title="切换麦克风（输入设备）"
+                      aria-label="切换麦克风"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openDeviceMenu('mic');
+                      }}
+                    >
+                      <ChevronUp size={11} />
+                    </button>
+                  </div>
 
+                  {/* 摄像头 / 转视频 + 摄像头设备切换 */}
                   {baseCallType === 'VIDEO' || status === 'connected' ? (
-                    <button
-                      type="button"
-                      className={`rtc-ctrl-btn${baseCallType === 'VIDEO' && cameraOff ? ' is-off' : ''}`}
-                      onClick={toggleCamera}
-                    >
-                      <span className="rtc-ctrl-circle">
-                        {baseCallType === 'VIDEO' ? (cameraOff ? <VideoOff size={18} /> : <Video size={18} />) : <Video size={18} />}
-                      </span>
-                      <span className="rtc-ctrl-label">
-                        {baseCallType === 'VIDEO' ? (cameraOff ? '开摄像头' : '摄像头') : '转视频'}
-                      </span>
-                    </button>
+                    <div className="rtc-ctrl-slot">
+                      <button
+                        type="button"
+                        className={`rtc-ctrl-btn${baseCallType === 'VIDEO' && !cameraOff ? ' is-on' : ' is-muted'}`}
+                        onClick={toggleCamera}
+                      >
+                        <span className="rtc-ctrl-circle">
+                          {baseCallType === 'VIDEO' ? (
+                            cameraOff ? <VideoOff size={21} /> : <Video size={21} />
+                          ) : (
+                            <Video size={21} />
+                          )}
+                        </span>
+                        <span className="rtc-ctrl-label">
+                          {baseCallType === 'VIDEO' ? (cameraOff ? '摄像头已关' : '摄像头已开') : '转视频'}
+                        </span>
+                      </button>
+                      {baseCallType === 'VIDEO' ? (
+                        <button
+                          type="button"
+                          className={`rtc-device-trigger${deviceMenu === 'cam' ? ' is-open' : ''}`}
+                          title="切换摄像头"
+                          aria-label="切换摄像头"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openDeviceMenu('cam');
+                          }}
+                        >
+                          <ChevronUp size={11} />
+                        </button>
+                      ) : null}
+                    </div>
                   ) : null}
 
+                  {/* 挂断 / 取消 */}
+                  <div className="rtc-ctrl-slot">
+                    <button
+                      type="button"
+                      className="rtc-ctrl-btn is-danger"
+                      onClick={() => teardownCall(true, 'HANGUP')}
+                    >
+                      <span className="rtc-ctrl-circle">
+                        <PhoneOff size={21} />
+                      </span>
+                      <span className="rtc-ctrl-label">{status === 'ringing-out' ? '取消' : '挂断'}</span>
+                    </button>
+                  </div>
+
+                  {/* 共享屏幕（接通后显示） */}
                   {status === 'connected' ? (
-                    <button
-                      type="button"
-                      className={`rtc-ctrl-btn${screenSharing ? ' is-active' : ''}`}
-                      onClick={() => void toggleScreenShare()}
-                    >
-                      <span className="rtc-ctrl-circle">
-                        <MonitorUp size={18} />
-                      </span>
-                      <span className="rtc-ctrl-label">{screenSharing ? '停止共享' : '共享'}</span>
-                    </button>
+                    <div className="rtc-ctrl-slot">
+                      <button
+                        type="button"
+                        className={`rtc-ctrl-btn${screenSharing ? ' is-active' : ' is-muted'}`}
+                        onClick={() => void toggleScreenShare()}
+                      >
+                        <span className="rtc-ctrl-circle">
+                          <MonitorUp size={21} />
+                        </span>
+                        <span className="rtc-ctrl-label">{screenSharing ? '停止共享' : '共享屏幕'}</span>
+                      </button>
+                    </div>
                   ) : null}
 
-                  <button
-                    type="button"
-                    className="rtc-ctrl-btn is-danger"
-                    onClick={() => teardownCall(true, 'HANGUP')}
-                  >
-                    <span className="rtc-ctrl-circle">
-                      <PhoneOff size={18} />
-                    </span>
-                    <span className="rtc-ctrl-label">{status === 'ringing-out' ? '取消' : '挂断'}</span>
-                  </button>
+                  {/* 扬声器开关 + 输出设备切换 */}
+                  <div className="rtc-ctrl-slot">
+                    <button
+                      type="button"
+                      className={`rtc-ctrl-btn${speakerMuted ? ' is-muted' : ' is-on'}`}
+                      onClick={toggleSpeaker}
+                    >
+                      <span className="rtc-ctrl-circle">
+                        {speakerMuted ? <VolumeX size={21} /> : <Volume2 size={21} />}
+                      </span>
+                      <span className="rtc-ctrl-label">{speakerMuted ? '扬声器已关' : '扬声器已开'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`rtc-device-trigger${deviceMenu === 'speaker' ? ' is-open' : ''}`}
+                      title="切换扬声器（输出设备）"
+                      aria-label="切换扬声器"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openDeviceMenu('speaker');
+                      }}
+                    >
+                      <ChevronUp size={11} />
+                    </button>
+                  </div>
                 </>
               )}
             </div>

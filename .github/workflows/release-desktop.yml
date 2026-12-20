@@ -25,10 +25,6 @@ jobs:
         include:
           - platform: windows-latest
             args: ''
-          - platform: macos-latest
-            args: '--target universal-apple-darwin'
-          - platform: ubuntu-22.04
-            args: ''
 
     runs-on: ${{ matrix.platform }}
 
@@ -45,19 +41,11 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './im-web/src-tauri -> target'
-
-      - name: Install Linux webkit, dbus & tray dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev
 
       - name: Install frontend dependencies
         working-directory: im-web
@@ -72,6 +60,21 @@ jobs:
             node -e "const fs=require('fs');const p='im-web/src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(p,'utf8'));c.bundle.createUpdaterArtifacts=true;fs.writeFileSync(p,JSON.stringify(c,null,2));"
           fi
 
+      - name: Load release notes from .github/RELEASE_NOTES.md
+        id: release_notes
+        shell: bash
+        run: |
+          if [ -f ".github/RELEASE_NOTES.md" ] && [ -s ".github/RELEASE_NOTES.md" ]; then
+            {
+              echo "body<<__PULSEIM_NOTES_EOF__"
+              cat ".github/RELEASE_NOTES.md"
+              echo ""
+              echo "__PULSEIM_NOTES_EOF__"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "body=脉信 PulseIM 桌面客户端版本更新，优化界面质感与使用稳定性。" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Tauri 2 desktop installers
         uses: tauri-apps/tauri-action@v0
         env:
@@ -84,14 +87,21 @@ jobs:
           includeUpdaterJson: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
           releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('PulseIM {0}', github.ref_name) || '' }}
-          releaseBody: |
-            - **微信式独立通话窗口**：语音、视频及来电均默认以 360×540 竖版独立小窗停靠主窗右侧，最大化/全屏自动展开为极简沉浸液态磨砂玻璃大屏
-            - **双向同时呼叫自动接通**：双方同时拨打语音或视频时自动合并直连，不再互相弹出「忙线未接听」；摄像头被拦截或占用时自动降级语音继续通话
-            - **更新弹窗与全局提醒焕新**：全新居中液态磨砂玻璃更新弹窗（支持实时下载进度与后台下载），以及高通透悬浮液态玻璃全局提示与更自然的中文文案
-            - **细节体验优化**：支持语音通话中一键转视频、点击本地小窗切换主副画面，以及全局确认弹窗统一液态玻璃质感
+          releaseBody: ${{ steps.release_notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Ensure GitHub Release page shows formatted release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -f ".github/RELEASE_NOTES.md" ] && [ -s ".github/RELEASE_NOTES.md" ]; then
+            gh release edit "${TAG_NAME}" --title "PulseIM ${TAG_NAME}" --notes-file ".github/RELEASE_NOTES.md"
+          fi
 
       - name: Upload desktop bundle artifacts (branch & manual builds)
         if: "!startsWith(github.ref, 'refs/tags/')"
@@ -101,8 +111,5 @@ jobs:
           path: |
             im-web/src-tauri/target/**/release/bundle/nsis/*.exe
             im-web/src-tauri/target/**/release/bundle/msi/*.msi
-            im-web/src-tauri/target/**/release/bundle/dmg/*.dmg
-            im-web/src-tauri/target/**/release/bundle/appimage/*.AppImage
-            im-web/src-tauri/target/**/release/bundle/deb/*.deb
           retention-days: 14
           if-no-files-found: ignore
