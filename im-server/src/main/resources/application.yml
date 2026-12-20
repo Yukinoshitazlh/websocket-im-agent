@@ -121,3 +121,18 @@ im:
     minio-bucket: ${MINIO_BUCKET:im-files}
     minio-presigned-enabled: ${MINIO_PRESIGNED_ENABLED:false}
     minio-presigned-expiry-seconds: ${MINIO_PRESIGNED_EXPIRY_SECONDS:3600}
+  rtc:
+    stun-urls: ${RTC_STUN_URLS:stun:stun.miwifi.com:3478,stun:stun.chat.bilibili.com:3478,stun:stun.hitv.com:3478,stun:stun.cloudflare.com:3478}
+    metered-app-name: ${RTC_METERED_APP_NAME:}
+    metered-api-key: ${RTC_METERED_API_KEY:}
+    metered-credentials-url: ${RTC_METERED_CREDENTIALS_URL:}
+    cloudflare-turn-key-id: ${RTC_CLOUDFLARE_TURN_KEY_ID:}
+    cloudflare-turn-api-token: ${RTC_CLOUDFLARE_TURN_API_TOKEN:}
+    cloudflare-ttl-seconds: ${RTC_CLOUDFLARE_TTL_SECONDS:86400}
+    turn-urls: ${RTC_TURN_URLS:}
+    turn-username: ${RTC_TURN_USERNAME:}
+    turn-credential: ${RTC_TURN_CREDENTIAL:}
+    turn-auth-secret: ${RTC_TURN_AUTH_SECRET:}
+    turn-ttl-seconds: ${RTC_TURN_TTL_SECONDS:3600}
+    ice-servers-json: ${RTC_ICE_SERVERS_JSON:}
+    remote-cache-seconds: ${RTC_REMOTE_CACHE_SECONDS:300}

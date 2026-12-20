@@ -22,6 +22,7 @@ import {
 import { GlassButton, GlassSurface, Text, Tooltip } from '@ttqtt/liquid-glass-react';
 import { registerRtcSignalListener, useChatStore } from '../stores/chat';
 import type { RtcSignalPayload } from '../types/im';
+import { apiRequest } from '../utils/api';
 import { installContextMenuGuard } from '../utils/contextMenuGuard';
 import {
   closeDesktopWindow,
@@ -153,13 +154,48 @@ function hydratePopupDocument(win: Window, title: string): HTMLElement | null {
 
 type CallStatus = 'idle' | 'ringing-out' | 'ringing-in' | 'connecting' | 'connected';
 
-function buildIceServers(): RTCIceServer[] {
+interface RtcIceConfigResponse {
+  iceServers?: RTCIceServer[];
+  hasTurn?: boolean;
+  provider?: string;
+  ttlSeconds?: number;
+}
+
+let cachedRemoteIce: {
+  token: string;
+  iceServers: RTCIceServer[];
+  hasTurn: boolean;
+  expireAt: number;
+} | null = null;
+
+function serverContainsTurn(server: RTCIceServer): boolean {
+  const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+  return urls.some((u) => {
+    const low = String(u || '').trim().toLowerCase();
+    return low.startsWith('turn:') || low.startsWith('turns:');
+  });
+}
+
+function deduplicateIceServers(list: RTCIceServer[]): RTCIceServer[] {
+  const seen = new Set<string>();
+  const out: RTCIceServer[] = [];
+  for (const item of list) {
+    if (!item || !item.urls) continue;
+    const key = `${Array.isArray(item.urls) ? item.urls.join(',') : item.urls}|${item.username || ''}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function buildFallbackIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: 'stun:stun.miwifi.com:3478' },
     { urls: 'stun:stun.chat.bilibili.com:3478' },
     { urls: 'stun:stun.hitv.com:3478' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.l.google.com:19302' }
+    { urls: 'stun:stun.cloudflare.com:3478' }
   ];
   const env = (import.meta as any).env || {};
   if (env.VITE_ICE_SERVERS_JSON) {
@@ -196,7 +232,57 @@ function buildIceServers(): RTCIceServer[] {
       // ignore invalid localStorage ICE override
     }
   }
-  return servers;
+  return deduplicateIceServers(servers);
+}
+
+async function resolveRuntimeIceServers(
+  token: string
+): Promise<{ iceServers: RTCIceServer[]; hasTurn: boolean }> {
+  const localServers = buildFallbackIceServers();
+  const now = Date.now();
+
+  if (token && cachedRemoteIce && cachedRemoteIce.token === token && now < cachedRemoteIce.expireAt) {
+    const merged = deduplicateIceServers([...cachedRemoteIce.iceServers, ...localServers]);
+    return {
+      iceServers: merged,
+      hasTurn: cachedRemoteIce.hasTurn || merged.some(serverContainsTurn)
+    };
+  }
+
+  if (token) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 2500) : null;
+    try {
+      const remote = await apiRequest<RtcIceConfigResponse>('/api/rtc/ice-servers', token, {
+        method: 'GET',
+        signal: controller?.signal
+      });
+      if (remote && Array.isArray(remote.iceServers) && remote.iceServers.length > 0) {
+        const ttlMs = Math.max(60, Math.min(remote.ttlSeconds || 240, 600)) * 1000;
+        const remoteHasTurn = Boolean(remote.hasTurn) || remote.iceServers.some(serverContainsTurn);
+        cachedRemoteIce = {
+          token,
+          iceServers: remote.iceServers,
+          hasTurn: remoteHasTurn,
+          expireAt: Date.now() + ttlMs
+        };
+        const merged = deduplicateIceServers([...remote.iceServers, ...localServers]);
+        return {
+          iceServers: merged,
+          hasTurn: remoteHasTurn || merged.some(serverContainsTurn)
+        };
+      }
+    } catch {
+      // 拉取服务端 ICE 配置失败时自动降级到本地配置，不阻塞通话发起
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    }
+  }
+
+  return {
+    iceServers: localServers,
+    hasTurn: localServers.some(serverContainsTurn)
+  };
 }
 
 function formatMediaError(err: any, wantVideo: boolean): string {
@@ -226,6 +312,7 @@ export function RtcCallModal({
   onStandaloneClose
 }: RtcCallModalProps) {
   const currentUser = useChatStore((s) => s.currentUser);
+  const token = useChatStore((s) => s.token);
   const theme = useChatStore((s) => s.theme);
   const sendRtcSignal = useChatStore((s) => s.sendRtcSignal);
   const pushToast = useChatStore((s) => s.pushToast);
@@ -277,6 +364,9 @@ export function RtcCallModal({
   // 所有外部回调与状态同时镜像到 Ref，确保 WebRTC 生命周期绝不因父组件重渲染而被误挂断
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  const hasTurnRelayRef = useRef(false);
   const sendRtcSignalRef = useRef(sendRtcSignal);
   sendRtcSignalRef.current = sendRtcSignal;
   const pushToastRef = useRef(pushToast);
@@ -584,9 +674,14 @@ export function RtcCallModal({
   );
 
   const createPeerConnection = useCallback(
-    (conversationId: string, toUserId: string, activeCallType: 'AUDIO' | 'VIDEO') => {
+    (
+      conversationId: string,
+      toUserId: string,
+      activeCallType: 'AUDIO' | 'VIDEO',
+      iceServers: RTCIceServer[]
+    ) => {
       const pc = new RTCPeerConnection({
-        iceServers: buildIceServers(),
+        iceServers,
         iceCandidatePoolSize: 2
       });
       const remoteStream = new MediaStream();
@@ -692,6 +787,9 @@ export function RtcCallModal({
       const activePeer = peerRef.current;
       if (!activePeer || !callIdRef.current) return;
       makingOfferRef.current = true;
+      // 暂存重协商期间产生的新 ufrag ICE 候选，确保 RENEGOTIATE SDP 先于新候选送达对端
+      sdpSentRef.current = false;
+      outgoingIceQueueRef.current = [];
       try {
         const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
         await pc.setLocalDescription(offer);
@@ -704,11 +802,16 @@ export function RtcCallModal({
           sdp: offer.sdp || '',
           reason
         });
+        flushOutgoingIce();
+      } catch (err) {
+        sdpSentRef.current = true;
+        outgoingIceQueueRef.current = [];
+        throw err;
       } finally {
         makingOfferRef.current = false;
       }
     },
-    []
+    [flushOutgoingIce]
   );
 
   const armConnectingWatchdog = useCallback(
@@ -744,7 +847,9 @@ export function RtcCallModal({
         connectTimeoutRef.current = null;
         if (callIdRef.current === callId && statusRef.current === 'connecting') {
           pushToastRef.current(
-            '媒体通道连接超时：当前网络 NAT/防火墙限制了 P2P 直连（跨网环境需配置 TURN 中继服务器）',
+            hasTurnRelayRef.current
+              ? '媒体通道连接超时：已启用 TURN 中继仍未建通，请检查网络防火墙或 TURN 凭证是否有效'
+              : '媒体通道连接超时：当前网络 NAT/防火墙限制了 P2P 直连（请在服务端 .env 配置免费 Metered / Cloudflare TURN 中继）',
             'error'
           );
           teardownCall(true, 'HANGUP', '媒体连接超时');
@@ -811,6 +916,7 @@ export function RtcCallModal({
 
     void (async () => {
       try {
+        const iceConfigPromise = resolveRuntimeIceServers(tokenRef.current);
         let stream: MediaStream | null = null;
         let finalType: 'AUDIO' | 'VIDEO' = req.callType;
         try {
@@ -847,13 +953,15 @@ export function RtcCallModal({
           }
         }
 
+        const iceConfig = await iceConfigPromise;
         if (callIdRef.current !== callId || statusRef.current === 'idle') {
           stream?.getTracks().forEach((t) => t.stop());
           return;
         }
+        hasTurnRelayRef.current = iceConfig.hasTurn;
 
         localStreamRef.current = stream;
-        const pc = createPeerConnection(req.conversationId, req.peerUserId, finalType);
+        const pc = createPeerConnection(req.conversationId, req.peerUserId, finalType, iceConfig.iceServers);
         if (stream) {
           stream.getTracks().forEach((track) => {
             const sender = pc.addTrack(track, stream!);
@@ -1025,6 +1133,8 @@ export function RtcCallModal({
 
             await pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: sig.sdp }));
             await flushPendingIce(pc, sig.callId);
+            sdpSentRef.current = false;
+            outgoingIceQueueRef.current = [];
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
 
@@ -1042,9 +1152,12 @@ export function RtcCallModal({
               mediaType: sig.mediaType || 'VIDEO',
               sdp: answer.sdp || ''
             });
+            flushOutgoingIce();
             attachStreams();
             checkPeerConnected(pc);
           } catch {
+            sdpSentRef.current = true;
+            outgoingIceQueueRef.current = [];
             // ignore transient renegotiation race
           }
         })();
@@ -1128,7 +1241,7 @@ export function RtcCallModal({
         teardownCall(false);
       }
     });
-  }, [armConnectingWatchdog, attachStreams, checkPeerConnected, flushPendingIce, teardownCall]);
+  }, [armConnectingWatchdog, attachStreams, checkPeerConnected, flushOutgoingIce, flushPendingIce, teardownCall]);
 
   // 计时器与音视频 DOM 绑定（切换展开/小窗/独立弹窗/全屏/共享屏幕时立即重新绑定视频流，音频节点常驻零中断）
   useEffect(() => {
@@ -1239,6 +1352,7 @@ export function RtcCallModal({
     }
 
     try {
+      const iceConfigPromise = resolveRuntimeIceServers(tokenRef.current);
       let activeType: 'AUDIO' | 'VIDEO' = wantVideo ? 'VIDEO' : 'AUDIO';
       let stream: MediaStream | null = null;
       try {
@@ -1271,7 +1385,8 @@ export function RtcCallModal({
         }
       }
 
-      // 若等待授权期间对方已挂断或状态已重置，立即释放媒体流
+      const iceConfig = await iceConfigPromise;
+      // 若等待授权或拉取 ICE 期间对方已挂断或状态已重置，立即释放媒体流
       if (callIdRef.current !== offerSig.callId || statusRef.current === 'idle') {
         stream?.getTracks().forEach((t) => t.stop());
         if (pendingPopup && !pendingPopup.closed) {
@@ -1279,6 +1394,7 @@ export function RtcCallModal({
         }
         return;
       }
+      hasTurnRelayRef.current = iceConfig.hasTurn;
 
       if (pendingPopup && !pendingPopup.closed) {
         adoptWebPopupWindow(pendingPopup, `视频通话 · ${activePeer.nickname} - 脉信 PulseIM`);
@@ -1291,7 +1407,7 @@ export function RtcCallModal({
       setStatus('connecting');
       armConnectingWatchdog(offerSig.callId);
 
-      const pc = createPeerConnection(activePeer.conversationId, activePeer.userId, activeType);
+      const pc = createPeerConnection(activePeer.conversationId, activePeer.userId, activeType, iceConfig.iceServers);
       if (stream) {
         stream.getTracks().forEach((track) => {
           const sender = pc.addTrack(track, stream!);
