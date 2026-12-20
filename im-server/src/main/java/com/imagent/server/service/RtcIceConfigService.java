@@ -6,6 +6,7 @@ import com.imagent.server.config.RtcProperties;
 import com.imagent.server.dto.RtcIceConfigVO;
 import com.imagent.server.dto.RtcIceConfigVO.IceServerItem;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.Mac;
@@ -46,6 +47,7 @@ public class RtcIceConfigService {
         }
     }
 
+    @Autowired
     public RtcIceConfigService(RtcProperties properties, ObjectMapper objectMapper) {
         this(
                 properties,
