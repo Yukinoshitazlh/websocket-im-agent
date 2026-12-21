@@ -51,7 +51,29 @@ export default defineConfig(({ mode }) => {
     build: {
       // 桌面客户端模式输出到 im-web/dist 供 Tauri 2 打包；Web 模式保持输出到 im-server 静态目录
       outDir: isDesktop ? desktopOutDir : staticOutDir,
-      emptyOutDir: true
+      emptyOutDir: true,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
+              return 'vendor-react';
+            }
+            if (id.includes('@radix-ui') || id.includes('lucide-react') || id.includes('@ttqtt/liquid-glass-react')) {
+              return 'vendor-ui';
+            }
+            if (id.includes('highlight.js') || id.includes('marked')) {
+              return 'vendor-markdown';
+            }
+            if (id.includes('@tauri-apps')) {
+              return 'vendor-tauri';
+            }
+            if (id.includes('zustand')) {
+              return 'vendor-state';
+            }
+          }
+        }
+      }
     }
   };
 });

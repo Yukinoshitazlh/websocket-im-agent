@@ -1,5 +1,13 @@
 /* PulseIM Standard Web Push Service Worker (RFC 8291 / VAPID) */
 
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   let payload = { title: '脉信 PulseIM', body: '你收到一条新消息', conversationId: '' };
@@ -34,7 +42,8 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow('/');
+        const targetUrl = convId ? `/?conv=${encodeURIComponent(convId)}` : '/';
+        return self.clients.openWindow(targetUrl);
       }
     })
   );

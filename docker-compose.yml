@@ -38,19 +38,6 @@ services:
       timeout: 10s
       retries: 5
 
-  # 阶段 3 可选（启动方式：docker compose --profile rag up -d）
-  # 轻量向量数据库，用于带会话权限隔离的群聊记忆 RAG 检索
-  qdrant:
-    image: qdrant/qdrant:v1.12.5
-    container_name: im-qdrant
-    restart: unless-stopped
-    profiles: ["rag"]
-    ports:
-      - "${QDRANT_HTTP_PORT:-6333}:6333"
-      - "${QDRANT_GRPC_PORT:-6334}:6334"
-    volumes:
-      - qdrant_data:/qdrant/storage
-
   # 对象存储 MinIO（图片/文件消息存储；避开网关 9001/9002，映射 9100 API 与 9101 控制台）
   # 启动方式：docker compose --profile storage up -d（未启动时后端自动无缝降级到本地 uploads 目录）
   minio:
@@ -71,5 +58,4 @@ services:
 volumes:
   redis_data:
   rabbitmq_data:
-  qdrant_data:
   minio_data:

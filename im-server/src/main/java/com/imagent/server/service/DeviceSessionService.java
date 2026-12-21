@@ -283,7 +283,33 @@ public class DeviceSessionService {
         if (userId == null || deviceId == null || deviceId.isBlank()) {
             return false;
         }
-        return Boolean.TRUE.equals(redisTemplate.hasKey(RedisKeys.revokedDevice(userId, deviceId)));
+        String cleanDevId = deviceId.trim();
+        try {
+            if (Boolean.TRUE.equals(redisTemplate.hasKey(RedisKeys.revokedDevice(userId, cleanDevId)))) {
+                return true;
+            }
+        } catch (Exception e) {
+            log.warn("读取 Redis 设备吊销状态异常，回源数据库校验: userId={}, deviceId={}, err={}", userId, cleanDevId, e.getMessage());
+        }
+        // 回源 DB 复核：防止 Redis 重启清空吊销标记后被踢设备重新生效
+        ImUserDeviceSession session = sessionMapper.selectOne(
+                new LambdaQueryWrapper<ImUserDeviceSession>()
+                        .eq(ImUserDeviceSession::getUserId, userId)
+                        .eq(ImUserDeviceSession::getDeviceId, cleanDevId)
+                        .last("LIMIT 1"));
+        if (session == null) {
+            return false;
+        }
+        boolean revoked = Integer.valueOf(1).equals(session.getRevoked())
+                || (session.getExpiresAt() != null && session.getExpiresAt().isBefore(LocalDateTime.now()));
+        if (revoked) {
+            try {
+                long ttlSec = Math.max(300L, securityProperties.getJwtExpireSeconds());
+                redisTemplate.opsForValue().set(RedisKeys.revokedDevice(userId, cleanDevId), "1", Duration.ofSeconds(ttlSec));
+            } catch (Exception ignored) {
+            }
+        }
+        return revoked;
     }
 
     private void markDeviceRevokedAndKick(Long userId, String deviceId, String reason, String message) {

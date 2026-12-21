@@ -19,8 +19,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -135,26 +133,7 @@ public class VoiceTranscribeService {
         if (url == null || url.isBlank()) {
             return null;
         }
-        try {
-            String pathPart = url;
-            int qIdx = pathPart.indexOf('?');
-            if (qIdx >= 0) {
-                pathPart = pathPart.substring(0, qIdx);
-            }
-            if (pathPart.startsWith("/uploads/")) {
-                String rel = pathPart.substring("/uploads/".length());
-                String[] parts = rel.split("/", 2);
-                if (parts.length == 2) {
-                    Path local = fileStorageService.resolveLocalFile(parts[0], parts[1]);
-                    if (Files.exists(local)) {
-                        return Files.readAllBytes(local);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("读取本地语音文件失败: url={}, err={}", url, e.getMessage());
-        }
-        return null;
+        return fileStorageService.loadMediaBytesByUrl(url);
     }
 
     /**

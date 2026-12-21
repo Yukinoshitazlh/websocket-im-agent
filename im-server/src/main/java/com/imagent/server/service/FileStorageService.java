@@ -10,6 +10,7 @@ import com.imagent.server.dto.FileUploadVO;
 import com.imagent.server.entity.ImFileObject;
 import com.imagent.server.mapper.ImFileObjectMapper;
 import io.minio.BucketExistsArgs;
+import io.minio.GetObjectArgs;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
@@ -21,15 +22,20 @@ import net.coobird.thumbnailator.Thumbnails;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -56,6 +62,8 @@ public class FileStorageService {
 
     private static final long MAX_BYTES = 20L * 1024 * 1024;
     private static final long MAX_CHUNKED_BYTES = 100L * 1024 * 1024;
+    private static final long MAX_SINGLE_CHUNK_BYTES = 10L * 1024 * 1024;
+    private static final long MAX_STT_READ_BYTES = 25L * 1024 * 1024;
     private static final long THUMB_THRESHOLD_BYTES = 35L * 1024;
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyyMMdd");
 
@@ -272,10 +280,15 @@ public class FileStorageService {
         if (chunkIndex < 0 || chunkIndex >= totalChunks || chunk == null || chunk.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "分片序号或内容不合法");
         }
+        if (chunk.getSize() > MAX_SINGLE_CHUNK_BYTES) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "单个文件分片不能超过 10MB");
+        }
         try {
             Path partPath = chunkDir(uploadId).resolve("part_" + chunkIndex + ".bin");
             Files.createDirectories(partPath.getParent());
-            Files.write(partPath, chunk.getBytes());
+            try (InputStream in = chunk.getInputStream()) {
+                Files.copy(in, partPath, StandardCopyOption.REPLACE_EXISTING);
+            }
             return Map.of("uploadId", uploadId, "chunkIndex", chunkIndex, "received", true);
         } catch (Exception e) {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "写入文件分片失败: " + e.getMessage());
@@ -283,7 +296,7 @@ public class FileStorageService {
     }
 
     /**
-     * 大文件分片上传 3/3：合并分片、校验魔数与 SHA-256 并生成缩略图
+     * 大文件分片上传 3/3：流式合并到临时文件、增量计算 SHA-256 并校验魔数（避免 100MB 全量读入堆内存引发 OOM）
      */
     public FileUploadVO completeChunkUpload(Long uploaderId, String uploadId) {
         Map<String, Object> meta = loadChunkMeta(uploadId);
@@ -297,19 +310,36 @@ public class FileStorageService {
         }
 
         Path dir = chunkDir(uploadId);
-        ByteArrayOutputStream merged = new ByteArrayOutputStream();
+        Path mergedFile = dir.resolve("merged.tmp");
         try {
-            for (int i = 0; i < totalChunks; i++) {
-                Path partPath = dir.resolve("part_" + i + ".bin");
-                if (!Files.exists(partPath)) {
-                    throw new BizException(ErrorCode.BAD_REQUEST, "缺少第 " + i + " 个文件分片，请重试");
-                }
-                merged.write(Files.readAllBytes(partPath));
-                if (merged.size() > MAX_CHUNKED_BYTES) {
-                    throw new BizException(ErrorCode.BAD_REQUEST, "合并后文件超过 100MB 限制");
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            ByteArrayOutputStream headerBuf = new ByteArrayOutputStream(512);
+            long totalSize = 0L;
+            byte[] buf = new byte[64 * 1024];
+            try (OutputStream out = Files.newOutputStream(mergedFile)) {
+                for (int i = 0; i < totalChunks; i++) {
+                    Path partPath = dir.resolve("part_" + i + ".bin");
+                    if (!Files.exists(partPath)) {
+                        throw new BizException(ErrorCode.BAD_REQUEST, "缺少第 " + i + " 个文件分片，请重试");
+                    }
+                    try (InputStream in = Files.newInputStream(partPath)) {
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            totalSize += n;
+                            if (totalSize > MAX_CHUNKED_BYTES) {
+                                throw new BizException(ErrorCode.BAD_REQUEST, "合并后文件超过 100MB 限制");
+                            }
+                            out.write(buf, 0, n);
+                            md.update(buf, 0, n);
+                            if (headerBuf.size() < 512) {
+                                headerBuf.write(buf, 0, Math.min(n, 512 - headerBuf.size()));
+                            }
+                        }
+                    }
                 }
             }
-            return persistValidatedBytes(uploaderId, fileName, merged.toByteArray(), durationSec, null);
+            String sha256 = HexFormat.of().formatHex(md.digest());
+            return persistValidatedFile(uploaderId, fileName, mergedFile, totalSize, headerBuf.toByteArray(), sha256, durationSec);
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -317,6 +347,195 @@ public class FileStorageService {
         } finally {
             cleanupChunkDir(dir, uploadId);
         }
+    }
+
+    private FileUploadVO persistValidatedFile(Long uploaderId,
+                                              String originalName,
+                                              Path sourceFile,
+                                              long fileSize,
+                                              byte[] headerBytes,
+                                              String sha256,
+                                              Integer durationSec) throws Exception {
+        String ext = extractExtension(originalName);
+        if (!ALLOWED_EXTENSIONS.contains(ext)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的文件类型（已拦截高危扩展名）: " + (ext.isEmpty() ? "未知" : ext));
+        }
+        validateMagicBytes(ext, headerBytes);
+
+        ImFileObject existing = fileObjectMapper.selectOne(new LambdaQueryWrapper<ImFileObject>()
+                .eq(ImFileObject::getSha256, sha256));
+        if (existing != null) {
+            log.info("分片上传命中 SHA-256 秒传: sha256={}, fileName={}", sha256, existing.getFileName());
+            FileUploadVO vo = toVO(existing, true);
+            vo.setFileName(originalName);
+            if (vo.getDurationSec() == null && durationSec != null) {
+                vo.setDurationSec(durationSec);
+            }
+            return vo;
+        }
+
+        String contentType = SAFE_MIME_TYPES.getOrDefault(ext, "application/octet-stream");
+        String dateDir = LocalDate.now().format(DATE_FMT);
+        String baseUuid = UUID.randomUUID().toString().replace("-", "");
+        String objectKey = dateDir + "/" + baseUuid + ext;
+
+        String storageType;
+        String url;
+        if ("LOCAL".equalsIgnoreCase(properties.getMode())) {
+            storageType = "LOCAL";
+            url = saveLocalFromFile(objectKey, sourceFile);
+        } else {
+            String minioUrl = tryUploadMinioFromFile(objectKey, sourceFile, fileSize, contentType);
+            if (minioUrl != null) {
+                storageType = "MINIO";
+                url = minioUrl;
+            } else if ("MINIO".equalsIgnoreCase(properties.getMode())) {
+                throw new BizException(ErrorCode.INTERNAL_ERROR, "MinIO 对象存储不可用，请确认服务已启动");
+            } else {
+                storageType = "LOCAL";
+                url = saveLocalFromFile(objectKey, sourceFile);
+            }
+        }
+
+        String thumbnailUrl = null;
+        if (fileSize >= THUMB_THRESHOLD_BYTES && fileSize <= MAX_BYTES
+                && (".jpg".equals(ext) || ".jpeg".equals(ext) || ".png".equals(ext))) {
+            thumbnailUrl = tryGenerateThumbnail(ext, Files.readAllBytes(sourceFile), dateDir, baseUuid, storageType);
+        }
+
+        ImFileObject entity = new ImFileObject();
+        entity.setSha256(sha256);
+        entity.setFileName(originalName);
+        entity.setContentType(contentType);
+        entity.setFileSize(fileSize);
+        entity.setStorageType(storageType);
+        entity.setObjectKey(objectKey);
+        entity.setUrl(url);
+        entity.setThumbnailUrl(thumbnailUrl);
+        entity.setDurationSec(durationSec);
+        entity.setUploaderId(uploaderId);
+
+        try {
+            fileObjectMapper.insert(entity);
+            return toVO(entity, false);
+        } catch (DuplicateKeyException e) {
+            ImFileObject raceExisting = fileObjectMapper.selectOne(new LambdaQueryWrapper<ImFileObject>()
+                    .eq(ImFileObject::getSha256, sha256));
+            return raceExisting != null ? toVO(raceExisting, true) : toVO(entity, false);
+        }
+    }
+
+    /**
+     * 定期清理超过 2 小时未合并完成的残留分片目录，防止磁盘空间泄漏
+     */
+    @Scheduled(fixedDelay = 1_800_000L)
+    public void cleanupStaleChunkDirs() {
+        try {
+            Path chunksRoot = Path.of(properties.getLocalDir()).toAbsolutePath().normalize().resolve(".chunks");
+            if (!Files.isDirectory(chunksRoot)) {
+                return;
+            }
+            Instant cutoff = Instant.now().minus(Duration.ofHours(2));
+            try (var dirs = Files.list(chunksRoot)) {
+                dirs.filter(Files::isDirectory).forEach(d -> {
+                    try {
+                        if (Files.getLastModifiedTime(d).toInstant().isBefore(cutoff)) {
+                            cleanupChunkDir(d, d.getFileName().toString());
+                        }
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+        } catch (Exception e) {
+            log.debug("清理残留分片目录跳过异常: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 为历史消息中的 MinIO 对象链接重新签发有效预签名 URL（解决 1 小时过期后历史图片/缩略图失效）
+     */
+    public String resignMinioUrlIfNeeded(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank() || !properties.isMinioPresignedEnabled()) {
+            return rawUrl;
+        }
+        String objectKey = extractMinioObjectKey(rawUrl);
+        if (objectKey == null) {
+            return rawUrl;
+        }
+        try {
+            return resolveMinioAccessUrl(objectKey);
+        } catch (Exception e) {
+            log.debug("重签 MinIO 预签名链接失败（保留原链）: key={}, err={}", objectKey, e.getMessage());
+            return rawUrl;
+        }
+    }
+
+    /**
+     * 读取本地或 MinIO 中的音频/媒体文件字节（供语音转文字在 LOCAL 与 MINIO 两种存储模式下通用）
+     */
+    public byte[] loadMediaBytesByUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        try {
+            String pathPart = url.trim();
+            int qIdx = pathPart.indexOf('?');
+            if (qIdx >= 0) {
+                pathPart = pathPart.substring(0, qIdx);
+            }
+            if (pathPart.startsWith("/uploads/")) {
+                String rel = pathPart.substring("/uploads/".length());
+                String[] parts = rel.split("/", 2);
+                if (parts.length == 2) {
+                    Path local = resolveLocalFile(parts[0], parts[1]);
+                    if (Files.exists(local) && Files.size(local) <= MAX_STT_READ_BYTES) {
+                        return Files.readAllBytes(local);
+                    }
+                }
+                return null;
+            }
+            String objectKey = extractMinioObjectKey(url);
+            if (objectKey != null) {
+                try (InputStream in = minioClient.getObject(GetObjectArgs.builder()
+                        .bucket(properties.getMinioBucket())
+                        .object(objectKey)
+                        .build())) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[16 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (out.size() + n > MAX_STT_READ_BYTES) {
+                            return null;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                    return out.toByteArray();
+                }
+            }
+        } catch (Exception e) {
+            log.warn("读取媒体文件字节失败: url={}, err={}", url, e.getMessage());
+        }
+        return null;
+    }
+
+    private String extractMinioObjectKey(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        String clean = rawUrl.trim();
+        int qIdx = clean.indexOf('?');
+        if (qIdx >= 0) {
+            clean = clean.substring(0, qIdx);
+        }
+        String bucketSeg = "/" + properties.getMinioBucket() + "/";
+        int idx = clean.indexOf(bucketSeg);
+        if (idx >= 0) {
+            String candidate = clean.substring(idx + bucketSeg.length());
+            if (candidate.matches("^\\d{8}/[A-Za-z0-9._-]+$")) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private FileUploadVO persistValidatedBytes(Long uploaderId,
@@ -567,6 +786,35 @@ public class FileStorageService {
         return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<script") || head.startsWith("<svg");
     }
 
+    private String tryUploadMinioFromFile(String objectKey, Path sourceFile, long fileSize, String contentType) {
+        try {
+            ensureBucketExists();
+            try (InputStream in = Files.newInputStream(sourceFile)) {
+                minioClient.putObject(PutObjectArgs.builder()
+                        .bucket(properties.getMinioBucket())
+                        .object(objectKey)
+                        .stream(in, fileSize, -1)
+                        .contentType(contentType)
+                        .build());
+            }
+            return resolveMinioAccessUrl(objectKey);
+        } catch (Exception e) {
+            log.warn("MinIO 流式上传不可用，自动降级为本地文件存储: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private String saveLocalFromFile(String objectKey, Path sourceFile) {
+        try {
+            Path target = Path.of(properties.getLocalDir()).toAbsolutePath().normalize().resolve(objectKey);
+            Files.createDirectories(target.getParent());
+            Files.move(sourceFile, target, StandardCopyOption.REPLACE_EXISTING);
+            return "/uploads/" + objectKey;
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "移动本地分片文件失败: " + e.getMessage());
+        }
+    }
+
     private String tryUploadMinio(String objectKey, byte[] bytes, String contentType) {
         try {
             ensureBucketExists();
@@ -664,6 +912,9 @@ public class FileStorageService {
                 accessUrl = resolveMinioAccessUrl(obj.getObjectKey());
             } catch (Exception e) {
                 log.warn("生成 MinIO 预签名链接失败，回退原始 URL: key={}", obj.getObjectKey(), e);
+            }
+            if (thumbUrl != null && !thumbUrl.isBlank()) {
+                thumbUrl = resignMinioUrlIfNeeded(thumbUrl);
             }
         } else if (fileSignService != null) {
             accessUrl = fileSignService.signLocalUrl(accessUrl);

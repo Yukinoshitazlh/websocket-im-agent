@@ -233,6 +233,25 @@ public class MessageCollabService {
     }
 
     /**
+     * 消息被撤回时自动清理其置顶记录并广播取消置顶，避免群公告栏残留已撤回消息
+     */
+    public void removePinOnRecall(Long convId, Long msgId, Long operatorId) {
+        int deleted = pinMapper.delete(new LambdaQueryWrapper<ImConversationPin>()
+                .eq(ImConversationPin::getConversationId, convId)
+                .eq(ImConversationPin::getMsgId, msgId));
+        if (deleted > 0) {
+            List<Long> memberIds = conversationService.listMemberIds(convId);
+            MsgPinPayload payload = MsgPinPayload.builder()
+                    .conversationId(convId)
+                    .msgId(msgId)
+                    .pinned(false)
+                    .pinnedByNickname(userService.getNicknameCached(operatorId))
+                    .build();
+            pushHelper.pushAsync(memberIds, WsPacket.of(WsPacketType.MSG_PIN, payload));
+        }
+    }
+
+    /**
      * 查询会话所有置顶消息列表（按置顶时间倒序）
      */
     public List<PinnedMessageVO> listPins(Long userId, Long convId) {

@@ -2,7 +2,7 @@
 
 [![CI & Release](https://github.com/Yukinoshitazlh/websocket-im-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Yukinoshitazlh/websocket-im-agent/actions/workflows/ci.yml)
 
-基于 **JDK 21 + Spring Boot 3.3 + Netty 4 + MySQL 8.0 + Redis 7 + RabbitMQ 3.13 + WebFlux + Vue 3 / TypeScript / Vite** 构建的分布式即时聊天与 AI Agent 工程化落地项目。
+基于 **JDK 21 + Spring Boot 3.3 + Netty 4 + MySQL 8.0 + Redis 7 + RabbitMQ 3.13 + WebFlux + React 19 / TypeScript / Vite 6 / Zustand + Tauri 2** 构建的分布式即时聊天、WebRTC 音视频与 AI Agent 协同工作台。
 
 * 架构设计、协议规范与 6～8 周演进路线：[docs/DESIGN.md](docs/DESIGN.md)
 * 简历 STAR 模板与大厂面试 18 问深度复盘：[docs/INTERVIEW_GUIDE.md](docs/INTERVIEW_GUIDE.md)
@@ -15,7 +15,7 @@
 * **高可靠消息底座与飞书/微信级协同能力（`im-server`）**：Redis 幂等缓存 + MySQL 唯一索引双重防重；Lua 原子 `INCR` + 分布式锁冷启动恢复的会话递增 `seq`；`TransactionTemplate` 事务提交后异步投递 MQ；基于 `(conversation_id, seq)` 的断线增量同步与 **`beforeSeq` 游标分页**；支持 **飞书零写放大已读进度圈（`READ_RECEIPT` 水位比对 + 已读/未读明细）**、**表情表态（`MSG_REACTION` 唯一索引幂等 Toggle）**、**`@某人` 联想提醒与 `[有人@我]` 定位**、**会话消息置顶公告条（`MSG_PIN`）**、2 分钟撤回（`MSG_RECALL`）、引用回复、会话置顶/免打扰/草稿、群成员管理闭环（拉人/踢人/改群名/退群 + Cache-Aside 成员缓存失效）以及微信式多选合并转发。
 * **深度融合 AI Agent 引擎与延迟调度（`im-agent` + `im-server`）**：通过 RabbitMQ（含死信队列 DLQ）解耦长耗时推理与 IM 主链路；手写有界 `max_steps` ReAct 循环与双模流式客户端；支持 Fanout 控制广播 + `Disposable` 毫秒级中途打断、防 Prompt 注入的会话权限隔离历史检索、**Human-in-the-Loop 审批挂起/唤醒状态机**、**Redis ZSet 延迟队列（Lua 原子弹出 + DB 定时兜底 + 乐观 CAS 防重）** 自动推送群提醒，以及 **飞书式未读消息一键 AI 省流总结** 与 **勾选消息 AI 提炼纪要**。
 * **富媒体与对象存储秒传（`im-server` + `im-web`）**：浏览器端 WebCrypto 计算文件 SHA-256 哈希，命中 `im_file_object` 唯一索引即零流量秒传；支持 MinIO S3 对象存储（可选 `--profile storage` 启动，端口 `9100`/`9101`）并内置本地磁盘存储自动降级（`AUTO` 模式）。
-* **液态玻璃前端工作台与可观测（`im-web`）**：独立 **Vue 3 + TypeScript + Vite + Pinia** SPA（构建直接产物至 `im-server/src/main/resources/static/`），采用流体渐变背景 + 磨砂液态玻璃 + 指针跟随光斑 + Chromium SVG 折射透镜 + 弹簧动效；内置浅色/暗黑主题、Markdown 代码高亮与一键复制、IndexedDB 秒开缓存、剪贴板粘贴/拖拽发图、灯箱预览、心跳 RTT 监控以及 Node.js 24 原生并发压测工具。
+* **液态玻璃前端工作台、WebRTC 通话与 Tauri 2 桌面端（`im-web` + `src-tauri`）**：独立 **React 19 + TypeScript + Vite 6 + Zustand** SPA（Web 模式自动输出至 `im-server/src/main/resources/static/`，桌面模式由 **Tauri 2** 打包并支持签名自动更新与系统密钥链），提供单聊 E2EE 端到端加密、微信式独立音视频通话窗口与热切换设备、语音消息转写、多端同时在线与会话管理、Markdown 代码高亮、IndexedDB 防抖缓存与心跳 RTT 监控。
 
 ---
 
@@ -31,14 +31,14 @@
 ├── scripts/
 │   └── load-test.mjs           # Node.js 24 原生 WebSocket 并发长连接与吞吐压测脚本
 ├── sql/
-│   └── init.sql                # MySQL 8.0 完整 10 表建表（含秒传、表态、置顶表）与预置数据
-├── docker-compose.yml          # Redis 7 + RabbitMQ 3.13 (+ 可选 MinIO / Qdrant)
+│   └── init.sql                # MySQL 8.0 建库脚本（全部 18 张表由 im-server 内置 Flyway V1~V8 自动迁移演进）
+├── docker-compose.yml          # Redis 7 + RabbitMQ 3.13 (+ 可选 MinIO)
 ├── pom.xml                     # 父工程（JDK 21 + Lombok + Spring Boot 3.3.5）
-├── im-common/                  # 公共协议帧、Payload DTO、MQ 事件、RedisKeys、JWT 工具
+├── im-common/                  # 公共协议帧、Payload DTO、MQ 事件、RedisKeys、JWT、HKDF 静态加密与 SSRF 守卫
 ├── im-gateway/                 # Netty WebSocket 网关（WS :9001，管理口 :8081）
-├── im-server/                  # 核心 IM 业务、限流、文件秒传、延迟提醒调度与静态托管（HTTP :8080）
-├── im-agent/                   # 独立异步 AI Agent Worker（管理口 :8082）
-└── im-web/                     # Vue 3 + TypeScript + Vite + Pinia 前端工程（开发 :5173）
+├── im-server/                  # 核心 IM 业务、Flyway V1~V8、限流、文件流式分片、延迟提醒调度与静态托管（HTTP :8080）
+├── im-agent/                   # 独立异步 AI Agent Worker（手动 ACK + 死信队列，管理口 :8082）
+└── im-web/                     # React 19 + TypeScript + Vite 6 + Zustand + Tauri 2 前端与桌面端工程（开发 :5173）
 ```
 
 ---
@@ -60,7 +60,7 @@ mysql --default-character-set=utf8mb4 -u root -p < sql/init.sql
 复制 `.env.example` 为 `.env`，填入你的 MySQL 密码（如需对接真实大模型，同步填入 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`）。
 
 ### 3. 启动后端模块（IntelliJ IDEA，JDK 21）
-1. 启动 `ServerApplication`（`:8080`，已内置打包好的 Vue SPA）
+1. 启动 `ServerApplication`（`:8080`，Flyway 自动完成 `V1~V8` 建表与索引迁移，内置打包好的 React SPA）
 2. 启动 `GatewayApplication`（WS `:9001`，HTTP `:8081`）
 3. *(可选双网关集群验证)* 复制配置启动 `GatewayApplication-2`，设置环境变量：
    `GATEWAY_NODE_ID=gateway-2;WS_PORT=9002;GATEWAY_HTTP_PORT=8089`
@@ -114,8 +114,9 @@ node scripts/load-test.mjs --users=200 --msgs=5 --ws=ws://127.0.0.1:9001/ws,ws:/
    - 三模块内置 `application-prod.yml`（禁止生产缺省弱密钥）与 `logback-spring.xml`（50MB/14天/1GB 日志轮转上限），Netty 网关优雅停机自动排空连接与清理路由；
    - `deploy/` 目录提供 Ubuntu 22.04/24.04 一键原生安装脚本（`setup-ubuntu.sh`）、`systemd` 多网关模板、Nginx HTTPS/WSS 模板、MySQL 自动备份脚本及带 `/actuator/health` 探活与失败自动回滚的原子发布脚本（`deploy.sh`）。
 3. **CI/CD 流水线**：
-   - [.github/workflows/ci.yml](.github/workflows/ci.yml)：每次 Push / PR 自动完成前端 `vue-tsc` + `vite build`、JDK 21 全模块单测与 Fat JAR 打包；推送 `v*` 标签自动发布 GitHub Release；
-   - [.github/workflows/deploy.yml](.github/workflows/deploy.yml)：配置仓库 Secrets（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`）后，支持手动一键或 `v2.*` 标签全自动滚动上线。
+   - [.github/workflows/ci.yml](.github/workflows/ci.yml)：每次 Push / PR 自动完成前端 `tsc --noEmit` + `vite build`、JDK 21 全模块单测与 Fat JAR 打包；推送 `v*` 标签自动发布 GitHub Release；
+   - [.github/workflows/release-desktop.yml](.github/workflows/release-desktop.yml)：自动构建 Windows Tauri 2 安装包与签名更新清单 `latest.json`；
+   - [.github/workflows/deploy.yml](.github/workflows/deploy.yml)：配置仓库 Secrets（`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS`）后，支持手动一键或 `v*` 标签全自动滚动上线与健康检查自动回滚。
 
 ---
 
@@ -133,5 +134,5 @@ node scripts/load-test.mjs --users=200 --msgs=5 --ws=ws://127.0.0.1:9001/ws,ws:/
    - 接入原生 Browser Notification API（支持开关与权限申请），在页面处于后台或非当前会话收到新消息 / 好友申请时弹出系统桌面提醒并点击直达会话；
    - 针对 `<= 768px` 移动端视口重构为底部导航栏、单栏会话/聊天切换与全屏右侧抽屉，手机浏览器可流畅使用。
 4. **全站公共 AI 成本熔断与用户自带 Key（BYOK）**：
-   - 在个人日配额之外新增全站每日公共 AI 总调用熔断阈值（`IM_AGENT_GLOBAL_DAILY_QUOTA`），公网部署彻底杜绝刷爆账单风险；
+   - 在个人日配额之外新增全站每日公共 AI 总调用熔断阈值（`AGENT_GLOBAL_DAILY_QUOTA`），公网部署彻底杜绝刷爆账单风险；
    - 个人设置支持配置自己的 OpenAI 兼容 `Base URL / API Key / Model`，服务端使用 **AES-256-GCM** 加密落库并拦截内网 SSRF 地址，开启 BYOK 后自动绕过公共日配额限制并透传至 `im-agent` 动态调用。

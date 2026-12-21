@@ -380,6 +380,14 @@ public class LocalChannelManager {
     /**
      * 优雅停机排空：原子摘除本节点所有活跃连接并精确清理本节点设备路由
      */
+    public int onlineCount() {
+        int total = 0;
+        for (ConcurrentHashMap<String, Channel> devices : userDevicesMap.values()) {
+            total += devices.size();
+        }
+        return total;
+    }
+
     public void drainAllConnections() {
         List<Long> userIds = new ArrayList<>(userDevicesMap.keySet());
         if (userIds.isEmpty()) {

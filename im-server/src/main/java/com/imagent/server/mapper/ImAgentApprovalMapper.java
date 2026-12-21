@@ -20,4 +20,12 @@ public interface ImAgentApprovalMapper extends BaseMapper<ImAgentApproval> {
                         @Param("approverId") Long approverId,
                         @Param("decision") String decision,
                         @Param("comment") String comment);
+
+    /**
+     * 任务被用户取消时，原子作废该任务尚未处理的 PENDING 审批单，防止滞后点击审批仍触发写操作
+     */
+    @Update("UPDATE im_agent_approval " +
+            "SET decision = 'REJECTED', approver_id = #{operatorId}, comment = '任务已取消', decided_at = NOW(3) " +
+            "WHERE task_id = #{taskId} AND decision = 'PENDING'")
+    int cancelPendingByTaskId(@Param("taskId") Long taskId, @Param("operatorId") Long operatorId);
 }

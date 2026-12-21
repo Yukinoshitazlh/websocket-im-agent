@@ -38,7 +38,7 @@ im:
     vapid-private-key: ${VAPID_PRIVATE_KEY:}
     vapid-subject: ${VAPID_SUBJECT:mailto:admin@pulseim.local}
     auth:
-      require-captcha: true
+      require-captcha: ${AUTH_REQUIRE_CAPTCHA:true}
       require-email-code: ${AUTH_REQUIRE_EMAIL_CODE:true}
       mail-enabled: ${MAIL_ENABLED:true}
       dev-expose-email-code: false

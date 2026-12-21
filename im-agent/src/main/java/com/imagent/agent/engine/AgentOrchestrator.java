@@ -58,6 +58,7 @@ public class AgentOrchestrator {
     private static final int MAX_CONTEXT_TURNS = 6;
     private static final Duration CONTEXT_TTL = Duration.ofHours(24);
     private static final Duration STREAM_BUFFER_TTL = Duration.ofMinutes(30);
+    private static final ZoneId BIZ_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final AgentProperties properties;
     private final AgentTaskMapper taskMapper;
@@ -115,9 +116,7 @@ public class AgentOrchestrator {
                     .taskId(taskId).conversationId(convId).stage("thinking").build());
 
             List<Map<String, Object>> messages = buildInitialMessages(convId, event.getUserPrompt());
-            LlmStreamClient.LlmOverride override = (event.getCustomLlmApiKey() != null && !event.getCustomLlmApiKey().isBlank())
-                    ? new LlmStreamClient.LlmOverride(event.getCustomLlmBaseUrl(), event.getCustomLlmApiKey(), event.getCustomLlmModel())
-                    : null;
+            LlmStreamClient.LlmOverride override = resolveLlmOverride(event);
             runReactLoop(taskId, convId, event.getTriggerUserId(), event.getTriggerMsgId(),
                     messages, 0, taskStartMs, event.getUserPrompt(), override);
         } catch (Exception e) {
@@ -188,10 +187,12 @@ public class AgentOrchestrator {
             List<Map<String, Object>> messages = new ArrayList<>(cp.getMessages());
             appendToolTurn(messages, cp.getPendingToolCallId(), tool.name(), cp.getPendingToolArgsJson(), observation);
 
-            // 若审批刚好触发于第 maxSteps 步，至少保留 1 步用于向用户总结工具执行结果
+            // 若审批刚好触发于第 maxSteps 步，至少保留 1 步用于向用户总结工具执行结果；
+            // 同时按需重新拉取触发用户的 BYOK 配置，避免审批恢复后退回平台公共额度或模拟模式
             int resumeStartStep = Math.min(cp.getCurrentStep(), Math.max(0, properties.getMaxSteps() - 1));
+            LlmStreamClient.LlmOverride resumeOverride = fetchUserByokFromServer(cp.getTriggerUserId());
             runReactLoop(taskId, convId, cp.getTriggerUserId(), cp.getTriggerMsgId(),
-                    messages, resumeStartStep, resumeStartMs, null, null);
+                    messages, resumeStartStep, resumeStartMs, null, resumeOverride);
         } catch (Exception e) {
             log.error("审批唤醒恢复执行失败: taskId={}", taskId, e);
             markTaskFailed(taskId, convId, sanitizeErrorForUser(e), resumeStartMs);
@@ -359,9 +360,14 @@ public class AgentOrchestrator {
                                     List<Map<String, Object>> messages,
                                     AgentTool tool,
                                     LlmTurnResult turn) throws Exception {
-        LocalDateTime expireAt = LocalDateTime.now().plusMinutes(5);
+        LocalDateTime expireAt = LocalDateTime.now(BIZ_ZONE).plusMinutes(5);
+        String rawArgs = (turn.getToolCallArgumentsJson() == null || turn.getToolCallArgumentsJson().isBlank())
+                ? "{}" : turn.getToolCallArgumentsJson();
+        String normalizedArgs = (tool instanceof CreateGroupReminderTool reminderTool)
+                ? reminderTool.normalizeArgumentsJson(rawArgs)
+                : rawArgs;
         String summary = (tool instanceof CreateGroupReminderTool reminderTool)
-                ? reminderTool.buildApprovalSummary(turn.getToolCallArgumentsJson())
+                ? reminderTool.buildApprovalSummary(normalizedArgs)
                 : ("执行写操作工具：" + tool.name());
 
         AgentApprovalEntity approval = new AgentApprovalEntity();
@@ -369,8 +375,7 @@ public class AgentOrchestrator {
         approval.setConversationId(convId);
         approval.setRequesterId(triggerUserId);
         approval.setToolName(tool.name());
-        approval.setToolArgs(turn.getToolCallArgumentsJson() == null || turn.getToolCallArgumentsJson().isBlank()
-                ? "{}" : turn.getToolCallArgumentsJson());
+        approval.setToolArgs(normalizedArgs);
         approval.setSummary(summary);
         approval.setDecision("PENDING");
         approval.setExpireAt(expireAt);
@@ -396,7 +401,7 @@ public class AgentOrchestrator {
         update.setCheckpointState(objectMapper.writeValueAsString(checkpoint));
         taskMapper.updateById(update);
 
-        long expireEpochMs = expireAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        long expireEpochMs = expireAt.atZone(BIZ_ZONE).toInstant().toEpochMilli();
         pushService.pushApprovalCard(convId, AgentApprovalCardPayload.builder()
                 .taskId(taskId)
                 .approvalId(approval.getId())
@@ -426,15 +431,16 @@ public class AgentOrchestrator {
         }
 
         try {
-            AgentTaskEntity update = new AgentTaskEntity();
-            update.setId(taskId);
-            update.setStatus(aborted ? "ABORTED" : "DONE");
-            update.setReplyMsgId(persisted != null ? persisted.getMsgId() : null);
-            update.setTtftMs(ttftMs);
-            update.setTotalMs(totalMs);
-            update.setPromptTokens(promptTokens);
-            update.setCompletionTokens(completionTokens);
-            taskMapper.updateById(update);
+            taskMapper.finalizeTaskAndClearCheckpoint(
+                    taskId,
+                    aborted ? "ABORTED" : "DONE",
+                    persisted != null ? persisted.getMsgId() : null,
+                    ttftMs,
+                    totalMs,
+                    promptTokens,
+                    completionTokens,
+                    null
+            );
         } catch (Exception e) {
             log.warn("更新 Agent 任务终态失败: taskId={}", taskId, e);
         }
@@ -478,6 +484,41 @@ public class AgentOrchestrator {
             throw new IllegalStateException("im-server 拒绝落库 Agent 回复: code=" + code + ", msg=" + errMsg);
         }
         return resp.getData();
+    }
+
+    private LlmStreamClient.LlmOverride resolveLlmOverride(AgentTaskEvent event) {
+        if (event.getCustomLlmApiKey() != null && !event.getCustomLlmApiKey().isBlank()) {
+            return new LlmStreamClient.LlmOverride(
+                    event.getCustomLlmBaseUrl(), event.getCustomLlmApiKey(), event.getCustomLlmModel());
+        }
+        return fetchUserByokFromServer(event.getTriggerUserId());
+    }
+
+    private LlmStreamClient.LlmOverride fetchUserByokFromServer(Long userId) {
+        if (userId == null) {
+            return null;
+        }
+        try {
+            Result<Map<String, Object>> resp = imServerWebClient.get()
+                    .uri("/internal/agent/byok/{userId}", userId)
+                    .retrieve()
+                    .bodyToMono(new ParameterizedTypeReference<Result<Map<String, Object>>>() {})
+                    .block(Duration.ofSeconds(5));
+            if (resp == null || resp.getCode() != ErrorCode.OK.getCode() || resp.getData() == null) {
+                return null;
+            }
+            Map<String, Object> data = resp.getData();
+            String apiKey = data.get("apiKey") instanceof String s ? s : null;
+            if (apiKey == null || apiKey.isBlank()) {
+                return null;
+            }
+            String baseUrl = data.get("baseUrl") instanceof String s ? s : null;
+            String model = data.get("model") instanceof String s ? s : null;
+            return new LlmStreamClient.LlmOverride(baseUrl, apiKey, model);
+        } catch (Exception e) {
+            log.warn("按需拉取用户 BYOK 配置失败，回退公共模型: userId={}, err={}", userId, e.getMessage());
+            return null;
+        }
     }
 
     private String sanitizeErrorForUser(Throwable e) {
@@ -556,12 +597,17 @@ public class AgentOrchestrator {
     }
 
     private void markTaskFailed(Long taskId, Long convId, String errMsg, long startMs) {
-        AgentTaskEntity update = new AgentTaskEntity();
-        update.setId(taskId);
-        update.setStatus("FAILED");
-        update.setTotalMs((int) (System.currentTimeMillis() - startMs));
-        update.setErrorMsg(errMsg != null && errMsg.length() > 500 ? errMsg.substring(0, 500) : errMsg);
-        taskMapper.updateById(update);
+        String safeErr = errMsg != null && errMsg.length() > 500 ? errMsg.substring(0, 500) : errMsg;
+        taskMapper.finalizeTaskAndClearCheckpoint(
+                taskId,
+                "FAILED",
+                null,
+                null,
+                (int) (System.currentTimeMillis() - startMs),
+                0,
+                0,
+                safeErr
+        );
 
         pushService.pushStream(convId, AgentStreamPayload.builder()
                 .taskId(taskId)

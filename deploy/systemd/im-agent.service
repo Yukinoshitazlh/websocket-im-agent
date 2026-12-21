@@ -11,8 +11,14 @@ WorkingDirectory=/opt/pulseim/current
 EnvironmentFile=/etc/pulseim/pulseim.env
 ExecStart=/usr/bin/java -Xms192m -Xmx384m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError \
   -Dspring.profiles.active=prod \
+  -Dspring.config.import= \
   -Dlogging.file.path=/var/log/pulseim \
   -jar /opt/pulseim/current/im-agent.jar
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/log/pulseim
 Restart=always
 RestartSec=5
 TimeoutStopSec=30

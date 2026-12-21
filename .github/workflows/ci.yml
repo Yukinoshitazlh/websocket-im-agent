@@ -121,11 +121,14 @@ jobs:
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" release-artifacts/* --clobber
-            if [ -f ".github/RELEASE_NOTES.md" ] && [ -s ".github/RELEASE_NOTES.md" ]; then
-              gh release edit "${TAG_NAME}" --title "PulseIM ${TAG_NAME}" --notes-file ".github/RELEASE_NOTES.md"
-            fi
           else
-            gh release create "${TAG_NAME}" release-artifacts/* \
+            # 防止与 release-desktop.yml 并发创建同一 Tag Release 时偶发 422 already_exists
+            if ! gh release create "${TAG_NAME}" release-artifacts/* \
               --title "PulseIM ${TAG_NAME}" \
-              "${NOTES_ARGS[@]}"
+              "${NOTES_ARGS[@]}"; then
+              gh release upload "${TAG_NAME}" release-artifacts/* --clobber
+            fi
+          fi
+          if [ -f ".github/RELEASE_NOTES.md" ] && [ -s ".github/RELEASE_NOTES.md" ]; then
+            gh release edit "${TAG_NAME}" --title "PulseIM ${TAG_NAME}" --notes-file ".github/RELEASE_NOTES.md"
           fi

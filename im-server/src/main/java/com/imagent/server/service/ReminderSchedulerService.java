@@ -5,10 +5,12 @@ import com.imagent.server.entity.ImGroupReminder;
 import com.imagent.server.mapper.ImGroupReminderMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 
@@ -38,6 +40,12 @@ public class ReminderSchedulerService {
     private final StringRedisTemplate redisTemplate;
     private final ImGroupReminderMapper reminderMapper;
     private final MessageService messageService;
+    private TransactionTemplate transactionTemplate;
+
+    @Autowired(required = false)
+    public void setTransactionTemplate(TransactionTemplate transactionTemplate) {
+        this.transactionTemplate = transactionTemplate;
+    }
 
     @Scheduled(fixedDelay = 2000L)
     public void pollRedisDelayQueue() {
@@ -80,16 +88,24 @@ public class ReminderSchedulerService {
     }
 
     public void triggerReminderIfPending(Long reminderId) {
-        int claimed = reminderMapper.markSentIfPending(reminderId);
-        if (claimed == 0) {
-            return;
+        Runnable executeClaimAndPublish = () -> {
+            int claimed = reminderMapper.markSentIfPending(reminderId);
+            if (claimed == 0) {
+                return;
+            }
+            ImGroupReminder reminder = reminderMapper.selectById(reminderId);
+            if (reminder == null) {
+                return;
+            }
+            log.info("延迟队列群提醒到点触发: reminderId={}, convId={}, title={}",
+                    reminder.getId(), reminder.getConversationId(), reminder.getTitle());
+            messageService.publishScheduledReminder(reminder);
+        };
+        // 将 markSentIfPending 与提醒消息落库纳入同一事务，避免写消息异常导致提醒永久标 SENT 而丢失
+        if (transactionTemplate != null) {
+            transactionTemplate.executeWithoutResult(status -> executeClaimAndPublish.run());
+        } else {
+            executeClaimAndPublish.run();
         }
-        ImGroupReminder reminder = reminderMapper.selectById(reminderId);
-        if (reminder == null) {
-            return;
-        }
-        log.info("延迟队列群提醒到点触发: reminderId={}, convId={}, title={}",
-                reminder.getId(), reminder.getConversationId(), reminder.getTitle());
-        messageService.publishScheduledReminder(reminder);
     }
 }

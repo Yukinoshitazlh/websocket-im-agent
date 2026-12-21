@@ -6,6 +6,7 @@ import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
 import com.imagent.common.protocol.WsPacket;
 import com.imagent.common.protocol.WsPacketType;
+import com.imagent.server.common.TxAfterCommit;
 import com.imagent.server.dto.FriendRequestVO;
 import com.imagent.server.dto.UserProfileVO;
 import com.imagent.server.entity.ImFriendRequest;
@@ -512,17 +513,20 @@ public class FriendService {
     }
 
     private void pushFriendEvent(Long targetUserId, String eventType, Long fromUserId, String fromNickname, String remark) {
-        try {
-            Map<String, Object> payload = Map.of(
-                    "eventType", eventType,
-                    "fromUserId", String.valueOf(fromUserId),
-                    "fromNickname", fromNickname == null ? "" : fromNickname,
-                    "remark", remark == null ? "" : remark
-            );
-            messagePushHelper.pushAsync(List.of(targetUserId), WsPacket.of(WsPacketType.FRIEND_EVENT, payload));
-        } catch (Exception ignored) {
-            // 通知失败不影响主流程
-        }
+        Map<String, Object> payload = Map.of(
+                "eventType", eventType,
+                "fromUserId", String.valueOf(fromUserId),
+                "fromNickname", fromNickname == null ? "" : fromNickname,
+                "remark", remark == null ? "" : remark
+        );
+        WsPacket<Map<String, Object>> packet = WsPacket.of(WsPacketType.FRIEND_EVENT, payload);
+        TxAfterCommit.run(() -> {
+            try {
+                messagePushHelper.pushAsync(List.of(targetUserId), packet);
+            } catch (Exception ignored) {
+                // 通知失败不影响主流程
+            }
+        });
     }
 
     private Map<Long, Boolean> resolveOnlineFlags(List<Long> userIds) {

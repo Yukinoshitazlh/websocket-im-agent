@@ -4,8 +4,21 @@ const DB_NAME = 'pulse_im_cache_v2';
 const MSG_STORE = 'messages';
 const OUTBOX_STORE = 'outbox';
 const MAX_IDB_MESSAGES_PER_CONV = 80;
+const CACHE_WRITE_DEBOUNCE_MS = 280;
 
 let sharedDbPromise: Promise<IDBDatabase> | null = null;
+const pendingCacheWrites = new Map<
+  string,
+  { timer: ReturnType<typeof setTimeout>; userId: string; conversationId: string; messages: ChatMessage[] }
+>();
+
+function waitTransaction(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+}
 
 function openDb(): Promise<IDBDatabase> {
   if (sharedDbPromise) {
@@ -43,7 +56,7 @@ function openDb(): Promise<IDBDatabase> {
   return sharedDbPromise;
 }
 
-export async function cacheConversationMessages(
+async function flushConversationMessagesNow(
   userId: string,
   conversationId: string,
   messages: ChatMessage[]
@@ -52,7 +65,10 @@ export async function cacheConversationMessages(
     const db = await openDb();
     const tx = db.transaction(MSG_STORE, 'readwrite');
     const store = tx.objectStore(MSG_STORE);
-    const valid = messages.filter((m) => m.seq > 0).slice(-MAX_IDB_MESSAGES_PER_CONV);
+    // 纵深防御：端到端加密消息（E2EE_TEXT）明文绝不写入本地 IndexedDB 缓存
+    const valid = messages
+      .filter((m) => m.seq > 0 && m.msgType !== 'E2EE_TEXT')
+      .slice(-MAX_IDB_MESSAGES_PER_CONV);
     const keepKeys = new Set<string>();
     for (const msg of valid) {
       const cacheKey = `${userId}:${conversationId}:${msg.seq}`;
@@ -72,9 +88,29 @@ export async function cacheConversationMessages(
         }
       }
     };
+    await waitTransaction(tx);
   } catch {
     // 浏览器隐私模式禁用 IndexedDB 时静默降级
   }
+}
+
+export async function cacheConversationMessages(
+  userId: string,
+  conversationId: string,
+  messages: ChatMessage[]
+): Promise<void> {
+  const key = `${userId}:${conversationId}`;
+  const existing = pendingCacheWrites.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+  }
+  const timer = setTimeout(() => {
+    const item = pendingCacheWrites.get(key);
+    if (!item) return;
+    pendingCacheWrites.delete(key);
+    void flushConversationMessagesNow(item.userId, item.conversationId, item.messages);
+  }, CACHE_WRITE_DEBOUNCE_MS);
+  pendingCacheWrites.set(key, { timer, userId, conversationId, messages });
 }
 
 export async function loadCachedMessages(
@@ -106,24 +142,27 @@ export async function clearCachedMessages(
   userId: string,
   conversationId: string
 ): Promise<void> {
+  const pendingKey = `${userId}:${conversationId}`;
+  const pending = pendingCacheWrites.get(pendingKey);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingCacheWrites.delete(pendingKey);
+  }
   try {
     const db = await openDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(MSG_STORE, 'readwrite');
-      const store = tx.objectStore(MSG_STORE);
-      const index = store.index('by_conv');
-      const req = index.getAllKeys(IDBKeyRange.only(conversationId));
-      req.onsuccess = () => {
-        const prefix = `${userId}:${conversationId}:`;
-        for (const key of req.result || []) {
-          if (typeof key === 'string' && key.startsWith(prefix)) {
-            store.delete(key);
-          }
+    const tx = db.transaction(MSG_STORE, 'readwrite');
+    const store = tx.objectStore(MSG_STORE);
+    const index = store.index('by_conv');
+    const req = index.getAllKeys(IDBKeyRange.only(conversationId));
+    req.onsuccess = () => {
+      const prefix = `${userId}:${conversationId}:`;
+      for (const key of req.result || []) {
+        if (typeof key === 'string' && key.startsWith(prefix)) {
+          store.delete(key);
         }
-        resolve();
-      };
-      req.onerror = () => resolve();
-    });
+      }
+    };
+    await waitTransaction(tx);
   } catch {
     // ignore
   }
@@ -134,6 +173,7 @@ export async function saveOutboxItem(item: OutboxItem): Promise<void> {
     const db = await openDb();
     const tx = db.transaction(OUTBOX_STORE, 'readwrite');
     tx.objectStore(OUTBOX_STORE).put(item);
+    await waitTransaction(tx);
   } catch {
     // ignore
   }
@@ -145,6 +185,7 @@ export async function removeOutboxItem(clientMsgId: string): Promise<void> {
     const db = await openDb();
     const tx = db.transaction(OUTBOX_STORE, 'readwrite');
     tx.objectStore(OUTBOX_STORE).delete(clientMsgId);
+    await waitTransaction(tx);
   } catch {
     // ignore
   }

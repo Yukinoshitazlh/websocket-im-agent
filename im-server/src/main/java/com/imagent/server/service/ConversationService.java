@@ -8,6 +8,7 @@ import com.imagent.common.model.ErrorCode;
 import com.imagent.common.protocol.WsPacket;
 import com.imagent.common.protocol.WsPacketType;
 import com.imagent.common.protocol.payload.ConvUpdatePayload;
+import com.imagent.server.common.TxAfterCommit;
 import com.imagent.server.dto.ConversationMemberVO;
 import com.imagent.server.dto.ConversationVO;
 import com.imagent.server.dto.CreateGroupConvRequest;
@@ -97,7 +98,8 @@ public class ConversationService {
 
         addMember(conv.getId(), currentUserId, 1);
         addMember(conv.getId(), targetUserId, 1);
-        redisTemplate.delete(RedisKeys.conversationMembers(conv.getId()));
+        Long createdConvId = conv.getId();
+        TxAfterCommit.run(() -> redisTemplate.delete(RedisKeys.conversationMembers(createdConvId)));
         return toVO(conv, targetUser.getNickname());
     }
 
@@ -127,7 +129,8 @@ public class ConversationService {
         for (Long memberId : uniqueMembers) {
             addMember(conv.getId(), memberId, 1);
         }
-        redisTemplate.delete(RedisKeys.conversationMembers(conv.getId()));
+        Long createdGroupId = conv.getId();
+        TxAfterCommit.run(() -> redisTemplate.delete(RedisKeys.conversationMembers(createdGroupId)));
         return toVO(conv, conv.getTitle());
     }
 
@@ -159,22 +162,39 @@ public class ConversationService {
         Map<Long, ImConversationMember> memberMap = memberships.stream()
                 .collect(Collectors.toMap(ImConversationMember::getConversationId, m -> m, (a, b) -> a));
 
-        // 一次批量查成员列表（同时计算人数与隐身会话判定）
-        Map<Long, Integer> countMap = new HashMap<>();
-        Map<Long, List<Long>> convMembersMap = new HashMap<>();
-        List<ImConversationMember> allConvMembers = memberMapper.selectList(
-                new LambdaQueryWrapper<ImConversationMember>()
-                        .in(ImConversationMember::getConversationId, convIds)
-                        .select(ImConversationMember::getConversationId, ImConversationMember::getUserId));
-        for (ImConversationMember m : allConvMembers) {
-            countMap.merge(m.getConversationId(), 1, Integer::sum);
-            if (m.getUserId() != null) {
-                convMembersMap.computeIfAbsent(m.getConversationId(), k -> new ArrayList<>()).add(m.getUserId());
-            }
-        }
         PresenceService.UserPresencePolicy myPresencePolicy = presenceService != null
                 ? presenceService.loadPolicy(userId)
                 : null;
+        boolean needPerConvMembers = myPresencePolicy != null
+                && (PresenceService.MODE_EXCEPT.equals(myPresencePolicy.mode())
+                || PresenceService.MODE_ONLY.equals(myPresencePolicy.mode()));
+
+        // 按需查询：ALL/NONE 隐身模式下仅走 SQL GROUP BY 计数，避免拉取全部群成员行造成内存放大
+        Map<Long, Integer> countMap = new HashMap<>();
+        Map<Long, List<Long>> convMembersMap = new HashMap<>();
+        if (needPerConvMembers) {
+            List<ImConversationMember> allConvMembers = memberMapper.selectList(
+                    new LambdaQueryWrapper<ImConversationMember>()
+                            .in(ImConversationMember::getConversationId, convIds)
+                            .select(ImConversationMember::getConversationId, ImConversationMember::getUserId));
+            for (ImConversationMember m : allConvMembers) {
+                countMap.merge(m.getConversationId(), 1, Integer::sum);
+                if (m.getUserId() != null) {
+                    convMembersMap.computeIfAbsent(m.getConversationId(), k -> new ArrayList<>()).add(m.getUserId());
+                }
+            }
+        } else {
+            List<Map<String, Object>> groupedCounts = memberMapper.countMembersByConvIds(convIds);
+            if (groupedCounts != null) {
+                for (Map<String, Object> row : groupedCounts) {
+                    Object cidObj = row.get("conversationId");
+                    Object cntObj = row.get("cnt");
+                    if (cidObj instanceof Number cidNum && cntObj instanceof Number cntNum) {
+                        countMap.put(cidNum.longValue(), cntNum.intValue());
+                    }
+                }
+            }
+        }
 
         // 批量解析群公告发布人昵称
         Set<Long> publisherIds = conversations.stream()
@@ -373,7 +393,7 @@ public class ConversationService {
         ImConversation conv = conversationMapper.selectById(convId);
         long currentSeq = (conv != null && conv.getCurrentSeq() != null) ? conv.getCurrentSeq() : 0L;
         memberMapper.hideAndClearForMember(convId, userId, currentSeq);
-        unreadService.clearUserConvUnread(userId, convId);
+        TxAfterCommit.run(() -> unreadService.clearUserConvUnread(userId, convId));
     }
 
     /**
@@ -385,6 +405,24 @@ public class ConversationService {
                 .eq(ImConversationMember::getUserId, userId)
                 .select(ImConversationMember::getClearedBeforeSeq));
         return (member != null && member.getClearedBeforeSeq() != null) ? member.getClearedBeforeSeq() : 0L;
+    }
+
+    /**
+     * 批量查询当前用户在多个会话的个人清空历史水位（消除全局搜索中的 N+1 查询）
+     */
+    public Map<Long, Long> batchGetClearedBeforeSeq(Long userId, List<Long> conversationIds) {
+        if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<ImConversationMember> rows = memberMapper.selectList(new LambdaQueryWrapper<ImConversationMember>()
+                .eq(ImConversationMember::getUserId, userId)
+                .in(ImConversationMember::getConversationId, conversationIds)
+                .select(ImConversationMember::getConversationId, ImConversationMember::getClearedBeforeSeq));
+        Map<Long, Long> result = new HashMap<>(rows.size());
+        for (ImConversationMember row : rows) {
+            result.put(row.getConversationId(), row.getClearedBeforeSeq() != null ? row.getClearedBeforeSeq() : 0L);
+        }
+        return result;
     }
 
     /**
@@ -405,12 +443,13 @@ public class ConversationService {
 
         List<Long> memberIds = listMemberIds(convId);
         String operatorNick = userService.getNicknameCached(operatorId);
-        pushHelper.pushAsync(memberIds, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+        WsPacket<ConvUpdatePayload> annPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                 .conversationId(convId)
                 .eventType("ANNOUNCEMENT_UPDATED")
                 .title(conv.getTitle())
                 .operatorNickname(operatorNick)
-                .build()));
+                .build());
+        TxAfterCommit.run(() -> pushHelper.pushAsync(memberIds, annPacket));
 
         if (cleaned.isEmpty()) {
             return operatorNick + " 清空了群公告";
@@ -439,12 +478,13 @@ public class ConversationService {
 
         List<Long> memberIds = listMemberIds(convId);
         String operatorNick = userService.getNicknameCached(operatorId);
-        pushHelper.pushAsync(memberIds, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+        WsPacket<ConvUpdatePayload> settingsPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                 .conversationId(convId)
                 .eventType("SETTINGS_UPDATED")
                 .title(conv.getTitle())
                 .operatorNickname(operatorNick)
-                .build()));
+                .build());
+        TxAfterCommit.run(() -> pushHelper.pushAsync(memberIds, settingsPacket));
 
         return operatorNick + (joinApprovalRequired
                 ? " 开启了「进群需要群主/群管理员确认」"
@@ -557,12 +597,13 @@ public class ConversationService {
 
             List<Long> adminIds = listAdminAndOwnerIds(convId);
             if (!adminIds.isEmpty()) {
-                pushHelper.pushAsync(adminIds, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+                WsPacket<ConvUpdatePayload> joinReqPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                         .conversationId(convId)
                         .eventType("JOIN_REQUEST_CREATED")
                         .title(conv.getTitle())
                         .operatorNickname(operatorNick)
-                        .build()));
+                        .build());
+                TxAfterCommit.run(() -> pushHelper.pushAsync(adminIds, joinReqPacket));
             }
             String msg = created > 0
                     ? "已提交入群申请，等待群主或群管理员确认"
@@ -580,18 +621,21 @@ public class ConversationService {
         for (ImUser u : users) {
             addMember(convId, u.getId(), 1);
         }
-        // Cache-Aside 精准失效会话成员缓存
-        redisTemplate.delete(RedisKeys.conversationMembers(convId));
 
         String addedNames = users.stream().map(ImUser::getNickname).collect(Collectors.joining("、"));
         List<Long> allMembers = new ArrayList<>(currentIds);
         users.forEach(u -> allMembers.add(u.getId()));
-        pushHelper.pushAsync(allMembers, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+        WsPacket<ConvUpdatePayload> membersPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                 .conversationId(convId)
                 .eventType("MEMBERS_CHANGED")
                 .title(conv.getTitle())
                 .operatorNickname(operatorNick)
-                .build()));
+                .build());
+        // 事务提交后再失效成员缓存并推送通知，防止并发请求在事务未提交前将旧成员列表回填进 Redis
+        TxAfterCommit.run(() -> {
+            redisTemplate.delete(RedisKeys.conversationMembers(convId));
+            pushHelper.pushAsync(allMembers, membersPacket);
+        });
 
         return new InviteGroupOutcome(
                 InviteMembersResultVO.builder()
@@ -676,32 +720,39 @@ public class ConversationService {
         if (!approve) {
             List<Long> adminIds = listAdminAndOwnerIds(convId);
             if (!adminIds.isEmpty()) {
-                pushHelper.pushAsync(adminIds, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+                WsPacket<ConvUpdatePayload> reviewPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                         .conversationId(convId)
                         .eventType("JOIN_REQUEST_REVIEWED")
                         .title(conv.getTitle())
                         .operatorNickname(operatorNick)
-                        .build()));
+                        .build());
+                TxAfterCommit.run(() -> pushHelper.pushAsync(adminIds, reviewPacket));
             }
             return null;
         }
 
         List<Long> currentIds = listMemberIds(convId);
-        if (!currentIds.contains(req.getInviteeId())) {
+        boolean addedNewMember = !currentIds.contains(req.getInviteeId());
+        if (addedNewMember) {
             addMember(convId, req.getInviteeId(), 1);
-            redisTemplate.delete(RedisKeys.conversationMembers(convId));
         }
 
         List<Long> notifyIds = new ArrayList<>(currentIds);
         if (!notifyIds.contains(req.getInviteeId())) {
             notifyIds.add(req.getInviteeId());
         }
-        pushHelper.pushAsync(notifyIds, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+        WsPacket<ConvUpdatePayload> joinedPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                 .conversationId(convId)
                 .eventType("MEMBERS_CHANGED")
                 .title(conv.getTitle())
                 .operatorNickname(operatorNick)
-                .build()));
+                .build());
+        TxAfterCommit.run(() -> {
+            if (addedNewMember) {
+                redisTemplate.delete(RedisKeys.conversationMembers(convId));
+            }
+            pushHelper.pushAsync(notifyIds, joinedPacket);
+        });
 
         String inviterNick = userService.getNicknameCached(req.getInviterId());
         String inviteeNick = userService.getNicknameCached(req.getInviteeId());
@@ -757,31 +808,31 @@ public class ConversationService {
                     });
         }
 
-        redisTemplate.delete(RedisKeys.conversationMembers(convId));
-        unreadService.removeMemberState(convId, targetUserId);
-
         String operatorNick = userService.getNicknameCached(operatorId);
         String targetNick = userService.getNicknameCached(targetUserId);
-        pushHelper.pushAsync(notifyMembers, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+        WsPacket<ConvUpdatePayload> removedPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                 .conversationId(convId)
                 .eventType("MEMBERS_CHANGED")
                 .title(conv.getTitle())
                 .operatorNickname(operatorNick)
-                .build()));
+                .build());
+        TxAfterCommit.run(() -> {
+            redisTemplate.delete(RedisKeys.conversationMembers(convId));
+            unreadService.removeMemberState(convId, targetUserId);
+            pushHelper.pushAsync(notifyMembers, removedPacket);
+        });
 
         return selfLeave ? (targetNick + " 退出了群聊") : (operatorNick + " 将 " + targetNick + " 移出了群聊");
     }
 
     /**
-     * 修改群名称并向全群推送 CONV_UPDATE
+     * 修改群名称并向全群推送 CONV_UPDATE（仅群主/群管理员可操作）
      */
     @Transactional(rollbackFor = Exception.class)
     public String renameGroup(Long operatorId, Long convId, String rawTitle) {
         requireGroupConversation(convId);
+        requireGroupAdminOrOwner(convId, operatorId, "仅群主或群管理员可修改群名称");
         List<Long> memberIds = listMemberIds(convId);
-        if (!memberIds.contains(operatorId)) {
-            throw new BizException(ErrorCode.FORBIDDEN, "你不是该群成员");
-        }
         String cleanTitle = rawTitle.trim();
         ImConversation update = new ImConversation();
         update.setId(convId);
@@ -789,12 +840,13 @@ public class ConversationService {
         conversationMapper.updateById(update);
 
         String operatorNick = userService.getNicknameCached(operatorId);
-        pushHelper.pushAsync(memberIds, WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
+        WsPacket<ConvUpdatePayload> renamePacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
                 .conversationId(convId)
                 .eventType("RENAMED")
                 .title(cleanTitle)
                 .operatorNickname(operatorNick)
-                .build()));
+                .build());
+        TxAfterCommit.run(() -> pushHelper.pushAsync(memberIds, renamePacket));
         return operatorNick + " 将群名称修改为「" + cleanTitle + "」";
     }
 

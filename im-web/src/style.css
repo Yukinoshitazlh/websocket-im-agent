@@ -7672,3 +7672,60 @@ html.is-window-inactive .liquid-bg {
     animation: none;
   }
 }
+
+/* 键盘无障碍焦点环与 E2EE 指纹核验浮层 */
+.voice-waveform:focus-visible,
+button:focus-visible,
+[role='button']:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent, #2f6bff) 75%, transparent);
+  outline-offset: 2px;
+}
+
+.e2ee-verify-popover {
+  width: 280px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.e2ee-verify-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.e2ee-verify-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.e2ee-fp-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.e2ee-fp-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.e2ee-fp-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  word-break: break-all;
+  color: var(--text-primary);
+}
+
+.e2ee-disable-btn {
+  margin-top: 2px;
+  width: 100%;
+}

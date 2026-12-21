@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
+import com.imagent.server.common.TxAfterCommit;
 import com.imagent.server.dto.PresenceSettingsVO;
 import com.imagent.server.dto.UpdatePresenceSettingsRequest;
 import com.imagent.server.entity.ImUser;
@@ -11,10 +12,13 @@ import com.imagent.server.entity.ImUserPresenceRule;
 import com.imagent.server.mapper.ImUserMapper;
 import com.imagent.server.mapper.ImUserPresenceRuleMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -36,6 +40,7 @@ import java.util.stream.Collectors;
  *
  * 当处于对会话内成员的隐身状态时，后端自动抑制自动已读回执与正在输入提示，仅在用户主动触发“手动标为已读”时上报已读水位。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PresenceService {
@@ -46,6 +51,7 @@ public class PresenceService {
     public static final String MODE_NONE = "NONE";
 
     private static final Set<String> VALID_MODES = Set.of(MODE_ALL, MODE_EXCEPT, MODE_ONLY, MODE_NONE);
+    private static final Duration POLICY_CACHE_TTL = Duration.ofMinutes(5);
 
     private final ImUserMapper userMapper;
     private final ImUserPresenceRuleMapper ruleMapper;
@@ -110,10 +116,16 @@ public class PresenceService {
         if (req.getOnlyUserIds() != null) {
             replaceRules(userId, MODE_ONLY, req.getOnlyUserIds());
         }
+        evictPolicyCache(userId);
+        TxAfterCommit.run(() -> evictPolicyCache(userId));
         return getPresenceSettings(userId);
     }
 
     public UserPresencePolicy loadPolicy(Long userId) {
+        UserPresencePolicy cached = readPolicyCache(userId);
+        if (cached != null) {
+            return cached;
+        }
         ImUser user = userMapper.selectById(userId);
         String mode = normalizeMode(user != null ? user.getPresenceMode() : MODE_ALL);
         List<ImUserPresenceRule> rules = ruleMapper.selectList(
@@ -127,7 +139,89 @@ public class PresenceService {
                 onlyIds.add(r.getTargetUserId());
             }
         }
-        return new UserPresencePolicy(mode, exceptIds, onlyIds);
+        UserPresencePolicy policy = new UserPresencePolicy(mode, exceptIds, onlyIds);
+        writePolicyCache(userId, policy);
+        return policy;
+    }
+
+    private UserPresencePolicy readPolicyCache(Long userId) {
+        if (userId == null || redisTemplate == null) {
+            return null;
+        }
+        try {
+            ValueOperations<String, String> ops = redisTemplate.opsForValue();
+            if (ops == null) {
+                return null;
+            }
+            String raw = ops.get(RedisKeys.userPresencePolicy(userId));
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            String[] parts = raw.split("\\|", -1);
+            if (parts.length < 3) {
+                return null;
+            }
+            String mode = normalizeMode(parts[0]);
+            if (!VALID_MODES.contains(mode)) {
+                return null;
+            }
+            return new UserPresencePolicy(mode, parseIdSet(parts[1]), parseIdSet(parts[2]));
+        } catch (Exception e) {
+            log.debug("读取在线隐私策略缓存失败，回源数据库: userId={}, err={}", userId, e.getMessage());
+            return null;
+        }
+    }
+
+    private void writePolicyCache(Long userId, UserPresencePolicy policy) {
+        if (userId == null || policy == null || redisTemplate == null) {
+            return;
+        }
+        try {
+            ValueOperations<String, String> ops = redisTemplate.opsForValue();
+            if (ops == null) {
+                return;
+            }
+            String encoded = policy.mode()
+                    + "|" + joinIdSet(policy.exceptUserIds())
+                    + "|" + joinIdSet(policy.onlyUserIds());
+            ops.set(RedisKeys.userPresencePolicy(userId), encoded, POLICY_CACHE_TTL);
+        } catch (Exception e) {
+            log.debug("写入在线隐私策略缓存失败（已忽略）: userId={}, err={}", userId, e.getMessage());
+        }
+    }
+
+    private void evictPolicyCache(Long userId) {
+        if (userId == null || redisTemplate == null) {
+            return;
+        }
+        try {
+            redisTemplate.delete(RedisKeys.userPresencePolicy(userId));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String joinIdSet(Set<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return "";
+        }
+        return ids.stream().map(String::valueOf).collect(Collectors.joining(","));
+    }
+
+    private static Set<Long> parseIdSet(String csv) {
+        Set<Long> set = new LinkedHashSet<>();
+        if (csv == null || csv.isBlank()) {
+            return set;
+        }
+        for (String token : csv.split(",")) {
+            String t = token.trim();
+            if (!t.isEmpty()) {
+                try {
+                    set.add(Long.valueOf(t));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return set;
     }
 
     /**

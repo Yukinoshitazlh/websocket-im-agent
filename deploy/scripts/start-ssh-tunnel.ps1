@@ -43,12 +43,12 @@ Write-Host ""
 if (Test-LocalPort $HttpPort) {
   Write-Host "[OK] im-server  (127.0.0.1:$HttpPort) 运行中" -ForegroundColor Green
 } else {
-  Write-Host "[WARN] im-server  (127.0.0.1:$HttpPort) 尚未启动 — 请在 IDEA 中启动 ImServerApplication" -ForegroundColor Yellow
+  Write-Host "[WARN] im-server  (127.0.0.1:$HttpPort) 尚未启动 — 请在 IDEA 中启动 ServerApplication" -ForegroundColor Yellow
 }
 if (Test-LocalPort $WsPort) {
   Write-Host "[OK] im-gateway (127.0.0.1:$WsPort) 运行中" -ForegroundColor Green
 } else {
-  Write-Host "[WARN] im-gateway (127.0.0.1:$WsPort) 尚未启动 — 请在 IDEA 中启动 ImGatewayApplication" -ForegroundColor Yellow
+  Write-Host "[WARN] im-gateway (127.0.0.1:$WsPort) 尚未启动 — 请在 IDEA 中启动 GatewayApplication" -ForegroundColor Yellow
 }
 
 # 启动本地统一代理

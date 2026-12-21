@@ -4,7 +4,11 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.imagent.server.entity.ImConversationMember;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
+
+import java.util.List;
+import java.util.Map;
 
 @Mapper
 public interface ImConversationMemberMapper extends BaseMapper<ImConversationMember> {
@@ -49,4 +53,16 @@ public interface ImConversationMemberMapper extends BaseMapper<ImConversationMem
     int hideAndClearForMember(@Param("convId") Long convId,
                               @Param("userId") Long userId,
                               @Param("seq") Long seq);
+
+    /**
+     * 批量按会话统计成员人数（替代拉取全量成员行在内存计数）
+     */
+    @Select("<script>" +
+            "SELECT conversation_id AS conversationId, COUNT(*) AS cnt " +
+            "FROM im_conversation_member " +
+            "WHERE conversation_id IN " +
+            "<foreach collection='convIds' item='cid' open='(' separator=',' close=')'>#{cid}</foreach> " +
+            "GROUP BY conversation_id" +
+            "</script>")
+    List<Map<String, Object>> countMembersByConvIds(@Param("convIds") List<Long> convIds);
 }

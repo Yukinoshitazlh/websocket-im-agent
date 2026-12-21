@@ -22,4 +22,20 @@ public interface AgentTaskMapper extends BaseMapper<AgentTaskEntity> {
     @Update("UPDATE im_agent_task SET status = 'RUNNING', current_step = #{step}, checkpoint_state = NULL, updated_at = NOW(3) "
             + "WHERE id = #{taskId} AND status = 'WAITING_APPROVAL'")
     int claimWaitingTaskForResume(@Param("taskId") Long taskId, @Param("step") int step);
+
+    /**
+     * 终态落盘并强制清空 checkpoint_state，避免敏感上下文长期滞留数据库
+     */
+    @Update("UPDATE im_agent_task SET status = #{status}, reply_msg_id = #{replyMsgId}, "
+            + "ttft_ms = #{ttftMs}, total_ms = #{totalMs}, prompt_tokens = #{promptTokens}, "
+            + "completion_tokens = #{completionTokens}, error_msg = #{errorMsg}, "
+            + "checkpoint_state = NULL, updated_at = NOW(3) WHERE id = #{taskId}")
+    int finalizeTaskAndClearCheckpoint(@Param("taskId") Long taskId,
+                                       @Param("status") String status,
+                                       @Param("replyMsgId") Long replyMsgId,
+                                       @Param("ttftMs") Integer ttftMs,
+                                       @Param("totalMs") Integer totalMs,
+                                       @Param("promptTokens") Integer promptTokens,
+                                       @Param("completionTokens") Integer completionTokens,
+                                       @Param("errorMsg") String errorMsg);
 }

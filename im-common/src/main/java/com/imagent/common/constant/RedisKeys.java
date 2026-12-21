@@ -173,6 +173,11 @@ public final class RedisKeys {
         return "im:auth:login-fail:" + account;
     }
 
+    /** 用户在线状态隐私策略缓存：im:presence:policy:{userId} */
+    public static String userPresencePolicy(Long userId) {
+        return "im:presence:policy:" + userId;
+    }
+
     /** 认证接口 IP 维度固定窗口限流：im:rl:ip:{action}:{ip} */
     public static String ipRateLimit(String action, String ip) {
         return "im:rl:ip:" + action + ":" + ip;

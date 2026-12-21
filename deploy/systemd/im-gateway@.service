@@ -13,8 +13,14 @@ EnvironmentFile=/etc/pulseim/pulseim.env
 EnvironmentFile=-/etc/pulseim/gateway-%i.env
 ExecStart=/usr/bin/java -Xms256m -Xmx512m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError \
   -Dspring.profiles.active=prod \
+  -Dspring.config.import= \
   -Dlogging.file.path=/var/log/pulseim \
   -jar /opt/pulseim/current/im-gateway.jar
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/log/pulseim
 Restart=always
 RestartSec=5
 TimeoutStopSec=30

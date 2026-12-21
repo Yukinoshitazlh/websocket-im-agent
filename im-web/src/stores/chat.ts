@@ -75,6 +75,7 @@ import {
   persistSecureRefreshToken,
   readStoredToken,
   readStoredUserRaw,
+  resolveApiUrl,
   resolveDefaultWsUrl,
   saveServerEndpoints,
   syncDesktopUnreadCount
@@ -2147,6 +2148,25 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     logout: (reason) => {
+      const prevToken = get().token;
+      // 登出前尽力解绑当前浏览器的 Web Push 订阅，防止同机换号后仍收到上一个账号的离线推送
+      if (prevToken && !isTauriRuntime() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        void navigator.serviceWorker.getRegistration().then(async (reg) => {
+          const sub = await reg?.pushManager?.getSubscription();
+          if (sub) {
+            const endpoint = sub.endpoint;
+            await sub.unsubscribe().catch(() => {});
+            await fetch(resolveApiUrl('/api/push/unsubscribe'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + prevToken
+              },
+              body: JSON.stringify({ endpoint })
+            }).catch(() => {});
+          }
+        }).catch(() => {});
+      }
       sessionEpoch++;
       missedPongs = 0;
       lastContactsLoadedAt = 0;

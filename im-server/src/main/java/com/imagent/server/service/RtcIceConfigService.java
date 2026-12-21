@@ -23,6 +23,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * WebRTC ICE（STUN / TURN）动态配置聚合与临时凭证签发服务：
@@ -34,9 +35,13 @@ import java.util.Set;
 @Service
 public class RtcIceConfigService {
 
+    private static final long MAX_STALE_FALLBACK_MS = 5L * 60_000L;
+
     private final RtcProperties properties;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
+    private final ReentrantLock meteredLock = new ReentrantLock();
+    private final ReentrantLock cloudflareLock = new ReentrantLock();
 
     private volatile CachedServers meteredCache;
     private volatile CachedServers cloudflareCache;
@@ -44,6 +49,10 @@ public class RtcIceConfigService {
     private record CachedServers(List<IceServerItem> items, long expireAtMs) {
         boolean isValid(long nowMs) {
             return items != null && !items.isEmpty() && nowMs < expireAtMs;
+        }
+
+        boolean isUsableFallback(long nowMs) {
+            return items != null && !items.isEmpty() && nowMs < expireAtMs + MAX_STALE_FALLBACK_MS;
         }
     }
 
@@ -151,7 +160,13 @@ public class RtcIceConfigService {
         if (cached != null && cached.isValid(now)) {
             return cached.items();
         }
+        meteredLock.lock();
         try {
+            now = System.currentTimeMillis();
+            cached = meteredCache;
+            if (cached != null && cached.isValid(now)) {
+                return cached.items();
+            }
             HttpRequest req = HttpRequest.newBuilder(URI.create(endpoint))
                     .timeout(Duration.ofSeconds(4))
                     .GET()
@@ -169,8 +184,10 @@ public class RtcIceConfigService {
             }
         } catch (Exception e) {
             log.warn("拉取 Metered TURN 凭证异常（已降级使用 STUN）: {}", e.getMessage());
+        } finally {
+            meteredLock.unlock();
         }
-        return cached != null && cached.items() != null ? cached.items() : List.of();
+        return cached != null && cached.isUsableFallback(System.currentTimeMillis()) ? cached.items() : List.of();
     }
 
     private List<IceServerItem> fetchCloudflareServers() {
@@ -179,7 +196,13 @@ public class RtcIceConfigService {
         if (cached != null && cached.isValid(now)) {
             return cached.items();
         }
+        cloudflareLock.lock();
         try {
+            now = System.currentTimeMillis();
+            cached = cloudflareCache;
+            if (cached != null && cached.isValid(now)) {
+                return cached.items();
+            }
             int ttl = Math.max(300, Math.min(properties.getCloudflareTtlSeconds(), 86400));
             String url = "https://rtc.live.cloudflare.com/v1/turn/keys/"
                     + properties.getCloudflareTurnKeyId().trim()
@@ -203,8 +226,10 @@ public class RtcIceConfigService {
             }
         } catch (Exception e) {
             log.warn("拉取 Cloudflare Calls TURN 凭证异常（已降级使用 STUN）: {}", e.getMessage());
+        } finally {
+            cloudflareLock.unlock();
         }
-        return cached != null && cached.items() != null ? cached.items() : List.of();
+        return cached != null && cached.isUsableFallback(System.currentTimeMillis()) ? cached.items() : List.of();
     }
 
     List<IceServerItem> parseIceServersJson(String rawJson) {

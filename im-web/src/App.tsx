@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -81,26 +83,34 @@ import {
 } from './utils/runtime';
 import { AuthView } from './components/AuthView';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
-import { DevicesModal } from './components/DevicesModal';
-import { FloatingPopoutManager, type FloatingWindowItem } from './components/FloatingPopoutManager';
+import type { FloatingWindowItem } from './components/FloatingPopoutManager';
 import { NavRail } from './components/NavRail';
 import { PearlGlassDock } from './components/PearlGlassDock';
 import { openCallPopupWindow, RtcCallModal, type OutgoingCallRequest } from './components/RtcCallModal';
 import { SidebarRail, type PopoutDropPosition } from './components/SidebarRail';
-import { ContactsPanel } from './components/ContactsPanel';
 import { MessageItem } from './components/MessageItem';
 import { AgentStreamCard } from './components/AgentStreamCard';
 import { ApprovalCard } from './components/ApprovalCard';
-import { InspectorDrawer, type DrawerTab } from './components/InspectorDrawer';
-import { GroupModal } from './components/GroupModal';
-import { ReadDetailModal } from './components/ReadDetailModal';
-import { ForwardModal } from './components/ForwardModal';
-import { BundleViewerModal } from './components/BundleViewerModal';
-import { ProfileModal } from './components/ProfileModal';
-import { PresenceModal } from './components/PresenceModal';
+import type { DrawerTab } from './components/InspectorDrawer';
 import { StealthHeaderBanner } from './components/StealthHeaderBanner';
 import { UserAvatar } from './components/UserAvatar';
 import { VoiceRecorderButton } from './components/VoiceRecorderButton';
+
+// 路由/弹窗级代码分割：按需懒加载重型业务面板与弹窗，大幅降低首屏 JS 体积与解析耗时
+const DevicesModal = lazy(() => import('./components/DevicesModal').then((m) => ({ default: m.DevicesModal })));
+const FloatingPopoutManager = lazy(() =>
+  import('./components/FloatingPopoutManager').then((m) => ({ default: m.FloatingPopoutManager }))
+);
+const ContactsPanel = lazy(() => import('./components/ContactsPanel').then((m) => ({ default: m.ContactsPanel })));
+const InspectorDrawer = lazy(() => import('./components/InspectorDrawer').then((m) => ({ default: m.InspectorDrawer })));
+const GroupModal = lazy(() => import('./components/GroupModal').then((m) => ({ default: m.GroupModal })));
+const ReadDetailModal = lazy(() => import('./components/ReadDetailModal').then((m) => ({ default: m.ReadDetailModal })));
+const ForwardModal = lazy(() => import('./components/ForwardModal').then((m) => ({ default: m.ForwardModal })));
+const BundleViewerModal = lazy(() =>
+  import('./components/BundleViewerModal').then((m) => ({ default: m.BundleViewerModal }))
+);
+const ProfileModal = lazy(() => import('./components/ProfileModal').then((m) => ({ default: m.ProfileModal })));
+const PresenceModal = lazy(() => import('./components/PresenceModal').then((m) => ({ default: m.PresenceModal })));
 
 interface MentionOption {
   id: string;
@@ -224,6 +234,7 @@ function WorkbenchShell() {
   const agentStreams = useChatStore((s) => s.agentStreams);
   const approvalCards = useChatStore((s) => s.approvalCards);
   const e2eeEnabledConvs = useChatStore((s) => s.e2eeEnabledConvs);
+  const myE2eeFingerprint = useChatStore((s) => s.myE2eeFingerprint);
   const peerE2eeKeys = useChatStore((s) => s.peerE2eeKeys);
   const uploadProgress = useChatStore((s) => s.uploadProgress);
 
@@ -1503,7 +1514,9 @@ function WorkbenchShell() {
                 className={`nav-panel-item${navTab === 'contacts' ? '' : ' is-hidden'}`}
                 aria-hidden={navTab !== 'contacts'}
               >
-                <ContactsPanel />
+                <Suspense fallback={null}>
+                  <ContactsPanel />
+                </Suspense>
               </div>
             ) : null}
           </div>
@@ -1626,23 +1639,61 @@ function WorkbenchShell() {
                     >
                       {activeConversation.type === 1 && activeConversation.peerUserId ? (
                         <>
-                          <Tooltip
-                            content={
-                              isE2eeActive
-                                ? '已开启端到端私密加密（点击关闭）'
-                                : '开启单聊端到端私密加密（仅双方设备可解密）'
-                            }
-                          >
-                            <button
-                              type="button"
-                              data-dock-item
-                              className={`pearl-dock-icon-btn${isE2eeActive ? ' active' : ''}`}
-                              aria-label={isE2eeActive ? '关闭端到端加密' : '开启端到端加密'}
-                              onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
-                            >
-                              {isE2eeActive ? <Lock size={15} /> : <LockOpen size={15} />}
-                            </button>
-                          </Tooltip>
+                          {isE2eeActive ? (
+                            <Popover>
+                              <Tooltip content="端到端加密已开启（点击核对双方指纹或关闭）">
+                                <PopoverTrigger asChild>
+                                  <button
+                                    type="button"
+                                    data-dock-item
+                                    className="pearl-dock-icon-btn active"
+                                    aria-label="端到端加密已开启，核对指纹或关闭"
+                                  >
+                                    <Lock size={15} />
+                                  </button>
+                                </PopoverTrigger>
+                              </Tooltip>
+                              <PopoverContent align="end" sideOffset={10} className="e2ee-verify-popover">
+                                <div className="e2ee-verify-title">
+                                  <Lock size={14} /> 端到端私密加密已生效
+                                </div>
+                                <div className="e2ee-verify-desc">
+                                  消息在双方设备本地采用 ECDH-P256 + AES-256-GCM 加密，服务端与 AI 均不可见。请线下核对双方安全指纹以防中间人篡改：
+                                </div>
+                                <div className="e2ee-fp-row">
+                                  <span className="e2ee-fp-label">本机指纹</span>
+                                  <code className="e2ee-fp-code">{myE2eeFingerprint || '初始化中...'}</code>
+                                </div>
+                                <div className="e2ee-fp-row">
+                                  <span className="e2ee-fp-label">对方指纹</span>
+                                  <code className="e2ee-fp-code">
+                                    {peerE2eeKeys[activeConversation.peerUserId]?.fingerprint || '待获取'}
+                                  </code>
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="e2ee-disable-btn"
+                                  onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
+                                >
+                                  关闭本会话端到端加密
+                                </Button>
+                              </PopoverContent>
+                            </Popover>
+                          ) : (
+                            <Tooltip content="开启单聊端到端私密加密（仅双方设备可解密）">
+                              <button
+                                type="button"
+                                data-dock-item
+                                className="pearl-dock-icon-btn"
+                                aria-label="开启端到端加密"
+                                onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
+                              >
+                                <LockOpen size={15} />
+                              </button>
+                            </Tooltip>
+                          )}
                           <Tooltip content="发起 1v1 语音通话">
                             <button
                               type="button"
@@ -2461,51 +2512,59 @@ function WorkbenchShell() {
           {/* 右侧抽屉（保留最新液态玻璃内容，弹出与关闭动效 1:1 还原 v2.3 drawer 过渡） */}
           {inspectorMounted ? (
             <div className={`inspector-drawer-shell${inspectorVisible ? ' is-open' : ''}`}>
-              <InspectorDrawer
-                requestedTab={inspectorTabReq}
-                requestNonce={inspectorReqNonce}
-                onJumpToSeq={(seq) => void jumpToSeq(seq)}
-                onOpenGroupModal={() => setShowGroupModal(true)}
-                onEnterMultiSelect={() => enterMultiSelect()}
-                onClose={() => setShowInspector(false)}
-              />
+              <Suspense fallback={null}>
+                <InspectorDrawer
+                  requestedTab={inspectorTabReq}
+                  requestNonce={inspectorReqNonce}
+                  onJumpToSeq={(seq) => void jumpToSeq(seq)}
+                  onOpenGroupModal={() => setShowGroupModal(true)}
+                  onEnterMultiSelect={() => enterMultiSelect()}
+                  onClose={() => setShowInspector(false)}
+                />
+              </Suspense>
             </div>
           ) : null}
         </div>
       )}
 
       {/* Web 端多会话悬浮小窗与右下角最小化胶囊坞（Tauri 桌面端自动走原生系统独立子窗） */}
-      {token && currentUser && !isDesktop ? (
-        <FloatingPopoutManager
-          windows={floatingWindows}
-          onFocus={handleFocusFloating}
-          onMove={handleMoveFloating}
-          onResize={handleResizeFloating}
-          onTogglePin={handleTogglePinFloating}
-          onMinimize={handleMinimizeFloating}
-          onRestore={handleRestoreFloating}
-          onClose={handleCloseFloating}
-          onStartCall={(conv, callType) => {
-            if (!conv.peerUserId) return;
-            startRtcCall({
-              conversationId: conv.id,
-              peerUserId: conv.peerUserId,
-              peerNickname: conv.title,
-              peerAvatar: conv.peerAvatar || undefined,
-              callType
-            });
-          }}
-        />
+      {token && currentUser && !isDesktop && floatingWindows.length > 0 ? (
+        <Suspense fallback={null}>
+          <FloatingPopoutManager
+            windows={floatingWindows}
+            onFocus={handleFocusFloating}
+            onMove={handleMoveFloating}
+            onResize={handleResizeFloating}
+            onTogglePin={handleTogglePinFloating}
+            onMinimize={handleMinimizeFloating}
+            onRestore={handleRestoreFloating}
+            onClose={handleCloseFloating}
+            onStartCall={(conv, callType) => {
+              if (!conv.peerUserId) return;
+              startRtcCall({
+                conversationId: conv.id,
+                peerUserId: conv.peerUserId,
+                peerNickname: conv.title,
+                peerAvatar: conv.peerAvatar || undefined,
+                callType
+              });
+            }}
+          />
+        </Suspense>
       ) : null}
 
-      {/* 全部业务弹窗 */}
-      <GroupModal open={showGroupModal} onClose={() => setShowGroupModal(false)} />
-      <ProfileModal profile={viewingProfile} onClose={() => setViewingProfile(null)} />
-      <PresenceModal open={showPresenceModal} onClose={() => setShowPresenceModal(false)} />
-      <DevicesModal open={showDevicesModal} onClose={() => setShowDevicesModal(false)} />
-      <ReadDetailModal message={readDetailMsg} members={activeMembers} onClose={() => setReadDetailMsg(null)} />
-      <ForwardModal open={showForwardModal} onClose={() => setShowForwardModal(false)} />
-      <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} />
+      {/* 全部业务弹窗（按需懒加载） */}
+      <Suspense fallback={null}>
+        {showGroupModal ? <GroupModal open={showGroupModal} onClose={() => setShowGroupModal(false)} /> : null}
+        {viewingProfile ? <ProfileModal profile={viewingProfile} onClose={() => setViewingProfile(null)} /> : null}
+        {showPresenceModal ? <PresenceModal open={showPresenceModal} onClose={() => setShowPresenceModal(false)} /> : null}
+        {showDevicesModal ? <DevicesModal open={showDevicesModal} onClose={() => setShowDevicesModal(false)} /> : null}
+        {readDetailMsg ? (
+          <ReadDetailModal message={readDetailMsg} members={activeMembers} onClose={() => setReadDetailMsg(null)} />
+        ) : null}
+        {showForwardModal ? <ForwardModal open={showForwardModal} onClose={() => setShowForwardModal(false)} /> : null}
+        {viewingBundle ? <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} /> : null}
+      </Suspense>
       <RtcCallModal
         outgoingRequest={outgoingCall}
         onClearOutgoing={clearOutgoingCall}

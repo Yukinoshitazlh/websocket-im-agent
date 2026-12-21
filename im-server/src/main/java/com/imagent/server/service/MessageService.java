@@ -19,6 +19,7 @@ import com.imagent.common.protocol.payload.ReadReceiptPayload;
 import com.imagent.common.protocol.payload.RtcSignalPayload;
 import com.imagent.common.protocol.payload.ServerAckPayload;
 import com.imagent.common.protocol.payload.TypingPayload;
+import com.imagent.server.common.TxAfterCommit;
 import com.imagent.server.dto.ConversationVO;
 import com.imagent.server.dto.GlobalSearchVO;
 import com.imagent.server.dto.InternalAgentReplyRequest;
@@ -255,15 +256,16 @@ public class MessageService {
                             .eq(ImMessage::getStatus, 1)
                             .orderByDesc(ImMessage::getCreatedAt)
                             .last("LIMIT 600"));
-            Map<Long, Long> clearedCache = new HashMap<>();
+            // 一次批量拉取当前用户在各会话的清空历史水位，消除 N+1 查询，并缓存解密明文避免命中后二次解密
+            Map<Long, Long> clearedCache = conversationService.batchGetClearedBeforeSeq(userId, convIds);
+            Map<Long, String> decryptedCache = new HashMap<>();
             Set<Long> senderIds = new HashSet<>();
             List<ImMessage> filtered = new ArrayList<>();
             for (ImMessage m : recent) {
                 if (MessageCryptoService.MSG_TYPE_E2EE.equals(m.getMsgType())) {
                     continue;
                 }
-                long cleared = clearedCache.computeIfAbsent(
-                        m.getConversationId(), cid -> conversationService.getClearedBeforeSeq(cid, userId));
+                long cleared = clearedCache.getOrDefault(m.getConversationId(), 0L);
                 if (cleared > 0 && m.getSeq() <= cleared) {
                     continue;
                 }
@@ -274,6 +276,7 @@ public class MessageService {
                 if (plain.toLowerCase().contains(kwLower)
                         || (isMediaFile && extraStr.toLowerCase().contains(kwLower))) {
                     filtered.add(m);
+                    decryptedCache.put(m.getId(), plain);
                     senderIds.add(m.getSenderId());
                 }
             }
@@ -286,7 +289,7 @@ public class MessageService {
             for (ImMessage m : filtered) {
                 ConversationVO conv = convMap.get(m.getConversationId());
                 ImUser sender = userMap.get(m.getSenderId());
-                String plain = decryptFromStorage(m.getMsgType(), m.getContent(), m.getConversationId());
+                String plain = decryptedCache.getOrDefault(m.getId(), "");
                 GlobalSearchVO.GlobalMessageHit hit = GlobalSearchVO.GlobalMessageHit.builder()
                         .id(String.valueOf(m.getId()))
                         .conversationId(String.valueOf(m.getConversationId()))
@@ -692,9 +695,12 @@ public class MessageService {
         messageMapper.updateById(update);
 
         String operatorNickname = userService.getNicknameCached(userId);
-        // 若撤回的是会话最后一条消息，同步刷新会话列表预览，不残留被撤回原文
+        // 若撤回的是会话最后一条消息，同步刷新会话列表预览；若该消息处于置顶状态，同步取消置顶
         conversationMapper.updatePreviewIfLastMessage(
                 msg.getConversationId(), msgId, operatorNickname + " 撤回了一条消息");
+        if (collabService != null) {
+            collabService.removePinOnRecall(msg.getConversationId(), msgId, userId);
+        }
         List<Long> memberIds = conversationService.listMemberIds(msg.getConversationId());
         MsgRecallPayload recallPayload = MsgRecallPayload.builder()
                 .conversationId(msg.getConversationId())
@@ -1060,11 +1066,11 @@ public class MessageService {
                 .createdAt(System.currentTimeMillis())
                 .build();
 
-        pushDispatchExecutor.execute(() -> {
+        TxAfterCommit.run(() -> pushDispatchExecutor.execute(() -> {
             unreadService.incrementUnreadForMembers(convId, AgentBridgeService.AI_ASSISTANT_USER_ID, memberIds);
             dispatchPushToMembers(memberIds, WsPacket.of(WsPacketType.CHAT_PUSH, pushPayload),
                     "群日程提醒", reminder.getTitle(), convId, AgentBridgeService.AI_ASSISTANT_USER_ID);
-        });
+        }));
     }
 
     private String buildPreview(String msgType, String content) {
@@ -1304,7 +1310,7 @@ public class MessageService {
     }
 
     private String resignExtraLocalUrls(String extra) {
-        if (fileSignService == null || extra == null || extra.isBlank() || !extra.contains("/uploads/")) {
+        if ((fileSignService == null && fileStorageService == null) || extra == null || extra.isBlank()) {
             return extra;
         }
         try {
@@ -1314,20 +1320,20 @@ public class MessageService {
             }
             ObjectNode obj = (ObjectNode) node;
             boolean changed = false;
-            if (obj.hasNonNull("url") && obj.get("url").isTextual()) {
-                String u = obj.get("url").asText().trim();
-                String cleanPath = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
-                if (cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
-                    obj.put("url", fileSignService.signLocalUrl(cleanPath));
-                    changed = true;
-                }
-            }
-            if (obj.hasNonNull("thumbnailUrl") && obj.get("thumbnailUrl").isTextual()) {
-                String t = obj.get("thumbnailUrl").asText().trim();
-                String cleanPath = t.contains("?") ? t.substring(0, t.indexOf('?')) : t;
-                if (cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
-                    obj.put("thumbnailUrl", fileSignService.signLocalUrl(cleanPath));
-                    changed = true;
+            for (String field : List.of("url", "thumbnailUrl")) {
+                if (obj.hasNonNull(field) && obj.get(field).isTextual()) {
+                    String u = obj.get(field).asText().trim();
+                    String cleanPath = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
+                    if (fileSignService != null && cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+                        obj.put(field, fileSignService.signLocalUrl(cleanPath));
+                        changed = true;
+                    } else if (fileStorageService != null && (u.startsWith("http://") || u.startsWith("https://"))) {
+                        String resigned = fileStorageService.resignMinioUrlIfNeeded(u);
+                        if (resigned != null && !resigned.equals(u)) {
+                            obj.put(field, resigned);
+                            changed = true;
+                        }
+                    }
                 }
             }
             return changed ? objectMapper.writeValueAsString(obj) : extra;

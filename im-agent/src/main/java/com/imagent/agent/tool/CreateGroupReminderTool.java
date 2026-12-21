@@ -2,6 +2,7 @@ package com.imagent.agent.tool;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.imagent.agent.engine.AgentTool;
 import com.imagent.agent.engine.AgentToolContext;
 import com.imagent.agent.entity.GroupReminderEntity;
@@ -20,17 +21,20 @@ import java.util.regex.Pattern;
 
 /**
  * 群聊提醒创建工具（写操作工具，requiresApproval = true）
- * 审批同意后写入 MySQL im_group_reminder，并同步加入 Redis ZSet 延迟队列（score = 触发时间戳 ms），
- * 到点后由 im-server 调度器自动向全群推送日程提醒卡片。
+ * 统一使用 Asia/Shanghai 时区（与 MySQL serverTimezone 保持一致），并在审批前规范化 remindTime，
+ * 确保审批卡片展示时间与审批通过后实际落库/触发时间完全一致。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class CreateGroupReminderTool implements AgentTool {
 
+    public static final ZoneId BIZ_ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter FMT_MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final Pattern RELATIVE_SEC = Pattern.compile("(\\d+)\\s*秒后");
     private static final Pattern RELATIVE_MIN = Pattern.compile("(\\d+)\\s*分钟后");
+    private static final Pattern RELATIVE_HOUR = Pattern.compile("(\\d+)\\s*小时后");
 
     private final GroupReminderMapper groupReminderMapper;
     private final StringRedisTemplate redisTemplate;
@@ -54,7 +58,7 @@ public class CreateGroupReminderTool implements AgentTool {
                   "properties": {
                     "title": { "type": "string", "description": "提醒标题，如：项目周会提醒" },
                     "content": { "type": "string", "description": "提醒详情内容" },
-                    "remindTime": { "type": "string", "description": "计划提醒时间，支持 yyyy-MM-dd HH:mm:ss 或相对时间如 15秒后 / 1分钟后" }
+                    "remindTime": { "type": "string", "description": "计划提醒时间，支持 yyyy-MM-dd HH:mm:ss、yyyy-MM-dd HH:mm 或相对时间如 15秒后 / 10分钟后 / 2小时后" }
                   },
                   "required": ["title", "content"]
                 }
@@ -66,12 +70,31 @@ public class CreateGroupReminderTool implements AgentTool {
         return true;
     }
 
+    /**
+     * 在创建审批单前将相对时间/非标准时间规范化为明确的 yyyy-MM-dd HH:mm:ss，保证审批所见即执行所得
+     */
+    public String normalizeArgumentsJson(String argumentsJson) {
+        try {
+            JsonNode parsed = (argumentsJson == null || argumentsJson.isBlank())
+                    ? objectMapper.createObjectNode()
+                    : objectMapper.readTree(argumentsJson);
+            ObjectNode obj = parsed.isObject() ? (ObjectNode) parsed.deepCopy() : objectMapper.createObjectNode();
+            String rawTime = obj.hasNonNull("remindTime") ? obj.get("remindTime").asText("").trim() : "";
+            LocalDateTime resolved = rawTime.isEmpty() ? defaultRemindTime() : parseTimeGracefully(rawTime);
+            obj.put("remindTime", resolved.format(FMT));
+            return objectMapper.writeValueAsString(obj);
+        } catch (Exception e) {
+            return argumentsJson == null || argumentsJson.isBlank() ? "{}" : argumentsJson;
+        }
+    }
+
     public String buildApprovalSummary(String argumentsJson) {
         try {
             JsonNode node = objectMapper.readTree(argumentsJson);
             String title = node.path("title").asText("群聊日程提醒");
-            String remindTime = node.path("remindTime").asText(defaultRemindTime().format(FMT));
-            return String.format("将于 %s 发送提醒：「%s」", remindTime, title);
+            String rawTime = node.path("remindTime").asText("").trim();
+            LocalDateTime resolved = rawTime.isEmpty() ? defaultRemindTime() : parseTimeGracefully(rawTime);
+            return String.format("将于 %s 发送提醒：「%s」", resolved.format(FMT), title);
         } catch (Exception e) {
             return "创建群聊日程提醒";
         }
@@ -105,8 +128,8 @@ public class CreateGroupReminderTool implements AgentTool {
         entity.setStatus("PENDING");
         groupReminderMapper.insert(entity);
 
-        // 写入 Redis ZSet 延迟队列（score = 计划触发毫秒时间戳），到点由 im-server 自动弹出广播
-        long triggerEpochMs = remindAt.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        // 统一按 Asia/Shanghai 换算触发时间戳（与 MySQL DATETIME 语义严格一致）
+        long triggerEpochMs = remindAt.atZone(BIZ_ZONE).toInstant().toEpochMilli();
         redisTemplate.opsForZSet().add(RedisKeys.reminderDelayZSet(), String.valueOf(entity.getId()), triggerEpochMs);
         log.info("群提醒已落库并加入 Redis ZSet 延迟队列: reminderId={}, remindAt={}", entity.getId(), remindAt.format(FMT));
 
@@ -115,30 +138,44 @@ public class CreateGroupReminderTool implements AgentTool {
     }
 
     public static LocalDateTime resolveRelativeOrDefault(String text) {
+        LocalDateTime now = LocalDateTime.now(BIZ_ZONE).withNano(0);
         if (text != null) {
             Matcher sm = RELATIVE_SEC.matcher(text);
             if (sm.find()) {
                 long sec = Math.max(5L, Math.min(3600L, Long.parseLong(sm.group(1))));
-                return LocalDateTime.now().plusSeconds(sec).withNano(0);
+                return now.plusSeconds(sec);
             }
             Matcher mm = RELATIVE_MIN.matcher(text);
             if (mm.find()) {
                 long min = Math.max(1L, Math.min(1440L, Long.parseLong(mm.group(1))));
-                return LocalDateTime.now().plusMinutes(min).withNano(0);
+                return now.plusMinutes(min);
+            }
+            Matcher hm = RELATIVE_HOUR.matcher(text);
+            if (hm.find()) {
+                long hours = Math.max(1L, Math.min(168L, Long.parseLong(hm.group(1))));
+                return now.plusHours(hours);
             }
         }
-        return LocalDateTime.now().plusDays(1).withHour(10).withMinute(0).withSecond(0).withNano(0);
+        return now.plusDays(1).withHour(10).withMinute(0).withSecond(0);
     }
 
     private LocalDateTime defaultRemindTime() {
-        return LocalDateTime.now().plusDays(1).withHour(10).withMinute(0).withSecond(0).withNano(0);
+        return LocalDateTime.now(BIZ_ZONE).plusDays(1).withHour(10).withMinute(0).withSecond(0).withNano(0);
     }
 
-    private LocalDateTime parseTimeGracefully(String raw) {
-        try {
-            return LocalDateTime.parse(raw, FMT);
-        } catch (Exception e) {
-            return resolveRelativeOrDefault(raw);
+    LocalDateTime parseTimeGracefully(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return defaultRemindTime();
         }
+        String trimmed = raw.trim().replace('T', ' ');
+        try {
+            return LocalDateTime.parse(trimmed, FMT);
+        } catch (Exception ignored) {
+        }
+        try {
+            return LocalDateTime.parse(trimmed, FMT_MINUTE);
+        } catch (Exception ignored) {
+        }
+        return resolveRelativeOrDefault(trimmed);
     }
 }

@@ -208,21 +208,20 @@ public class AgentBridgeService {
         task.setCompletionTokens(0);
         agentTaskMapper.insert(task);
 
-        UserLlmConfigService.ResolvedLlmConfig byok = userLlmConfigService.resolveActiveConfig(triggerUserId);
+        // 不再在持久化 MQ 消息中透传明文 customLlmApiKey（防止落盘队列/DLQ 泄露），
+        // 改为由 im-agent 在执行与审批恢复时通过鉴权内网接口按需拉取
+        boolean hasByok = userLlmConfigService.hasActiveByok(triggerUserId);
         AgentTaskEvent event = AgentTaskEvent.builder()
                 .taskId(task.getId())
                 .conversationId(conversationId)
                 .triggerUserId(triggerUserId)
                 .triggerMsgId(triggerMsgId)
                 .userPrompt(prompt)
-                .customLlmBaseUrl(byok != null ? byok.baseUrl() : null)
-                .customLlmApiKey(byok != null ? byok.apiKey() : null)
-                .customLlmModel(byok != null ? byok.model() : null)
                 .build();
 
         rabbitTemplate.convertAndSend(MqConstants.AGENT_EXCHANGE, MqConstants.AGENT_TASK_ROUTING_KEY, event);
         log.info("已异步投递 Agent 任务: taskId={}, convId={}, triggerUserId={}, byok={}",
-                task.getId(), conversationId, triggerUserId, byok != null);
+                task.getId(), conversationId, triggerUserId, hasByok);
         return task.getId();
     }
 
@@ -241,6 +240,10 @@ public class AgentBridgeService {
             throw new BizException(ErrorCode.FORBIDDEN, "无权中止该会话的 AI 任务");
         }
         redisTemplate.opsForValue().set(RedisKeys.agentCancelFlag(taskId), "1", CANCEL_FLAG_TTL);
+        // 若任务正处于 WAITING_APPROVAL，同步作废挂起中的审批单，避免取消后再点同意仍触发写操作
+        if ("WAITING_APPROVAL".equals(task.getStatus())) {
+            agentApprovalMapper.cancelPendingByTaskId(taskId, userId);
+        }
         AgentControlEvent ctrl = AgentControlEvent.builder()
                 .controlType("CANCEL")
                 .taskId(taskId)
