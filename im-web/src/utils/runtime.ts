@@ -167,10 +167,17 @@ export function resolveApiUrl(path: string): string {
 
 export function resolveAssetUrl(url?: string | null): string {
   if (!url) return '';
-  if (/^(https?:|data:|blob:)/i.test(url)) return url;
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  const compact = trimmed.replace(/[\u0000-\u001F\u007F\s]+/g, '');
+  if (/^(javascript:|vbscript:|data:text\/html)/i.test(compact)) {
+    return '';
+  }
+  if (/^(https?:|data:image\/|blob:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('//')) return '';
   const base = getConfiguredServerBaseUrl();
-  if (!base) return url;
-  return url.startsWith('/') ? `${base}${url}` : `${base}/${url}`;
+  if (!base) return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return trimmed.startsWith('/') ? `${base}${trimmed}` : `${base}/${trimmed}`;
 }
 
 export function deriveWsUrlFromServerBase(serverBase: string): string {
@@ -650,12 +657,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.1.7-web';
+  if (!isTauriRuntime()) return '4.1.8-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.1.7';
+    return '4.1.8';
   }
 }
 

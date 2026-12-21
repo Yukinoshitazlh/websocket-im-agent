@@ -20,14 +20,34 @@ const WS_HOST = process.env.WS_HOST || '127.0.0.1';
 const WS_PORT = Number(process.env.WS_PORT || 9001);
 
 const server = http.createServer((clientReq, clientRes) => {
-  if (clientReq.url === '/_tunnel_health') {
+  const reqUrl = clientReq.url || '/';
+  const pathname = reqUrl.split('?')[0];
+
+  if (pathname === '/_tunnel_health') {
     clientRes.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     clientRes.end(JSON.stringify({ ok: true, httpTarget: `${HTTP_HOST}:${HTTP_PORT}`, wsTarget: `${WS_HOST}:${WS_PORT}` }));
     return;
   }
 
+  // 严禁通过公网隧道暴露内部服务调用接口与 Actuator 端点
+  if (
+    pathname === '/internal' ||
+    pathname.startsWith('/internal/') ||
+    pathname === '/actuator' ||
+    pathname.startsWith('/actuator/')
+  ) {
+    clientRes.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+    clientRes.end(JSON.stringify({ code: 4030, message: 'Forbidden via public tunnel' }));
+    return;
+  }
+
   const headers = { ...clientReq.headers };
   const remoteIp = clientReq.socket.remoteAddress || '127.0.0.1';
+  const cfIp = typeof clientReq.headers['cf-connecting-ip'] === 'string'
+    ? clientReq.headers['cf-connecting-ip'].trim()
+    : '';
+  // 强制覆写 x-real-ip，防止客户端伪造请求头绕过后端 IP 限流
+  headers['x-real-ip'] = cfIp || remoteIp;
   headers['x-forwarded-for'] = headers['x-forwarded-for']
     ? `${headers['x-forwarded-for']}, ${remoteIp}`
     : remoteIp;

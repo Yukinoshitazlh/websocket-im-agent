@@ -63,6 +63,11 @@ public class MessageService {
 
     private static final Duration IDEMPOTENCY_TTL = Duration.ofMinutes(10);
     private static final long RECALL_WINDOW_SECONDS = 120L;
+    private static final int MAX_CLIENT_CONTENT_LENGTH = 20000;
+    private static final int MAX_CLIENT_EXTRA_LENGTH = 32768;
+    private static final Set<String> ALLOWED_CLIENT_MSG_TYPES = Set.of(
+            "TEXT", "IMAGE", "FILE", "AUDIO", "VIDEO", "FORWARD_BUNDLE", "E2EE_TEXT"
+    );
     private static final DateTimeFormatter REMIND_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final ImMessageMapper messageMapper;
@@ -84,6 +89,7 @@ public class MessageService {
     private final Executor pushDispatchExecutor;
     private MessageCryptoService messageCryptoService;
     private FileSignService fileSignService;
+    private FileStorageService fileStorageService;
     private WebPushService webPushService;
 
     public MessageService(ImMessageMapper messageMapper,
@@ -130,6 +136,11 @@ public class MessageService {
     @Autowired(required = false)
     public void setFileSignService(FileSignService fileSignService) {
         this.fileSignService = fileSignService;
+    }
+
+    @Autowired(required = false)
+    public void setFileStorageService(FileStorageService fileStorageService) {
+        this.fileStorageService = fileStorageService;
     }
 
     @Autowired(required = false)
@@ -190,7 +201,7 @@ public class MessageService {
             if (MessageCryptoService.MSG_TYPE_E2EE.equals(m.getMsgType())) {
                 continue;
             }
-            String plain = decryptFromStorage(m.getMsgType(), m.getContent());
+            String plain = decryptFromStorage(m.getMsgType(), m.getContent(), m.getConversationId());
             if (plain.toLowerCase().contains(kwLower)) {
                 matched.add(m);
                 if (matched.size() >= safeLimit) {
@@ -256,7 +267,7 @@ public class MessageService {
                 if (cleared > 0 && m.getSeq() <= cleared) {
                     continue;
                 }
-                String plain = decryptFromStorage(m.getMsgType(), m.getContent());
+                String plain = decryptFromStorage(m.getMsgType(), m.getContent(), m.getConversationId());
                 String extraStr = m.getExtra() == null ? "" : m.getExtra();
                 boolean isMediaFile = "FILE".equals(m.getMsgType()) || "IMAGE".equals(m.getMsgType())
                         || "AUDIO".equals(m.getMsgType()) || "VIDEO".equals(m.getMsgType());
@@ -275,7 +286,7 @@ public class MessageService {
             for (ImMessage m : filtered) {
                 ConversationVO conv = convMap.get(m.getConversationId());
                 ImUser sender = userMap.get(m.getSenderId());
-                String plain = decryptFromStorage(m.getMsgType(), m.getContent());
+                String plain = decryptFromStorage(m.getMsgType(), m.getContent(), m.getConversationId());
                 GlobalSearchVO.GlobalMessageHit hit = GlobalSearchVO.GlobalMessageHit.builder()
                         .id(String.valueOf(m.getId()))
                         .conversationId(String.valueOf(m.getConversationId()))
@@ -316,20 +327,20 @@ public class MessageService {
      * WebRTC 1v1 音视频通话与屏幕共享信令中继（强绑定 fromUserId，校验会话成员与好友关系）
      */
     public void relayRtcSignal(Long fromUserId, RtcSignalPayload payload) {
-        if (payload == null || payload.getToUserId() == null || payload.getSignalType() == null) {
+        if (payload == null || payload.getToUserId() == null || payload.getSignalType() == null
+                || payload.getConversationId() == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "RTC 信令参数不完整");
         }
         Long toUserId = payload.getToUserId();
         if (fromUserId.equals(toUserId)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不能给自己发起通话");
         }
-        if (payload.getConversationId() != null) {
-            List<Long> members = conversationService.listMemberIds(payload.getConversationId());
-            if (!members.contains(fromUserId) || !members.contains(toUserId)) {
-                throw new BizException(ErrorCode.FORBIDDEN, "无权在该会话发起音视频通话");
-            }
+        List<Long> members = conversationService.listMemberIds(payload.getConversationId());
+        if (!members.contains(fromUserId) || !members.contains(toUserId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "无权在该会话发起音视频通话");
         }
-        if ("OFFER".equalsIgnoreCase(payload.getSignalType()) && friendService != null) {
+        if (friendService != null && ("OFFER".equalsIgnoreCase(payload.getSignalType())
+                || "RENEGOTIATE".equalsIgnoreCase(payload.getSignalType()))) {
             friendService.assertCanDirectChat(fromUserId, toUserId);
         }
 
@@ -395,7 +406,7 @@ public class MessageService {
             meta.put("mediaType", "VIDEO".equalsIgnoreCase(payload.getMediaType()) ? "VIDEO" : "AUDIO");
             meta.put("createdAt", System.currentTimeMillis());
             meta.put("answeredAt", 0L);
-            redisTemplate.opsForValue().set(
+            redisTemplate.opsForValue().setIfAbsent(
                     RedisKeys.rtcCallSession(payload.getCallId()),
                     objectMapper.writeValueAsString(meta),
                     Duration.ofHours(4));
@@ -447,16 +458,21 @@ public class MessageService {
         if (raw == null || raw.isBlank()) {
             return;
         }
-        Boolean acquired = redisTemplate.opsForValue().setIfAbsent(
-                RedisKeys.rtcCallRecordLock(callId), "1", Duration.ofHours(24));
-        if (Boolean.FALSE.equals(acquired)) {
-            return;
-        }
         try {
             JsonNode meta = objectMapper.readTree(raw);
             Long convId = meta.path("conversationId").asLong(0L);
             Long callerId = meta.path("callerId").asLong(0L);
             Long calleeId = meta.path("calleeId").asLong(0L);
+            Long actorId = payload.getFromUserId();
+            if (actorId == null || (!actorId.equals(callerId) && !actorId.equals(calleeId))) {
+                log.warn("拦截非通话参与者的结束信令记账请求: callId={}, actorId={}", callId, actorId);
+                return;
+            }
+            Boolean acquired = redisTemplate.opsForValue().setIfAbsent(
+                    RedisKeys.rtcCallRecordLock(callId), "1", Duration.ofHours(24));
+            if (Boolean.FALSE.equals(acquired)) {
+                return;
+            }
             String mediaType = "VIDEO".equalsIgnoreCase(meta.path("mediaType").asText("AUDIO")) ? "VIDEO" : "AUDIO";
             long answeredAt = meta.path("answeredAt").asLong(0L);
             if (convId <= 0L || callerId <= 0L || calleeId <= 0L) {
@@ -508,7 +524,7 @@ public class MessageService {
             String extraJson = objectMapper.writeValueAsString(extraNode);
 
             String clientMsgId = "call-rec-" + callId;
-            String storedContent = encryptForStorage("CALL_RECORD", plainContent);
+            String storedContent = encryptForStorage("CALL_RECORD", plainContent, convId);
             String convPreview = "VIDEO".equals(mediaType) ? "[视频通话]" : "[语音通话]";
 
             ImMessage saved;
@@ -655,6 +671,9 @@ public class MessageService {
         if (!userId.equals(msg.getSenderId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "只能撤回自己发送的消息");
         }
+        if (!conversationService.isMember(msg.getConversationId(), userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "你已不在该会话中，无法撤回消息");
+        }
         if ("CALL_RECORD".equals(msg.getMsgType())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "通话记录消息不可撤回");
         }
@@ -673,6 +692,9 @@ public class MessageService {
         messageMapper.updateById(update);
 
         String operatorNickname = userService.getNicknameCached(userId);
+        // 若撤回的是会话最后一条消息，同步刷新会话列表预览，不残留被撤回原文
+        conversationMapper.updatePreviewIfLastMessage(
+                msg.getConversationId(), msgId, operatorNickname + " 撤回了一条消息");
         List<Long> memberIds = conversationService.listMemberIds(msg.getConversationId());
         MsgRecallPayload recallPayload = MsgRecallPayload.builder()
                 .conversationId(msg.getConversationId())
@@ -790,9 +812,21 @@ public class MessageService {
         rateLimitService.checkChatSendAllowed(senderId);
 
         String msgType = (payload.getMsgType() == null || payload.getMsgType().isBlank())
-                ? "TEXT" : payload.getMsgType().trim();
+                ? "TEXT" : payload.getMsgType().trim().toUpperCase();
+        if (!ALLOWED_CLIENT_MSG_TYPES.contains(msgType)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的消息类型: " + msgType);
+        }
+        String plainContent = payload.getContent() == null ? "" : payload.getContent();
+        if (plainContent.length() > MAX_CLIENT_CONTENT_LENGTH) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "消息内容超过最大长度限制");
+        }
+        if (payload.getExtra() != null && payload.getExtra().length() > MAX_CLIENT_EXTRA_LENGTH) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "消息扩展元数据超过最大长度限制");
+        }
+        validateClientExtraAttachments(senderId, payload.getExtra());
+
         boolean triggerAgent = "TEXT".equals(msgType)
-                && agentBridgeService.shouldTriggerAgent(payload.getMentionAgent(), payload.getContent());
+                && agentBridgeService.shouldTriggerAgent(payload.getMentionAgent(), plainContent);
         if (triggerAgent) {
             boolean usingByok = agentBridgeService.isUserUsingByok(senderId);
             rateLimitService.checkAgentTriggerAllowed(senderId, usingByok);
@@ -800,23 +834,26 @@ public class MessageService {
 
         String replyToSender = null;
         String replyToContent = null;
+        Long verifiedReplyToMsgId = null;
         if (payload.getReplyToMsgId() != null) {
             ImMessage target = messageMapper.selectById(payload.getReplyToMsgId());
-            if (target != null && convId.equals(target.getConversationId())) {
-                replyToSender = userService.getNicknameCached(target.getSenderId());
-                String targetPlain = decryptFromStorage(target.getMsgType(), target.getContent());
-                replyToContent = Integer.valueOf(2).equals(target.getStatus())
-                        ? "已撤回一条消息"
-                        : buildPreview(target.getMsgType(), targetPlain);
+            if (target == null || !convId.equals(target.getConversationId())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "引用的消息不存在或不属于当前会话");
             }
+            verifiedReplyToMsgId = target.getId();
+            replyToSender = userService.getNicknameCached(target.getSenderId());
+            String targetPlain = decryptFromStorage(target.getMsgType(), target.getContent(), convId);
+            replyToContent = Integer.valueOf(2).equals(target.getStatus())
+                    ? "已撤回一条消息"
+                    : buildPreview(target.getMsgType(), targetPlain);
         }
 
-        String plainContent = payload.getContent();
-        String storedContent = encryptForStorage(msgType, plainContent);
+        String storedContent = encryptForStorage(msgType, plainContent, convId);
         String mergedExtra = mergeAtUsersIntoExtra(payload.getExtra(), payload.getAtUserIds());
         String preview = buildPreview(msgType, plainContent);
         ImMessage savedMessage;
         try {
+            Long finalReplyToMsgId = verifiedReplyToMsgId;
             savedMessage = transactionTemplate.execute(status -> {
                 Long seq = seqGeneratorService.nextSeq(convId);
                 ImMessage message = new ImMessage();
@@ -826,7 +863,7 @@ public class MessageService {
                 message.setSeq(seq);
                 message.setMsgType(msgType);
                 message.setContent(storedContent);
-                message.setReplyToMsgId(payload.getReplyToMsgId());
+                message.setReplyToMsgId(finalReplyToMsgId);
                 message.setExtra(mergedExtra);
                 message.setStatus(1);
                 messageMapper.insert(message);
@@ -911,26 +948,42 @@ public class MessageService {
         Long convId = req.getConversationId();
         String clientMsgId = "agent-task-" + req.getTaskId();
         String msgType = req.getMsgType() == null ? "AGENT_TEXT" : req.getMsgType();
-        String storedContent = encryptForStorage(msgType, req.getContent());
-        ImMessage saved = transactionTemplate.execute(status -> {
-            Long seq = seqGeneratorService.nextSeq(convId);
-            ImMessage message = new ImMessage();
-            message.setConversationId(convId);
-            message.setSenderId(AgentBridgeService.AI_ASSISTANT_USER_ID);
-            message.setClientMsgId(clientMsgId);
-            message.setSeq(seq);
-            message.setMsgType(msgType);
-            message.setContent(storedContent);
-            message.setReplyToMsgId(req.getReplyToMsgId());
-            message.setStatus(1);
-            messageMapper.insert(message);
+        String storedContent = encryptForStorage(msgType, req.getContent(), convId);
+        ImMessage saved;
+        try {
+            saved = transactionTemplate.execute(status -> {
+                Long seq = seqGeneratorService.nextSeq(convId);
+                ImMessage message = new ImMessage();
+                message.setConversationId(convId);
+                message.setSenderId(AgentBridgeService.AI_ASSISTANT_USER_ID);
+                message.setClientMsgId(clientMsgId);
+                message.setSeq(seq);
+                message.setMsgType(msgType);
+                message.setContent(storedContent);
+                message.setReplyToMsgId(req.getReplyToMsgId());
+                message.setStatus(1);
+                messageMapper.insert(message);
 
-            String preview = "[AI助手] " + (req.getContent().length() > 50
-                    ? req.getContent().substring(0, 50) + "..."
-                    : req.getContent());
-            conversationMapper.updateLastMessage(convId, seq, message.getId(), preview);
-            return message;
-        });
+                String preview = "[AI助手] " + (req.getContent().length() > 50
+                        ? req.getContent().substring(0, 50) + "..."
+                        : req.getContent());
+                conversationMapper.updateLastMessage(convId, seq, message.getId(), preview);
+                return message;
+            });
+        } catch (DuplicateKeyException e) {
+            ImMessage existing = messageMapper.selectOne(new LambdaQueryWrapper<ImMessage>()
+                    .eq(ImMessage::getSenderId, AgentBridgeService.AI_ASSISTANT_USER_ID)
+                    .eq(ImMessage::getClientMsgId, clientMsgId));
+            if (existing == null) {
+                throw e;
+            }
+            return ServerAckPayload.builder()
+                    .clientMsgId(clientMsgId)
+                    .msgId(existing.getId())
+                    .conversationId(convId)
+                    .seq(existing.getSeq())
+                    .build();
+        }
 
         if (saved == null) {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "Agent 回复落库失败");
@@ -966,7 +1019,7 @@ public class MessageService {
         }
         String content = body.toString();
 
-        String storedContent = encryptForStorage("REMINDER", content);
+        String storedContent = encryptForStorage("REMINDER", content, convId);
         ImMessage saved;
         try {
             saved = transactionTemplate.execute(status -> {
@@ -1124,19 +1177,22 @@ public class MessageService {
         Map<Long, List<ReactionGroupVO>> reactionMap = collabService.loadReactionsMap(msgIds, currentUserId);
 
         return messages.stream().map(m -> {
-            ImMessage replied = m.getReplyToMsgId() != null ? replyMap.get(m.getReplyToMsgId()) : null;
+            ImMessage rawReplied = m.getReplyToMsgId() != null ? replyMap.get(m.getReplyToMsgId()) : null;
+            // 双重纵深防御：历史脏数据若存在跨会话 replyToMsgId，读取阶段严格屏蔽，绝不跨会话解密泄露
+            ImMessage replied = (rawReplied != null && Objects.equals(m.getConversationId(), rawReplied.getConversationId()))
+                    ? rawReplied : null;
             ImUser replyUser = replied != null ? userMap.get(replied.getSenderId()) : null;
             String replySender = replied != null
                     ? (replyUser != null ? replyUser.getNickname() : "用户" + replied.getSenderId())
                     : null;
-            String replyPlain = replied != null ? decryptFromStorage(replied.getMsgType(), replied.getContent()) : null;
+            String replyPlain = replied != null ? decryptFromStorage(replied.getMsgType(), replied.getContent(), m.getConversationId()) : null;
             String replyContent = replied != null
                     ? (Integer.valueOf(2).equals(replied.getStatus()) ? "已撤回一条消息" : buildPreview(replied.getMsgType(), replyPlain))
                     : null;
             ImUser sender = userMap.get(m.getSenderId());
             String plainContent = Integer.valueOf(2).equals(m.getStatus())
                     ? "已撤回一条消息"
-                    : decryptFromStorage(m.getMsgType(), m.getContent());
+                    : decryptFromStorage(m.getMsgType(), m.getContent(), m.getConversationId());
             return MessageVO.builder()
                     .id(m.getId())
                     .conversationId(m.getConversationId())
@@ -1147,14 +1203,14 @@ public class MessageService {
                     .seq(m.getSeq())
                     .msgType(m.getMsgType())
                     .content(plainContent)
-                    .replyToMsgId(m.getReplyToMsgId())
+                    .replyToMsgId(replied != null ? m.getReplyToMsgId() : null)
                     .replyToSender(replySender)
                     .replyToContent(replyContent)
                     .extra(resignExtraLocalUrls(m.getExtra()))
                     .atUserIds(extractAtUserIds(m.getExtra()))
                     .reactions(reactionMap.getOrDefault(m.getId(), Collections.emptyList()))
                     .status(Objects.requireNonNullElse(m.getStatus(), 1))
-                    .createdAt(m.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
+                    .createdAt(m.getCreatedAt() == null ? 0L : m.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
                     .build();
         }).toList();
     }
@@ -1210,18 +1266,41 @@ public class MessageService {
         }
     }
 
-    private String encryptForStorage(String msgType, String content) {
+    private String encryptForStorage(String msgType, String content, Long conversationId) {
         if (messageCryptoService == null) {
             return content;
         }
-        return messageCryptoService.encryptForStorage(msgType, content);
+        return messageCryptoService.encryptForStorage(msgType, content, conversationId);
     }
 
-    private String decryptFromStorage(String msgType, String stored) {
+    private String decryptFromStorage(String msgType, String stored, Long conversationId) {
         if (messageCryptoService == null) {
             return stored;
         }
-        return messageCryptoService.decryptFromStorage(msgType, stored);
+        return messageCryptoService.decryptFromStorage(msgType, stored, conversationId);
+    }
+
+    private void validateClientExtraAttachments(Long senderId, String extra) {
+        if (extra == null || extra.isBlank()) {
+            return;
+        }
+        JsonNode node;
+        try {
+            node = objectMapper.readTree(extra);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "消息扩展字段必须是合法 JSON");
+        }
+        if (fileStorageService == null || !node.isObject()) {
+            return;
+        }
+        for (String field : List.of("url", "thumbnailUrl")) {
+            if (node.hasNonNull(field) && node.get(field).isTextual()) {
+                String u = node.get(field).asText().trim();
+                if (u.startsWith("/uploads/") && !fileStorageService.isValidLocalUploadPathForSender(senderId, u)) {
+                    throw new BizException(ErrorCode.FORBIDDEN, "附件路径不存在或无权引用该本地文件");
+                }
+            }
+        }
     }
 
     private String resignExtraLocalUrls(String extra) {
@@ -1236,16 +1315,18 @@ public class MessageService {
             ObjectNode obj = (ObjectNode) node;
             boolean changed = false;
             if (obj.hasNonNull("url") && obj.get("url").isTextual()) {
-                String u = obj.get("url").asText();
-                if (u.startsWith("/uploads/")) {
-                    obj.put("url", fileSignService.signLocalUrl(u));
+                String u = obj.get("url").asText().trim();
+                String cleanPath = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
+                if (cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+                    obj.put("url", fileSignService.signLocalUrl(cleanPath));
                     changed = true;
                 }
             }
             if (obj.hasNonNull("thumbnailUrl") && obj.get("thumbnailUrl").isTextual()) {
-                String t = obj.get("thumbnailUrl").asText();
-                if (t.startsWith("/uploads/")) {
-                    obj.put("thumbnailUrl", fileSignService.signLocalUrl(t));
+                String t = obj.get("thumbnailUrl").asText().trim();
+                String cleanPath = t.contains("?") ? t.substring(0, t.indexOf('?')) : t;
+                if (cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+                    obj.put("thumbnailUrl", fileSignService.signLocalUrl(cleanPath));
                     changed = true;
                 }
             }

@@ -31,7 +31,7 @@ class SearchChatHistoryToolTest {
         snippet.setSenderNickname("Alice");
         snippet.setContent("明早十点开周会");
 
-        when(conversationReadMapper.searchMessagesByKeyword(eq(1001L), eq("周会"), eq(15)))
+        when(conversationReadMapper.selectRecentMessages(eq(1001L), eq(200)))
                 .thenReturn(new ArrayList<>(List.of(snippet)));
 
         AgentToolContext trustedCtx = AgentToolContext.builder()
@@ -41,6 +41,6 @@ class SearchChatHistoryToolTest {
         String result = tool.execute(trustedCtx, "{\"conversationId\":999999,\"keyword\":\"周会\"}");
 
         assertTrue(result.contains("明早十点开周会"));
-        verify(conversationReadMapper).searchMessagesByKeyword(1001L, "周会", 15);
+        verify(conversationReadMapper).selectRecentMessages(1001L, 200);
     }
 }

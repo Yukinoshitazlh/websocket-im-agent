@@ -295,7 +295,7 @@ public class MessageCollabService {
         if ("VIDEO".equals(msgType)) {
             return "[视频]";
         }
-        String plain = decryptFromStorage(msgType, msg.getContent());
+        String plain = decryptFromStorage(msgType, msg.getContent(), msg.getConversationId());
         if ("FILE".equals(msgType)) {
             return "[文件] " + plain;
         }
@@ -306,13 +306,13 @@ public class MessageCollabService {
         return text.length() > 72 ? text.substring(0, 72) + "..." : text;
     }
 
-    private String decryptFromStorage(String msgType, String stored) {
+    private String decryptFromStorage(String msgType, String stored, Long conversationId) {
         if (stored == null || stored.isEmpty()) {
             return "";
         }
         if (messageCryptoService == null) {
             return stored;
         }
-        return messageCryptoService.decryptFromStorage(msgType, stored);
+        return messageCryptoService.decryptFromStorage(msgType, stored, conversationId);
     }
 }

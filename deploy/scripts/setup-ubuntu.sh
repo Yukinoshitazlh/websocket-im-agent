@@ -31,14 +31,21 @@ apt-get install -y mysql-server redis-server rabbitmq-server nginx certbot pytho
 
 systemctl enable --now mysql redis-server rabbitmq-server nginx
 
-echo "==> [4/6] 创建最小权限运行账号 pulseim 与运行目录"
+echo "==> [4/6] 创建最小权限运行账号 pulseim 与运行目录（root 拥有程序与配置目录，防业务进程提权）"
 if ! id -u pulseim >/dev/null 2>&1; then
   useradd --system --home-dir /opt/pulseim --shell /usr/sbin/nologin pulseim
 fi
 
 mkdir -p /opt/pulseim/releases /etc/pulseim /var/log/pulseim /var/lib/pulseim/uploads /var/backups/pulseim
-chown -R pulseim:pulseim /opt/pulseim /var/log/pulseim /var/lib/pulseim /var/backups/pulseim
-chmod 750 /etc/pulseim
+# 程序目录与配置目录由 root 拥有、pulseim 仅只读，防止业务进程篡改脚本或 env 提权
+chown -R root:pulseim /opt/pulseim /etc/pulseim
+chmod 750 /opt/pulseim /opt/pulseim/releases /etc/pulseim
+# 仅运行日志与本地上传目录允许 pulseim 写入
+chown -R pulseim:pulseim /var/log/pulseim /var/lib/pulseim
+chmod 750 /var/log/pulseim /var/lib/pulseim /var/lib/pulseim/uploads
+# 备份目录仅 root 可读写，防止低权限进程读取或投放符号链接
+chown -R root:root /var/backups/pulseim
+chmod 700 /var/backups/pulseim
 
 echo "==> [5/6] 生成默认网关节点配置（单网关 9001；可按需启用 gateway-2.env）"
 if [ ! -f /etc/pulseim/gateway-1.env ]; then
@@ -56,8 +63,8 @@ WS_PORT=9002
 GATEWAY_HTTP_PORT=8089
 EOF
 fi
-chown -R pulseim:pulseim /etc/pulseim
-chmod 600 /etc/pulseim/*.env
+chown -R root:pulseim /etc/pulseim
+chmod 640 /etc/pulseim/*.env
 
 echo "==> [6/6] 配置 UFW 防火墙（仅放行 SSH / 80 / 443，屏蔽中间件与内部端口）"
 ufw allow OpenSSH
@@ -79,10 +86,13 @@ cat <<'EOF'
    sudo rabbitmqctl add_user im_admin '你的MQ强密码'
    sudo rabbitmqctl set_user_tags im_admin administrator
    sudo rabbitmqctl set_permissions -p / im_admin '.*' '.*' '.*'
-4. 复制并填写生产环境变量：
+4. 复制并填写生产环境变量（root 拥有，pulseim 只读）：
    sudo cp deploy/env/pulseim.env.example /etc/pulseim/pulseim.env
-   sudo chmod 600 /etc/pulseim/pulseim.env && sudo chown pulseim:pulseim /etc/pulseim/pulseim.env
-5. 安装 systemd 服务单元：
+   sudo chown root:pulseim /etc/pulseim/pulseim.env && sudo chmod 640 /etc/pulseim/pulseim.env
+5. 安装运维脚本至 root 专属目录（防止业务进程篡改）：
+   sudo install -o root -g root -m 700 deploy/scripts/deploy.sh /usr/local/sbin/pulseim-deploy.sh
+   sudo install -o root -g root -m 700 deploy/scripts/backup-mysql.sh /usr/local/sbin/pulseim-backup-mysql.sh
+6. 安装 systemd 服务单元：
    sudo cp deploy/systemd/*.service /etc/systemd/system/
    sudo systemctl daemon-reload
    sudo systemctl enable im-server im-gateway@1 im-agent

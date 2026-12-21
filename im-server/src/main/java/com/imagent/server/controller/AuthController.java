@@ -99,22 +99,17 @@ public class AuthController {
     public Result<WsTicketVO> issueWsTicket(@RequestParam(required = false) String deviceId,
                                             @RequestParam(required = false) String platform,
                                             @RequestParam(required = false) String deviceName) {
-        String effectiveDeviceId = (deviceId != null && !deviceId.isBlank()) ? deviceId : UserContext.getDeviceId();
-        String effectivePlatform = (platform != null && !platform.isBlank()) ? platform : UserContext.getPlatform();
+        // 严格优先绑定 JWT 内的 deviceId/platform，防止客户端传参伪造其他设备身份绕过单设备吊销
+        String tokenDeviceId = UserContext.getDeviceId();
+        String tokenPlatform = UserContext.getPlatform();
+        String effectiveDeviceId = (tokenDeviceId != null && !tokenDeviceId.isBlank()) ? tokenDeviceId : deviceId;
+        String effectivePlatform = (tokenPlatform != null && !tokenPlatform.isBlank()) ? tokenPlatform : platform;
         return Result.ok(authSecurityService.issueWsTicket(
                 UserContext.getUserId(), effectiveDeviceId, effectivePlatform, deviceName));
     }
 
     private String extractClientIp(HttpServletRequest request) {
-        String xRealIp = request.getHeader("X-Real-IP");
-        if (xRealIp != null && !xRealIp.isBlank()) {
-            return xRealIp.trim();
-        }
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            int comma = xff.indexOf(',');
-            return (comma > 0 ? xff.substring(0, comma) : xff).trim();
-        }
+        // 依赖 Tomcat forward-headers-strategy (trusted proxy) 解析真实 remoteAddr，禁止直接信任客户端伪造的 X-Real-IP/XFF
         return request.getRemoteAddr();
     }
 }

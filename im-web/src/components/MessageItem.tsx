@@ -34,7 +34,7 @@ import {
   parseForwardBundle
 } from '../utils/format';
 import { renderMarkdownSafe } from '../utils/markdown';
-import { resolveAssetUrl } from '../utils/runtime';
+import { openExternalResource, resolveAssetUrl } from '../utils/runtime';
 import { FileMessageCard } from './FileMessageCard';
 import { PearlGlassDock } from './PearlGlassDock';
 import { UserAvatar } from './UserAvatar';
@@ -359,7 +359,19 @@ export const MessageItem = memo(function MessageItem({
 
   const handleMarkdownClick = async (ev: MouseEvent<HTMLDivElement>) => {
     const target = ev.target as HTMLElement | null;
-    if (!target || !target.classList.contains('code-copy-btn')) return;
+    if (!target) return;
+    // 拦截 Markdown 内外链点击：在桌面端安全校验并交由系统默认浏览器打开，避免弹出未受保护的 WebView2 窗口
+    const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
+    if (anchor) {
+      const href = anchor.getAttribute('href') || '';
+      if (href && /^(https?:|mailto:)/i.test(href)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void openExternalResource(href);
+      }
+      return;
+    }
+    if (!target.classList.contains('code-copy-btn')) return;
     const codeBlock = target.closest('.code-block');
     const codeEl = codeBlock?.querySelector('pre code');
     const text = codeEl?.textContent || '';

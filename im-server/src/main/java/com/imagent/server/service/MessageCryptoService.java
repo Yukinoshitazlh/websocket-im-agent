@@ -20,22 +20,32 @@ public class MessageCryptoService {
     private final ServerSecurityProperties securityProperties;
 
     public String encryptForStorage(String msgType, String content) {
+        return encryptForStorage(msgType, content, null);
+    }
+
+    public String encryptForStorage(String msgType, String content, Long conversationId) {
         if (content == null || content.isEmpty()) {
             return "";
         }
         if (MSG_TYPE_E2EE.equals(msgType) || !securityProperties.isMessageEncryptionEnabled()) {
             return content;
         }
-        return SecretCryptoUtil.encryptAtRest(content, securityProperties.resolveMessageEncryptionKey());
+        String aad = conversationId == null ? null : "conv:" + conversationId;
+        return SecretCryptoUtil.encryptAtRest(content, securityProperties.resolveMessageEncryptionKey(), aad);
     }
 
     public String decryptFromStorage(String msgType, String stored) {
+        return decryptFromStorage(msgType, stored, null);
+    }
+
+    public String decryptFromStorage(String msgType, String stored, Long conversationId) {
         if (stored == null || stored.isEmpty()) {
             return "";
         }
         if (MSG_TYPE_E2EE.equals(msgType)) {
             return stored;
         }
-        return SecretCryptoUtil.decryptAtRest(stored, securityProperties.resolveMessageEncryptionKey());
+        String aad = conversationId == null ? null : "conv:" + conversationId;
+        return SecretCryptoUtil.decryptAtRest(stored, securityProperties.resolveMessageEncryptionKey(), aad);
     }
 }

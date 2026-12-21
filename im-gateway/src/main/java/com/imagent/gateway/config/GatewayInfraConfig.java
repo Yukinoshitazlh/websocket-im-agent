@@ -1,5 +1,6 @@
 package com.imagent.gateway.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.imagent.common.constant.InternalAuthConstants;
 import com.imagent.common.constant.MqConstants;
 import org.apache.hc.client5.http.config.ConnectionConfig;
@@ -8,6 +9,7 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
@@ -28,8 +30,8 @@ import org.springframework.web.client.RestClient;
 public class GatewayInfraConfig {
 
     @Bean
-    public MessageConverter jacksonMessageConverter() {
-        return new Jackson2JsonMessageConverter();
+    public MessageConverter jacksonMessageConverter(ObjectMapper objectMapper) {
+        return new Jackson2JsonMessageConverter(objectMapper);
     }
 
     @Bean
@@ -39,6 +41,8 @@ public class GatewayInfraConfig {
 
     @Bean
     public Queue gatewayPushQueue(GatewayProperties properties) {
+        // 保持与存量 RabbitMQ 队列参数完全兼容，避免升级时触发 406 PRECONDITION_FAILED；
+        // 陈旧 FORCE_LOGOUT 与瞬时信令由 LocalChannelManager / GatewayPushConsumer 按时间戳丢弃
         return QueueBuilder.durable(MqConstants.gatewayPushQueue(properties.getNodeId())).build();
     }
 
@@ -51,7 +55,7 @@ public class GatewayInfraConfig {
 
     /**
      * 使用 Apache HttpClient 5 连接池（单路由 256 Keep-Alive 长连接），
-     * 避免默认 HttpURLConnection 5 连接上限以及 JDK HttpClient 在虚拟线程突发下的流阻塞。
+     * 启用空闲连接校验、定期清理并禁用非幂等 POST 自动重试。
      */
     @Bean(destroyMethod = "close")
     public CloseableHttpClient internalHttpClient() {
@@ -61,17 +65,21 @@ public class GatewayInfraConfig {
                 .setDefaultConnectionConfig(ConnectionConfig.custom()
                         .setConnectTimeout(Timeout.ofSeconds(3))
                         .setSocketTimeout(Timeout.ofSeconds(10))
+                        .setValidateAfterInactivity(TimeValue.ofSeconds(2))
                         .build())
                 .build();
 
         RequestConfig requestConfig = RequestConfig.custom()
                 .setConnectionRequestTimeout(Timeout.ofSeconds(5))
+                .setResponseTimeout(Timeout.ofSeconds(10))
                 .build();
 
         return HttpClients.custom()
                 .setConnectionManager(connManager)
                 .setDefaultRequestConfig(requestConfig)
+                .disableAutomaticRetries()
                 .evictExpiredConnections()
+                .evictIdleConnections(TimeValue.ofSeconds(30))
                 .build();
     }
 

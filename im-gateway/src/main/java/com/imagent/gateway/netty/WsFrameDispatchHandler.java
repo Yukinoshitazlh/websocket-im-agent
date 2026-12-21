@@ -22,6 +22,7 @@ import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.timeout.IdleState;
 import io.netty.handler.timeout.IdleStateEvent;
+import io.netty.util.AttributeKey;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,19 +31,25 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * WebSocket 文本帧业务分发处理器
- * 注意：绝不在 Netty I/O EventLoop 线程中执行同步阻塞 HTTP 调用，统一卸载到 JDK 21 虚拟线程池。
+ * WebSocket 文本帧业务分发处理器（EventLoop 零阻塞 + 单连接在途并发保护）
  */
 @Slf4j
 @Component
 @ChannelHandler.Sharable
 @RequiredArgsConstructor
 public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
+
+    private static final AttributeKey<AtomicInteger> ATTR_INFLIGHT = AttributeKey.valueOf("im.inflight");
+    private static final int MAX_INFLIGHT_PER_CHANNEL = 24;
 
     private final LocalChannelManager channelManager;
     private final ObjectMapper objectMapper;
@@ -55,7 +62,8 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
         if (evt instanceof WebSocketServerProtocolHandler.HandshakeComplete) {
             Long userId = ctx.channel().attr(LocalChannelManager.ATTR_USER_ID).get();
             if (userId != null) {
-                channelManager.bind(userId, ctx.channel());
+                ctx.channel().attr(ATTR_INFLIGHT).set(new AtomicInteger(0));
+                businessExecutor.execute(() -> channelManager.bind(userId, ctx.channel()));
             } else {
                 ctx.close();
             }
@@ -72,8 +80,20 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-        channelManager.unbind(ctx.channel());
+        Channel ch = ctx.channel();
+        businessExecutor.execute(() -> channelManager.unbind(ch));
         super.channelInactive(ctx);
+    }
+
+    @Override
+    public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        Long userId = ctx.channel().attr(LocalChannelManager.ATTR_USER_ID).get();
+        if (cause instanceof IOException) {
+            log.debug("WebSocket 连接传输异常关闭: userId={}, err={}", userId, cause.getMessage());
+        } else {
+            log.warn("WebSocket 协议/处理异常，主动关闭连接: userId={}, err={}", userId, cause.getMessage());
+        }
+        ctx.close();
     }
 
     @Override
@@ -84,56 +104,96 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
             return;
         }
 
+        // 任意已认证上行帧均可触发节流续期，避免非 PING 活跃连接因 90s 路由过期变僵尸在线
+        String deviceId = ctx.channel().attr(LocalChannelManager.ATTR_DEVICE_ID).get();
+        String requestId = null;
         try {
             WsPacket<JsonNode> packet = objectMapper.readValue(frame.text(), new TypeReference<>() {});
+            requestId = packet.getRequestId();
             if (packet.getType() == null) {
-                writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, packet.getRequestId(),
+                writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, requestId,
                         Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "缺少信令 type")));
                 return;
             }
 
+            if (deviceId != null && !deviceId.isBlank()) {
+                businessExecutor.execute(() -> channelManager.renewRoute(userId, deviceId));
+            }
+
             switch (packet.getType()) {
-                case PING -> {
-                    String deviceId = ctx.channel().attr(LocalChannelManager.ATTR_DEVICE_ID).get();
-                    channelManager.renewRoute(userId, deviceId);
-                    writePacket(ctx.channel(), WsPacket.of(WsPacketType.PONG, packet.getRequestId(), Map.of()));
-                }
+                case PING -> writePacket(ctx.channel(), WsPacket.of(WsPacketType.PONG, requestId, Map.of()));
                 case CHAT_SEND -> {
-                    ChatSendPayload payload = objectMapper.treeToValue(packet.getData(), ChatSendPayload.class);
-                    handleChatSendAsync(ctx.channel(), userId, packet.getRequestId(), payload);
+                    ChatSendPayload payload = packet.getData() == null ? null
+                            : objectMapper.treeToValue(packet.getData(), ChatSendPayload.class);
+                    handleChatSendAsync(ctx.channel(), userId, requestId, payload);
                 }
                 case MSG_ACK -> {
-                    MsgAckPayload payload = objectMapper.treeToValue(packet.getData(), MsgAckPayload.class);
-                    handleMsgAckAsync(userId, payload);
+                    MsgAckPayload payload = packet.getData() == null ? null
+                            : objectMapper.treeToValue(packet.getData(), MsgAckPayload.class);
+                    handleMsgAckAsync(ctx.channel(), userId, payload);
                 }
                 case TYPING -> {
-                    TypingPayload payload = objectMapper.treeToValue(packet.getData(), TypingPayload.class);
-                    handleTypingAsync(userId, payload);
+                    TypingPayload payload = packet.getData() == null ? null
+                            : objectMapper.treeToValue(packet.getData(), TypingPayload.class);
+                    handleTypingAsync(ctx.channel(), userId, payload);
                 }
                 case AGENT_CANCEL -> {
-                    AgentCancelPayload payload = objectMapper.treeToValue(packet.getData(), AgentCancelPayload.class);
-                    handleAgentCancelAsync(ctx.channel(), userId, packet.getRequestId(), payload);
+                    AgentCancelPayload payload = packet.getData() == null ? null
+                            : objectMapper.treeToValue(packet.getData(), AgentCancelPayload.class);
+                    handleAgentCancelAsync(ctx.channel(), userId, requestId, payload);
                 }
                 case AGENT_APPROVAL -> {
-                    AgentApprovalDecisionPayload payload = objectMapper.treeToValue(packet.getData(), AgentApprovalDecisionPayload.class);
-                    handleAgentApprovalAsync(ctx.channel(), userId, packet.getRequestId(), payload);
+                    AgentApprovalDecisionPayload payload = packet.getData() == null ? null
+                            : objectMapper.treeToValue(packet.getData(), AgentApprovalDecisionPayload.class);
+                    handleAgentApprovalAsync(ctx.channel(), userId, requestId, payload);
                 }
                 case RTC_SIGNAL -> {
-                    RtcSignalPayload payload = objectMapper.treeToValue(packet.getData(), RtcSignalPayload.class);
-                    handleRtcSignalAsync(ctx.channel(), userId, packet.getRequestId(), payload);
+                    RtcSignalPayload payload = packet.getData() == null ? null
+                            : objectMapper.treeToValue(packet.getData(), RtcSignalPayload.class);
+                    handleRtcSignalAsync(ctx.channel(), userId, requestId, payload);
                 }
-                default -> writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, packet.getRequestId(),
+                default -> writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, requestId,
                         Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "当前阶段暂不支持信令: " + packet.getType())));
             }
         } catch (Exception e) {
             log.warn("解析上行 WebSocket 帧失败: userId={}, err={}", userId, e.getMessage());
-            writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, null,
+            writePacket(ctx.channel(), WsPacket.of(WsPacketType.ERROR, requestId,
                     Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "消息格式不合法")));
         }
     }
 
-    private void handleChatSendAsync(Channel channel, Long senderId, String requestId, ChatSendPayload payload) {
+    private boolean trySubmitPerChannel(Channel channel, String requestId, boolean notifyOnReject, Runnable task) {
+        AtomicInteger counter = channel.attr(ATTR_INFLIGHT).get();
+        if (counter == null) {
+            counter = new AtomicInteger(0);
+            channel.attr(ATTR_INFLIGHT).set(counter);
+        }
+        if (counter.incrementAndGet() > MAX_INFLIGHT_PER_CHANNEL) {
+            counter.decrementAndGet();
+            if (notifyOnReject) {
+                writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                        Map.of("code", ErrorCode.RATE_LIMITED.getCode(), "message", "请求过于频繁，请稍后重试")));
+            }
+            return false;
+        }
+        final AtomicInteger ref = counter;
         businessExecutor.execute(() -> {
+            try {
+                task.run();
+            } finally {
+                ref.decrementAndGet();
+            }
+        });
+        return true;
+    }
+
+    private void handleChatSendAsync(Channel channel, Long senderId, String requestId, ChatSendPayload payload) {
+        if (payload == null || payload.getConversationId() == null) {
+            writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                    Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "消息载荷不完整")));
+            return;
+        }
+        trySubmitPerChannel(channel, requestId, true, () -> {
             try {
                 Result<ServerAckPayload> resp = imServerRestClient.post()
                         .uri("/internal/messages/send")
@@ -145,7 +205,7 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                 if (resp != null && resp.getCode() == 200 && resp.getData() != null) {
                     writePacket(channel, WsPacket.of(WsPacketType.SERVER_ACK, requestId, resp.getData()));
                 } else {
-                    String errMsg = resp != null ? resp.getMessage() : "消息服务异常";
+                    String errMsg = resp != null ? Objects.requireNonNullElse(resp.getMessage(), "消息服务异常") : "消息服务异常";
                     int errCode = resp != null ? resp.getCode() : ErrorCode.INTERNAL_ERROR.getCode();
                     writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
                             Map.of("code", errCode, "message", errMsg)));
@@ -158,11 +218,11 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
         });
     }
 
-    private void handleMsgAckAsync(Long userId, MsgAckPayload payload) {
+    private void handleMsgAckAsync(Channel channel, Long userId, MsgAckPayload payload) {
         if (payload == null || payload.getConversationId() == null || payload.getSeq() == null) {
             return;
         }
-        businessExecutor.execute(() -> {
+        trySubmitPerChannel(channel, null, false, () -> {
             try {
                 imServerRestClient.post()
                         .uri("/internal/messages/ack")
@@ -181,11 +241,11 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
         });
     }
 
-    private void handleTypingAsync(Long userId, TypingPayload payload) {
+    private void handleTypingAsync(Channel channel, Long userId, TypingPayload payload) {
         if (payload == null || payload.getConversationId() == null) {
             return;
         }
-        businessExecutor.execute(() -> {
+        trySubmitPerChannel(channel, null, false, () -> {
             try {
                 imServerRestClient.post()
                         .uri("/internal/messages/typing")
@@ -205,9 +265,11 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
 
     private void handleAgentCancelAsync(Channel channel, Long userId, String requestId, AgentCancelPayload payload) {
         if (payload == null || payload.getTaskId() == null || payload.getConversationId() == null) {
+            writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                    Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "取消任务参数不完整")));
             return;
         }
-        businessExecutor.execute(() -> {
+        trySubmitPerChannel(channel, requestId, true, () -> {
             try {
                 Result<Void> resp = imServerRestClient.post()
                         .uri("/internal/agent/cancel")
@@ -221,19 +283,23 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                         .body(new ParameterizedTypeReference<>() {});
                 if (resp != null && resp.getCode() != 200) {
                     writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
-                            Map.of("code", resp.getCode(), "message", resp.getMessage())));
+                            Map.of("code", resp.getCode(), "message", Objects.requireNonNullElse(resp.getMessage(), "中止任务失败"))));
                 }
             } catch (Exception e) {
                 log.error("转发 AGENT_CANCEL 失败: userId={}, taskId={}", userId, payload.getTaskId(), e);
+                writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                        Map.of("code", ErrorCode.INTERNAL_ERROR.getCode(), "message", "中止 AI 生成失败，请稍后重试")));
             }
         });
     }
 
     private void handleAgentApprovalAsync(Channel channel, Long userId, String requestId, AgentApprovalDecisionPayload payload) {
         if (payload == null || payload.getTaskId() == null || payload.getApprovalId() == null || payload.getApproved() == null) {
+            writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                    Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "审批参数不完整")));
             return;
         }
-        businessExecutor.execute(() -> {
+        trySubmitPerChannel(channel, requestId, true, () -> {
             try {
                 Result<Void> resp = imServerRestClient.post()
                         .uri("/internal/agent/approval")
@@ -249,7 +315,7 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                         .body(new ParameterizedTypeReference<>() {});
                 if (resp != null && resp.getCode() != 200) {
                     writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
-                            Map.of("code", resp.getCode(), "message", resp.getMessage())));
+                            Map.of("code", resp.getCode(), "message", Objects.requireNonNullElse(resp.getMessage(), "审批操作失败"))));
                 }
             } catch (Exception e) {
                 log.error("转发 AGENT_APPROVAL 失败: userId={}, approvalId={}", userId, payload.getApprovalId(), e);
@@ -261,9 +327,11 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
 
     private void handleRtcSignalAsync(Channel channel, Long userId, String requestId, RtcSignalPayload payload) {
         if (payload == null || payload.getToUserId() == null || payload.getSignalType() == null) {
+            writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
+                    Map.of("code", ErrorCode.BAD_REQUEST.getCode(), "message", "通话信令参数不完整")));
             return;
         }
-        businessExecutor.execute(() -> {
+        trySubmitPerChannel(channel, requestId, true, () -> {
             try {
                 Result<Void> resp = imServerRestClient.post()
                         .uri("/internal/messages/rtc-signal")
@@ -273,19 +341,19 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                         .body(new ParameterizedTypeReference<>() {});
                 if (resp != null && resp.getCode() != 200) {
                     writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
-                            Map.of("code", resp.getCode(), "message", resp.getMessage())));
+                            Map.of("code", resp.getCode(), "message", Objects.requireNonNullElse(resp.getMessage(), "通话信令被拒绝"))));
                 }
             } catch (Exception e) {
                 log.warn("转发 RTC_SIGNAL 失败: fromUserId={}, toUserId={}, err={}",
                         userId, payload.getToUserId(), e.getMessage());
                 writePacket(channel, WsPacket.of(WsPacketType.ERROR, requestId,
-                        Map.of("code", ErrorCode.INTERNAL_ERROR.getCode(), "message", "音视频信令转发失败，请检查网络或重启后端服务")));
+                        Map.of("code", ErrorCode.INTERNAL_ERROR.getCode(), "message", "音视频信令转发失败，请检查网络连接后重试")));
             }
         });
     }
 
     private void writePacket(Channel channel, WsPacket<?> packet) {
-        if (!channel.isActive()) {
+        if (!channel.isActive() || !channel.isWritable()) {
             return;
         }
         try {
@@ -299,5 +367,13 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
     @PreDestroy
     public void shutdown() {
         businessExecutor.shutdown();
+        try {
+            if (!businessExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                businessExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            businessExecutor.shutdownNow();
+        }
     }
 }

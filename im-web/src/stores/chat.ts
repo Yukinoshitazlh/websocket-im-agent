@@ -45,6 +45,7 @@ import {
   saveOutboxItem
 } from '../utils/db';
 import {
+  clearE2eeRuntimeCaches,
   decryptE2eeMessage,
   encryptE2eeMessage,
   ensureAndPublishMyE2eeKey,
@@ -58,6 +59,7 @@ import {
 } from '../utils/notification';
 import {
   clearStoredAuthSession,
+  closeDesktopWindow,
   emitDesktopEvent,
   getConfiguredCustomWsUrl,
   getConfiguredServerBaseUrl,
@@ -82,6 +84,8 @@ import { syncWebPushSubscription } from '../utils/webpush';
 
 let lastContactsLoadedAt = 0;
 let inflightContactsLoad: Promise<void> | null = null;
+let sessionEpoch = 0;
+let missedPongs = 0;
 const terminatedAgentTasks = new Map<string, number>();
 const cancelAgentTimers = new Map<string, number>();
 
@@ -536,6 +540,7 @@ export interface ChatStoreState {
     content: string,
     options?: {
       conversationId?: string;
+      clientMsgId?: string;
       msgType?: string;
       extra?: string;
       atUserIds?: string[];
@@ -622,6 +627,17 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
   const sendPing = () => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // 连续 2 次心跳未收到 PONG（40s 无响应）判定为半开僵尸连接，主动断开触发重连
+    if (missedPongs >= 2) {
+      missedPongs = 0;
+      try {
+        ws.close(4000, 'Heartbeat timeout');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    missedPongs++;
     lastPingSentAt = performance.now();
     ws.send(
       JSON.stringify({
@@ -637,33 +653,60 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     const convId = get().activeConvId;
     const token = get().token;
     if (!convId || !token) return;
-    const afterSeq = getMaxLoadedSeq();
+    let cursorSeq = getMaxLoadedSeq();
+    let totalAdded = 0;
     try {
-      const missedRaw = await apiRequest<ChatMessage[]>(
-        `/api/messages/sync?conversationId=${encodeURIComponent(convId)}&afterSeq=${afterSeq}&limit=100`,
-        token
-      );
-      const missed = await decryptListIfNeeded(missedRaw);
-      let added = 0;
-      set((s) => {
-        let nextMsgs = s.messages;
-        for (const m of missed) {
-          const res = mergeMessageIntoList(nextMsgs, m);
-          nextMsgs = res.next;
-          if (res.added) added++;
+      // 最多分页拉取 5 批（500 条），避免离线超过 100 条直接发 ACK 造成永久消息空洞
+      for (let page = 0; page < 5; page++) {
+        const missedRaw = await apiRequest<ChatMessage[]>(
+          `/api/messages/sync?conversationId=${encodeURIComponent(convId)}&afterSeq=${cursorSeq}&limit=100`,
+          token
+        );
+        const missed = await decryptListIfNeeded(missedRaw);
+        // 异步返回后核验用户是否已切换到其他会话，彻底杜绝跨会话串消息
+        if (get().activeConvId !== convId) {
+          return;
         }
-        return { messages: nextMsgs };
-      });
-      if (added > 0) {
+        let batchAdded = 0;
+        set((s) => {
+          if (s.activeConvId !== convId) return s;
+          let nextMsgs = s.messages;
+          for (const m of missed) {
+            const res = mergeMessageIntoList(nextMsgs, m);
+            nextMsgs = res.next;
+            if (res.added) batchAdded++;
+          }
+          return { messages: nextMsgs };
+        });
+        totalAdded += batchAdded;
+        if (missedRaw.length < 100) {
+          break;
+        }
+        const batchMax = missedRaw.reduce((max, m) => (m.seq > max ? m.seq : max), cursorSeq);
+        if (batchMax <= cursorSeq) {
+          break;
+        }
+        cursorSeq = batchMax;
+      }
+      if (get().activeConvId !== convId) return;
+      if (totalAdded > 0) {
         sendMsgAck(convId, getMaxLoadedSeq());
-        set({ syncNotice: `重连已补齐 ${added} 条离线消息` });
-        get().pushToast(`断线重连成功，自动增量补齐 ${added} 条消息`, 'success');
+        set({ syncNotice: `重连已补齐 ${totalAdded} 条离线消息` });
+        get().pushToast(`断线重连成功，自动增量补齐 ${totalAdded} 条消息`, 'success');
       } else {
-        set({ syncNotice: `已同步至最新 #${afterSeq}` });
+        set({ syncNotice: `已同步至最新 #${cursorSeq}` });
       }
     } catch (e) {
       console.error('重连增量同步失败:', e);
     }
+  };
+
+  const E2EE_CONVS_STORAGE_KEY = 'pulseim_e2ee_convs';
+
+  const safeCacheConversationMessages = (userId: string, convId: string, list: ChatMessage[]) => {
+    // 绝不把已解密的 E2EE_TEXT 明文写入磁盘 IndexedDB，仅缓存普通会话消息
+    const cacheable = list.filter((m) => m.msgType !== 'E2EE_TEXT');
+    cacheConversationMessages(userId, convId, cacheable);
   };
 
   const decryptMessageIfNeeded = async (msg: ChatMessage): Promise<ChatMessage> => {
@@ -672,9 +715,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       return msg;
     }
     if (!msg.content || !msg.content.trim().startsWith('{')) {
-      return msg;
+      return {
+        ...msg,
+        content: '🔒 端到端加密信封格式异常（已拦截未加密内容）'
+      };
     }
-    const plain = await decryptE2eeMessage(uid, msg.senderId, msg.content);
+    const peerPubJwk =
+      String(msg.senderId) === String(uid)
+        ? null
+        : get().peerE2eeKeys[String(msg.senderId)]?.publicKeyJwk || null;
+    const plain = await decryptE2eeMessage(uid, msg.senderId, msg.content, {
+      conversationId: msg.conversationId,
+      expectedPeerPubJwk: peerPubJwk
+    });
     return { ...msg, content: plain };
   };
 
@@ -719,18 +772,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
   const onServerAck = (ack: { clientMsgId: string; msgId: string; conversationId: string; seq: number }) => {
     void removeOutboxItem(ack.clientMsgId);
-    set((s) => ({
-      messages: s.messages.map((m) =>
+    set((s) => {
+      const updated = s.messages.map((m) =>
         m.clientMsgId === ack.clientMsgId
           ? { ...m, id: String(ack.msgId), seq: ack.seq, localStatus: 'sent' as const }
           : m
-      )
-    }));
+      );
+      return { messages: sortMessages(updated) };
+    });
     const { activeConvId, currentUser, messages } = get();
     if (String(ack.conversationId) === activeConvId) {
       set({ syncNotice: `最新确认 #${ack.seq}` });
       if (currentUser) {
-        cacheConversationMessages(currentUser.id, activeConvId, messages);
+        safeCacheConversationMessages(currentUser.id, activeConvId, messages);
       }
     }
   };
@@ -824,7 +878,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         get().loadAgentMetrics();
       }
       if (state.currentUser) {
-        cacheConversationMessages(state.currentUser.id, state.activeConvId, get().messages);
+        safeCacheConversationMessages(state.currentUser.id, state.activeConvId, get().messages);
       }
       writeMemoryThreadCache(state.activeConvId, {
         messages: get().messages,
@@ -1252,6 +1306,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   const handleWsPacket = (pkt: WsPacket<any>) => {
     switch (pkt.type) {
       case 'PONG':
+        missedPongs = 0;
         if (lastPingSentAt > 0) {
           set({ wsRttMs: Math.max(1, Math.round(performance.now() - lastPingSentAt)) });
         }
@@ -1363,10 +1418,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         get().logout();
         return;
       }
-      const delaySec = Math.min(15, Math.pow(2, reconnectAttempt));
+      const baseDelaySec = Math.min(15, Math.pow(2, reconnectAttempt));
+      const delayMs = Math.round(baseDelaySec * 1000 * (0.8 + Math.random() * 0.4));
       reconnectAttempt++;
-      set({ wsState: 'connecting', wsStatusText: `${delaySec}s 后重连` });
-      reconnectTimer = window.setTimeout(connectWs, delaySec * 1000);
+      set({ wsState: 'connecting', wsStatusText: `${Math.max(1, Math.round(delayMs / 1000))}s 后重连` });
+      reconnectTimer = window.setTimeout(connectWs, delayMs);
       return;
     }
 
@@ -1382,6 +1438,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     socket.onopen = async () => {
       if (ws !== socket) return;
       wsConnecting = false;
+      missedPongs = 0;
       const isReconnect = hasConnectedOnce;
       hasConnectedOnce = true;
       reconnectAttempt = 0;
@@ -1407,7 +1464,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     socket.onclose = (event) => {
       if (ws !== socket) return;
+      ws = null;
       wsConnecting = false;
+      missedPongs = 0;
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       set({ wsRttMs: null });
       if (get().manualOffline) return;
@@ -1417,10 +1476,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         return;
       }
 
-      const delaySec = Math.min(15, Math.pow(2, reconnectAttempt));
+      const baseDelaySec = Math.min(15, Math.pow(2, reconnectAttempt));
+      const delayMs = Math.round(baseDelaySec * 1000 * (0.8 + Math.random() * 0.4));
       reconnectAttempt++;
-      set({ wsState: 'connecting', wsStatusText: `${delaySec}s 后重连` });
-      reconnectTimer = window.setTimeout(connectWs, delaySec * 1000);
+      set({ wsState: 'connecting', wsStatusText: `${Math.max(1, Math.round(delayMs / 1000))}s 后重连` });
+      reconnectTimer = window.setTimeout(connectWs, delayMs);
     };
 
     socket.onmessage = (event) => {
@@ -1550,7 +1610,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     devices: [],
     e2eeEnabledConvs:
       typeof localStorage !== 'undefined'
-        ? safeJsonParse<Record<string, boolean>>(localStorage.getItem('pulseim_e2ee_convs'), {})
+        ? safeJsonParse<Record<string, boolean>>(localStorage.getItem(E2EE_CONVS_STORAGE_KEY), {})
         : {},
     myE2eeFingerprint: '',
     peerE2eeKeys: {},
@@ -2087,8 +2147,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     logout: (reason) => {
+      sessionEpoch++;
+      missedPongs = 0;
       lastContactsLoadedAt = 0;
       inflightContactsLoad = null;
+      if (isTauriRuntime()) {
+        void emitDesktopEvent('pulseim:logout', true);
+      }
       memoryThreadCache.clear();
       terminatedAgentTasks.clear();
       for (const t of cancelAgentTimers.values()) {
@@ -2107,6 +2172,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         currentSocket.close();
       }
       clearStoredAuthSession();
+      clearE2eeRuntimeCaches();
       void syncDesktopUnreadCount(0);
       memoryThreadCache.clear();
       set({
@@ -2137,7 +2203,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         readDetailMsg: null,
         lightboxUrl: null,
         devices: [],
+        myE2eeFingerprint: '',
         peerE2eeKeys: {},
+        agentStreams: {},
+        approvalCards: [],
+        popoutMessagesByConv: {},
+        popoutMembersByConv: {},
+        openPopoutConvIds: [],
         globalSearchResult: null,
         uploadProgress: null,
         authNotice: reason || ''
@@ -2662,7 +2734,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           });
         }
         if (user) {
-          cacheConversationMessages(user.id, convId, remote);
+          safeCacheConversationMessages(user.id, convId, remote);
         }
         if (!get().isStealthForConv(convId)) {
           const maxSeq = getMaxLoadedSeq();
@@ -2758,7 +2830,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         Boolean(e2eeEnabledConvs[targetConvId]);
       const finalMsgType = useE2ee ? 'E2EE_TEXT' : rawMsgType;
 
-      const clientMsgId = 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+      const clientMsgId =
+        options?.clientMsgId || 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
       const mentionAgent = finalMsgType === 'TEXT' && content.toLowerCase().includes('@ai');
       const isCurrentConv = targetConvId === activeConvId;
       const reply = isCurrentConv ? replyTarget : null;
@@ -2807,6 +2880,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }));
         void emitDesktopEvent('pulseim:popout-send', {
           conversationId: targetConvId,
+          clientMsgId,
           content,
           msgType: rawMsgType,
           extra: options?.extra,
@@ -2940,7 +3014,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
               get().pushToast('对方尚未登录新版客户端生成端到端公钥，请先关闭私密加密或提醒对方上线', 'error');
               return;
             }
-            const cipherEnvelope = await encryptE2eeMessage(currentUser.id, peerKey.publicKeyJwk, content);
+            const cipherEnvelope = await encryptE2eeMessage(
+              currentUser.id,
+              peerKey.publicKeyJwk,
+              content,
+              targetConvId
+            );
             dispatchFrame(cipherEnvelope, 'E2EE_TEXT', false);
           } catch (err: any) {
             set((s) => ({
@@ -3148,7 +3227,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }));
         const user = get().currentUser;
         if (user) {
-          cacheConversationMessages(user.id, convId, remote);
+          safeCacheConversationMessages(user.id, convId, remote);
         }
       } catch (e: any) {
         get().pushToast('加载小窗历史消息失败：' + (e?.message || '未知错误'), 'error');
@@ -3334,7 +3413,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
       set({ e2eeEnabledConvs: nextMap });
       try {
-        localStorage.setItem('im_e2ee_convs', JSON.stringify(nextMap));
+        localStorage.setItem(E2EE_CONVS_STORAGE_KEY, JSON.stringify(nextMap));
       } catch {
         // ignore
       }
@@ -3694,9 +3773,10 @@ export function selectPresenceSummaryText(s: ChatStoreState): string {
 
 // Bootstrap global listeners and initial session restoration
 setRefreshTokenHandler(async () => {
+  const epochAtStart = sessionEpoch;
   try {
     const refreshToken = await loadSecureRefreshToken();
-    if (!refreshToken) return null;
+    if (!refreshToken || epochAtStart !== sessionEpoch) return null;
     const dev = getOrCreateDeviceIdentity();
     const data = await apiRequest<AuthResponse>('/api/auth/refresh', '', {
       method: 'POST',
@@ -3705,14 +3785,16 @@ setRefreshTokenHandler(async () => {
         refreshToken
       })
     });
-    if (!data?.token) return null;
+    // 若刷新期间用户已主动登出，丢弃本次返回绝不复活已退出会话
+    if (!data?.token || epochAtStart !== sessionEpoch) return null;
     persistAuthToken(data.token);
     if (data.user) {
       persistAuthUserRaw(JSON.stringify(data.user));
     }
     if (data.refreshToken) {
-      void persistSecureRefreshToken(data.refreshToken);
+      await persistSecureRefreshToken(data.refreshToken);
     }
+    if (epochAtStart !== sessionEpoch) return null;
     useChatStore.setState((s) => ({
       token: data.token,
       currentUser: data.user || s.currentUser
@@ -3823,6 +3905,7 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
   if (!isPopoutChild && isTauriRuntime()) {
     void listenDesktopEvent<{
       conversationId: string;
+      clientMsgId?: string;
       content: string;
       msgType?: string;
       extra?: string;
@@ -3831,6 +3914,7 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       if (!payload?.conversationId || !payload?.content) return;
       useChatStore.getState().sendChatMessage(payload.content, {
         conversationId: payload.conversationId,
+        clientMsgId: payload.clientMsgId,
         msgType: payload.msgType,
         extra: payload.extra,
         atUserIds: payload.atUserIds
@@ -3860,6 +3944,13 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
           hasMoreHistory: true
         });
       }
+    });
+  }
+
+  // 独立子窗（小窗/通话窗）监听主窗登出事件，退出账号时自动销毁子窗防止私密内容残留
+  if (isPopoutChild && isTauriRuntime()) {
+    void listenDesktopEvent<boolean>('pulseim:logout', () => {
+      void closeDesktopWindow();
     });
   }
 

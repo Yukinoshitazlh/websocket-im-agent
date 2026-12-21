@@ -173,7 +173,7 @@ public class AgentBridgeService {
         if ("VIDEO".equals(msgType)) {
             return "[发送了一段视频]";
         }
-        String plain = decryptFromStorage(msgType, m.getContent());
+        String plain = decryptFromStorage(msgType, m.getContent(), m.getConversationId());
         if ("FILE".equals(msgType)) {
             return "[分享了文件: " + plain + "]";
         }
@@ -187,14 +187,14 @@ public class AgentBridgeService {
         return text.length() > 160 ? text.substring(0, 160) + "..." : text;
     }
 
-    private String decryptFromStorage(String msgType, String stored) {
+    private String decryptFromStorage(String msgType, String stored, Long conversationId) {
         if (stored == null || stored.isEmpty()) {
             return "";
         }
         if (messageCryptoService == null) {
             return stored;
         }
-        return messageCryptoService.decryptFromStorage(msgType, stored);
+        return messageCryptoService.decryptFromStorage(msgType, stored, conversationId);
     }
 
     private Long submitTask(Long conversationId, Long triggerUserId, Long triggerMsgId, String prompt) {
@@ -230,7 +230,14 @@ public class AgentBridgeService {
      * 实时打断：写 Redis 取消标记（防任务尚在排队）+ 广播 Fanout 控制信号（瞬间命中运行中的 Worker）
      */
     public void requestCancel(Long userId, Long taskId, Long conversationId) {
-        if (!conversationService.isMember(conversationId, userId)) {
+        if (taskId == null || conversationId == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "缺少任务或会话标识");
+        }
+        ImAgentTask task = agentTaskMapper.selectById(taskId);
+        if (task == null || !conversationId.equals(task.getConversationId())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "任务不存在或不属于当前会话");
+        }
+        if (!conversationService.isMember(task.getConversationId(), userId)) {
             throw new BizException(ErrorCode.FORBIDDEN, "无权中止该会话的 AI 任务");
         }
         redisTemplate.opsForValue().set(RedisKeys.agentCancelFlag(taskId), "1", CANCEL_FLAG_TTL);
@@ -240,11 +247,11 @@ public class AgentBridgeService {
                 .operatorUserId(userId)
                 .build();
         rabbitTemplate.convertAndSend(MqConstants.AGENT_CTRL_EXCHANGE, "", ctrl);
-        log.info("已广播 Agent 打断信号: taskId={}, operatorUserId={}", taskId, userId);
+        log.info("已广播 Agent 打断信号: taskId={}, convId={}, operatorUserId={}", taskId, conversationId, userId);
     }
 
     /**
-     * 人机协同审批回调：数据库乐观 CAS 抢占审批单，防止重复点击导致写工具二次执行
+     * 人机协同审批回调：数据库乐观 CAS 抢占审批单，经竞争队列精准路由单个 Worker 执行，防止多实例重复执行写工具
      */
     public void handleApprovalDecision(Long userId, Long taskId, Long approvalId, boolean approved, String comment) {
         ImAgentApproval approval = agentApprovalMapper.selectById(approvalId);
@@ -269,8 +276,8 @@ public class AgentBridgeService {
                 .operatorUserId(userId)
                 .comment(comment)
                 .build();
-        rabbitTemplate.convertAndSend(MqConstants.AGENT_CTRL_EXCHANGE, "", ctrl);
-        log.info("审批决策生效并广播唤醒信号: taskId={}, approvalId={}, decision={}, approver={}",
+        rabbitTemplate.convertAndSend(MqConstants.AGENT_EXCHANGE, MqConstants.AGENT_RESUME_ROUTING_KEY, ctrl);
+        log.info("审批决策生效并投递恢复队列: taskId={}, approvalId={}, decision={}, approver={}",
                 taskId, approvalId, decision, userId);
     }
 

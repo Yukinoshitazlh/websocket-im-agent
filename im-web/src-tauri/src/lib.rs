@@ -11,12 +11,21 @@ use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 const TRAY_ID: &str = "pulseim-tray";
 const KEYRING_SERVICE: &str = "com.pulseim.desktop";
 
-/// Windows WebView2 全局统一启动参数（所有共享同一数据目录的窗口必须完全一致）：
-/// 保留 Tauri 默认禁用特性，同时自动放行真实摄像头/麦克风授权，避免无地址栏桌面端误点拒绝后永久锁死
+/// Windows WebView2 全局统一启动参数（仅保留基础 UI 精简项，绝不禁用 SmartScreen 或全局自动授予音视频权限）
 #[cfg(target_os = "windows")]
-const WINDOWS_WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --auto-accept-camera-and-microphone-capture --use-fake-ui-for-media-stream";
+const WINDOWS_WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
 
-/// 启动前自愈 Windows WebView2 缓存中曾误点「拒绝」的摄像头/麦克风权限（2 -> 1），保留登录态不丢缓存
+#[cfg(target_os = "windows")]
+fn is_pulseim_trusted_origin(origin_key: &str) -> bool {
+    let lower = origin_key.to_ascii_lowercase();
+    lower.starts_with("http://tauri.localhost")
+        || lower.starts_with("https://tauri.localhost")
+        || lower.starts_with("tauri://localhost")
+        || lower.starts_with("http://localhost:5173")
+        || lower.starts_with("http://127.0.0.1:5173")
+}
+
+/// 启动前仅针对 PulseIM 自身来源自愈 Windows WebView2 中误点「拒绝」的摄像头/麦克风权限（2 -> 1），采用原子替换写入
 #[cfg(target_os = "windows")]
 fn heal_windows_webview2_media_permissions() {
     let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
@@ -42,7 +51,10 @@ fn heal_windows_webview2_media_permissions() {
     {
         for key in ["media_stream_camera", "media_stream_mic"] {
             if let Some(origins) = exceptions.get_mut(key).and_then(|v| v.as_object_mut()) {
-                for entry in origins.values_mut() {
+                for (origin_key, entry) in origins.iter_mut() {
+                    if !is_pulseim_trusted_origin(origin_key) {
+                        continue;
+                    }
                     if let Some(obj) = entry.as_object_mut() {
                         if obj.get("setting").and_then(|v| v.as_i64()) == Some(2) {
                             obj.insert("setting".to_string(), serde_json::json!(1));
@@ -55,7 +67,10 @@ fn heal_windows_webview2_media_permissions() {
     }
     if changed {
         if let Ok(updated) = serde_json::to_string(&root) {
-            let _ = fs::write(&pref_path, updated);
+            let tmp_path = pref_path.with_extension("tmp");
+            if fs::write(&tmp_path, updated).is_ok() {
+                let _ = fs::rename(&tmp_path, &pref_path);
+            }
         }
     }
 }
@@ -93,16 +108,26 @@ fn sync_unread_badge(window: WebviewWindow, app: AppHandle, count: u32) {
     }
 }
 
-/// 将敏感凭证（Refresh Token）写入操作系统原生密钥链
+fn validate_secure_secret_key(key: &str) -> Result<(), String> {
+    if key == "im_refresh_token" || key.starts_with("pulseim_e2ee_kp_v1_") {
+        Ok(())
+    } else {
+        Err("不允许访问未在白名单中的安全密钥键名".to_string())
+    }
+}
+
+/// 将敏感凭证（Refresh Token / E2EE 私钥）写入操作系统原生密钥链
 /// Windows Credential Manager / macOS Keychain / Linux Secret Service
 #[tauri::command]
 fn store_secure_secret(key: String, value: String) -> Result<(), String> {
+    validate_secure_secret_key(&key)?;
     let entry = keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|e| e.to_string())?;
     entry.set_password(&value).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn read_secure_secret(key: String) -> Result<Option<String>, String> {
+    validate_secure_secret_key(&key)?;
     let entry = keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|e| e.to_string())?;
     match entry.get_password() {
         Ok(secret) => Ok(Some(secret)),
@@ -113,6 +138,7 @@ fn read_secure_secret(key: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 fn delete_secure_secret(key: String) -> Result<(), String> {
+    validate_secure_secret_key(&key)?;
     let entry = keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|e| e.to_string())?;
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -133,8 +159,12 @@ async fn open_chat_popout(
 ) -> Result<(), String> {
     let safe_id: String = conv_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
         .collect();
+    if safe_id.is_empty() {
+        return Err("非法的会话 ID".to_string());
+    }
     let label = format!("popout-{safe_id}");
 
     if let Some(existing) = app.get_webview_window(&label) {
@@ -144,7 +174,7 @@ async fn open_chat_popout(
         return Ok(());
     }
 
-    let url = WebviewUrl::App(format!("index.html?popout={conv_id}").into());
+    let url = WebviewUrl::App(format!("index.html?popout={safe_id}").into());
     let mut builder = WebviewWindowBuilder::new(&app, &label, url)
         .title(if title.trim().is_empty() {
             "脉信独立会话".to_string()
@@ -319,6 +349,18 @@ fn percent_decode_utf8(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+const MAX_DIRECT_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
 fn sanitize_download_filename(raw: &str) -> String {
     let trimmed = raw.trim();
     let base = trimmed
@@ -333,10 +375,18 @@ fn sanitize_download_filename(raw: &str) -> String {
             c if c.is_control() => '_',
             _ => c,
         })
+        .take(180)
         .collect();
     let cleaned = cleaned.trim_matches(['.', ' ']).to_string();
     if cleaned.is_empty() {
-        "download".to_string()
+        return "download".to_string();
+    }
+    let stem = Path::new(&cleaned)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&cleaned);
+    if is_windows_reserved_stem(stem) {
+        format!("file_{cleaned}")
     } else {
         cleaned
     }
@@ -367,13 +417,16 @@ fn pick_unique_download_path(dir: &Path, file_name: &str) -> PathBuf {
     dir.join(format!("{stem}_{}", std::process::id()))
 }
 
-/// 直接将拉取到的文件二进制保存到系统「下载」目录（避免跳转外部浏览器下载）
+/// 直接将拉取到的文件二进制保存到系统「下载」目录（避免跳转外部浏览器下载，并写入 Mark-of-the-Web 保留 SmartScreen 保护）
 #[tauri::command]
 fn save_file_to_downloads(app: AppHandle, request: Request<'_>) -> Result<String, String> {
     let bytes = match request.body() {
         InvokeBody::Raw(data) => data,
         _ => return Err("无效的文件二进制数据".to_string()),
     };
+    if bytes.len() > MAX_DIRECT_DOWNLOAD_BYTES {
+        return Err("文件超过桌面直存 100MB 上限".to_string());
+    }
     let raw_name = request
         .headers()
         .get("x-file-name")
@@ -385,14 +438,29 @@ fn save_file_to_downloads(app: AppHandle, request: Request<'_>) -> Result<String
     let download_dir = app
         .path()
         .download_dir()
-        .or_else(|_| app.path().desktop_dir())
-        .or_else(|_| app.path().home_dir())
         .map_err(|e| format!("无法定位系统下载目录: {e}"))?;
     fs::create_dir_all(&download_dir).map_err(|e| format!("创建下载目录失败: {e}"))?;
 
     let dest = pick_unique_download_path(&download_dir, &safe_name);
     fs::write(&dest, bytes).map_err(|e| format!("写入本地文件失败: {e}"))?;
+
+    // Windows 写入 NTFS Zone.Identifier ADS（Mark of the Web），防止下载的附件绕过 SmartScreen 与 Office 受保护视图
+    #[cfg(target_os = "windows")]
+    {
+        let ads_path = format!("{}:Zone.Identifier", dest.to_string_lossy());
+        let _ = fs::write(ads_path, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+
     Ok(dest.to_string_lossy().into_owned())
+}
+
+/// 主动销毁独立通话窗（在前端完成 HANGUP/REJECT 信令与媒体轨清理后调用，避免触发 CloseRequested 循环）
+#[tauri::command]
+fn force_close_rtc_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("rtc-call") {
+        let _ = app.emit("pulseim:rtc-window-closed", true);
+        let _ = window.destroy();
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -435,10 +503,11 @@ pub fn run() {
             collect_diagnostic_logs,
             save_file_to_downloads,
             open_chat_popout,
-            open_rtc_call_window
+            open_rtc_call_window,
+            force_close_rtc_window
         ])
         .setup(|app| {
-            log::info!("PulseIM v4.1.7 desktop runtime initialized");
+            log::info!("PulseIM v{} desktop runtime initialized", env!("CARGO_PKG_VERSION"));
 
             let show_item = MenuItem::with_id(app, "show", "打开脉信主界面", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出脉信", true, None::<&str>)?;
@@ -479,8 +548,9 @@ pub fn run() {
                     let _ = window.hide();
                     let _ = window.app_handle().emit("pulseim:window-hidden", true);
                 } else if window.label() == "rtc-call" {
-                    // 独立音视频通话窗口关闭时通知主窗清理状态
-                    let _ = window.app_handle().emit("pulseim:rtc-window-closed", true);
+                    // 拦截 Alt+F4 / 系统关闭按钮：先通知通话窗发 HANGUP/REJECT 挂断并释放媒体设备，再由 force_close_rtc_window 销毁窗口
+                    api.prevent_close();
+                    let _ = window.app_handle().emit("pulseim:rtc-request-close", true);
                 } else {
                     // 独立会话子窗允许正常关闭销毁，并通知主窗更新「独立窗」标记
                     let _ = window.app_handle().emit("pulseim:popout-closed", window.label().to_string());

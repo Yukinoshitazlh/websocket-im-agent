@@ -8,6 +8,7 @@ import com.imagent.agent.mapper.AgentApprovalMapper;
 import com.imagent.agent.mapper.AgentTaskMapper;
 import com.imagent.agent.tool.CreateGroupReminderTool;
 import com.imagent.common.constant.RedisKeys;
+import com.imagent.common.model.ErrorCode;
 import com.imagent.common.model.Result;
 import com.imagent.common.mq.AgentControlEvent;
 import com.imagent.common.mq.AgentTaskEvent;
@@ -29,7 +30,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -95,10 +98,19 @@ public class AgentOrchestrator {
         Long taskId = event.getTaskId();
         Long convId = event.getConversationId();
         long taskStartMs = System.currentTimeMillis();
+        // 原子 CAS 抢占 QUEUED 任务，防止 MQ 重复投递导致同一任务重复执行
+        if (taskMapper.claimQueuedTask(taskId) != 1) {
+            log.info("跳过非 QUEUED 状态的重复 Agent 任务: taskId={}", taskId);
+            return;
+        }
         activeTaskRegistry.register(taskId);
 
         try {
-            updateTaskStatus(taskId, "RUNNING", 0, null);
+            if (activeTaskRegistry.isCancelledWithRedis(taskId)) {
+                finalizeAndPersist(taskId, convId, event.getTriggerMsgId(), "已停止生成。", true, null,
+                        (int) (System.currentTimeMillis() - taskStartMs), 0, 0, null);
+                return;
+            }
             pushService.pushStream(convId, AgentStreamPayload.builder()
                     .taskId(taskId).conversationId(convId).stage("thinking").build());
 
@@ -110,7 +122,7 @@ public class AgentOrchestrator {
                     messages, 0, taskStartMs, event.getUserPrompt(), override);
         } catch (Exception e) {
             log.error("Agent 任务执行失败: taskId={}", taskId, e);
-            markTaskFailed(taskId, convId, e.getMessage(), taskStartMs);
+            markTaskFailed(taskId, convId, sanitizeErrorForUser(e), taskStartMs);
         } finally {
             activeTaskRegistry.unregister(taskId);
         }
@@ -131,6 +143,23 @@ public class AgentOrchestrator {
 
         try {
             AgentCheckpoint cp = objectMapper.readValue(task.getCheckpointState(), AgentCheckpoint.class);
+            if (ctrl.getApprovalId() != null && cp.getApprovalId() != null
+                    && !Objects.equals(ctrl.getApprovalId(), cp.getApprovalId())) {
+                log.warn("忽略不匹配的过期审批唤醒事件: taskId={}, eventApprovalId={}, cpApprovalId={}",
+                        taskId, ctrl.getApprovalId(), cp.getApprovalId());
+                return;
+            }
+            // 原子 CAS 抢占 WAITING_APPROVAL -> RUNNING，彻底杜绝多 Worker 重复执行写工具
+            if (taskMapper.claimWaitingTaskForResume(taskId, cp.getCurrentStep()) != 1) {
+                log.info("审批唤醒已被其他 Worker 抢占处理，跳过重复执行: taskId={}", taskId);
+                return;
+            }
+
+            if (activeTaskRegistry.isCancelledWithRedis(taskId)) {
+                finalizeAndPersist(taskId, convId, cp.getTriggerMsgId(), "任务已取消，未执行待审批操作。", true, 0,
+                        (int) (System.currentTimeMillis() - resumeStartMs), 0, 0, null);
+                return;
+            }
 
             if ("RESUME_REJECTED".equals(ctrl.getControlType())) {
                 String rejectMsg = "已取消该操作。";
@@ -146,7 +175,6 @@ public class AgentOrchestrator {
                 throw new IllegalStateException("找不到待恢复的工具: " + cp.getPendingToolName());
             }
 
-            updateTaskStatus(taskId, "RUNNING", cp.getCurrentStep(), null);
             pushService.pushStream(convId, AgentStreamPayload.builder()
                     .taskId(taskId).conversationId(convId).stage("tool_call").toolName(tool.name()).build());
 
@@ -160,11 +188,13 @@ public class AgentOrchestrator {
             List<Map<String, Object>> messages = new ArrayList<>(cp.getMessages());
             appendToolTurn(messages, cp.getPendingToolCallId(), tool.name(), cp.getPendingToolArgsJson(), observation);
 
+            // 若审批刚好触发于第 maxSteps 步，至少保留 1 步用于向用户总结工具执行结果
+            int resumeStartStep = Math.min(cp.getCurrentStep(), Math.max(0, properties.getMaxSteps() - 1));
             runReactLoop(taskId, convId, cp.getTriggerUserId(), cp.getTriggerMsgId(),
-                    messages, cp.getCurrentStep(), resumeStartMs, null, null);
+                    messages, resumeStartStep, resumeStartMs, null, null);
         } catch (Exception e) {
             log.error("审批唤醒恢复执行失败: taskId={}", taskId, e);
-            markTaskFailed(taskId, convId, e.getMessage(), resumeStartMs);
+            markTaskFailed(taskId, convId, sanitizeErrorForUser(e), resumeStartMs);
         } finally {
             activeTaskRegistry.unregister(taskId);
         }
@@ -184,22 +214,26 @@ public class AgentOrchestrator {
         int totalCompletionTokens = 0;
         StringBuilder streamAccumulator = new StringBuilder();
         StringBuilder pendingBatch = new StringBuilder();
-        Object deltaLock = new Object();
-        Object pushLock = new Object();
+        ReentrantLock deltaLock = new ReentrantLock();
+        ReentrantLock pushLock = new ReentrantLock();
         AtomicInteger chunkSeq = new AtomicInteger(0);
         long[] lastFlushMs = new long[]{0L};
         String streamBufKey = RedisKeys.agentStreamBuffer(taskId);
 
         Runnable flushPendingDelta = () -> {
-            synchronized (pushLock) {
+            pushLock.lock();
+            try {
                 String batch;
-                synchronized (deltaLock) {
+                deltaLock.lock();
+                try {
                     if (pendingBatch.isEmpty()) {
                         return;
                     }
                     batch = pendingBatch.toString();
                     pendingBatch.setLength(0);
                     lastFlushMs[0] = System.currentTimeMillis();
+                } finally {
+                    deltaLock.unlock();
                 }
                 if (activeTaskRegistry.isCancelled(taskId)) {
                     return;
@@ -218,12 +252,13 @@ public class AgentOrchestrator {
                         .chunkSeq(seqNo)
                         .delta(batch)
                         .build());
+            } finally {
+                pushLock.unlock();
             }
         };
 
         for (int step = startStep + 1; step <= properties.getMaxSteps(); step++) {
-            if (activeTaskRegistry.isCancelled(taskId)) {
-                flushPendingDelta.run();
+            if (activeTaskRegistry.isCancelledWithRedis(taskId)) {
                 String partial = streamAccumulator.isEmpty() ? "已停止生成。" : streamAccumulator + "\n\n*（已停止）*";
                 finalizeAndPersist(taskId, convId, triggerMsgId, partial, true, firstTtftMs,
                         (int) (System.currentTimeMillis() - startMs), totalPromptTokens, totalCompletionTokens, null);
@@ -237,7 +272,8 @@ public class AgentOrchestrator {
                     return;
                 }
                 boolean shouldFlush;
-                synchronized (deltaLock) {
+                deltaLock.lock();
+                try {
                     streamAccumulator.append(delta);
                     pendingBatch.append(delta);
                     long now = System.currentTimeMillis();
@@ -245,6 +281,8 @@ public class AgentOrchestrator {
                             || pendingBatch.length() >= 18
                             || delta.indexOf('\n') >= 0
                             || (now - lastFlushMs[0]) >= 50L;
+                } finally {
+                    deltaLock.unlock();
                 }
                 if (shouldFlush) {
                     flushPendingDelta.run();
@@ -259,9 +297,12 @@ public class AgentOrchestrator {
 
             if (turn.isAborted() || activeTaskRegistry.isCancelled(taskId)) {
                 String partial;
-                synchronized (deltaLock) {
+                deltaLock.lock();
+                try {
                     pendingBatch.setLength(0);
                     partial = streamAccumulator.isEmpty() ? "已停止生成。" : streamAccumulator + "\n\n*（已停止）*";
+                } finally {
+                    deltaLock.unlock();
                 }
                 finalizeAndPersist(taskId, convId, triggerMsgId, partial, true, firstTtftMs,
                         (int) (System.currentTimeMillis() - startMs), totalPromptTokens, totalCompletionTokens, null);
@@ -431,7 +472,20 @@ public class AgentOrchestrator {
                 .retrieve()
                 .bodyToMono(new ParameterizedTypeReference<Result<ServerAckPayload>>() {})
                 .block(Duration.ofSeconds(10));
-        return resp != null ? resp.getData() : null;
+        if (resp == null || resp.getCode() != ErrorCode.OK.getCode() || resp.getData() == null) {
+            String errMsg = resp != null ? resp.getMessage() : "空响应";
+            int code = resp != null ? resp.getCode() : -1;
+            throw new IllegalStateException("im-server 拒绝落库 Agent 回复: code=" + code + ", msg=" + errMsg);
+        }
+        return resp.getData();
+    }
+
+    private String sanitizeErrorForUser(Throwable e) {
+        String msg = e == null ? "" : Objects.requireNonNullElse(e.getMessage(), "");
+        if (msg.contains("SSRF") || msg.contains("超时") || msg.contains("协议")) {
+            return msg;
+        }
+        return "AI 助手服务暂时不可用，请稍后重试或检查模型配置";
     }
 
     private List<Map<String, Object>> buildInitialMessages(Long convId, String userPrompt) {

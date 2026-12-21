@@ -6,6 +6,7 @@ import com.imagent.common.model.ErrorCode;
 import com.imagent.server.entity.ImUser;
 import com.imagent.server.mapper.ImUserMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -13,8 +14,10 @@ import java.time.Duration;
 
 /**
  * JWT 令牌版本号与账号状态实时校验服务：
- * 改密或封号时递增 token_version 并刷新 Redis，使旧 7 天 JWT 毫秒级失效。
+ * 改密或封号时递增 token_version 并刷新 Redis，使旧 7 天 JWT 毫秒级失效；
+ * Redis 异常抖动或脏数据时自动降级回源 MySQL，保障认证主链路可用性。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TokenVersionService {
@@ -26,15 +29,25 @@ public class TokenVersionService {
 
     public void assertValidToken(Long userId, int tokenVersion) {
         String key = RedisKeys.userTokenVersion(userId);
-        String cached = redisTemplate.opsForValue().get(key);
-        int currentVersion;
-        int status;
+        String cached = null;
+        try {
+            cached = redisTemplate.opsForValue().get(key);
+        } catch (Exception e) {
+            log.warn("读取 Redis token_version 缓存失败，回源 MySQL 校验: userId={}, err={}", userId, e.getMessage());
+        }
 
+        Integer currentVersion = null;
+        Integer status = null;
         if (cached != null && cached.contains(":")) {
-            String[] parts = cached.split(":", 2);
-            currentVersion = Integer.parseInt(parts[0]);
-            status = Integer.parseInt(parts[1]);
-        } else {
+            try {
+                String[] parts = cached.split(":", 2);
+                currentVersion = Integer.parseInt(parts[0]);
+                status = Integer.parseInt(parts[1]);
+            } catch (NumberFormatException ignored) {
+                // 缓存格式异常时回源 MySQL
+            }
+        }
+        if (currentVersion == null || status == null) {
             ImUser user = userMapper.selectById(userId);
             if (user == null) {
                 throw new BizException(ErrorCode.UNAUTHORIZED, "账号不存在或已被删除");
@@ -53,10 +66,14 @@ public class TokenVersionService {
     }
 
     public void cacheState(Long userId, int tokenVersion, int status) {
-        redisTemplate.opsForValue().set(
-                RedisKeys.userTokenVersion(userId),
-                tokenVersion + ":" + status,
-                CACHE_TTL
-        );
+        try {
+            redisTemplate.opsForValue().set(
+                    RedisKeys.userTokenVersion(userId),
+                    tokenVersion + ":" + status,
+                    CACHE_TTL
+            );
+        } catch (Exception e) {
+            log.warn("写入 Redis token_version 缓存失败（已降级忽略）: userId={}, err={}", userId, e.getMessage());
+        }
     }
 }

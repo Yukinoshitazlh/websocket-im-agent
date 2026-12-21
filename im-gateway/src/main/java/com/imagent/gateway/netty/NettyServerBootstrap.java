@@ -6,11 +6,13 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
+import io.netty.handler.codec.http.websocketx.WebSocketFrameAggregator;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
 import io.netty.handler.timeout.IdleStateHandler;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +20,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
+import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -57,6 +60,7 @@ public class NettyServerBootstrap implements SmartLifecycle {
                     .option(ChannelOption.SO_BACKLOG, 1024)
                     .childOption(ChannelOption.SO_KEEPALIVE, true)
                     .childOption(ChannelOption.TCP_NODELAY, true)
+                    .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(64 * 1024, 256 * 1024))
                     .childHandler(new ChannelInitializer<SocketChannel>() {
                         @Override
                         protected void initChannel(SocketChannel ch) {
@@ -66,17 +70,23 @@ public class NettyServerBootstrap implements SmartLifecycle {
                                     .addLast(new IdleStateHandler(properties.getReaderIdleSeconds(), 0, 0, TimeUnit.SECONDS))
                                     .addLast(jwtHandshakeAuthHandler)
                                     .addLast(new WebSocketServerProtocolHandler(properties.getWsPath(), null, true, 65536))
+                                    .addLast(new WebSocketFrameAggregator(65536))
                                     .addLast(wsFrameDispatchHandler);
                         }
                     });
 
-            serverChannel = bootstrap.bind(properties.getWsPort()).sync().channel();
-            log.info("Netty WebSocket 网关启动成功: nodeId={}, port={}, path={}",
-                    properties.getNodeId(), properties.getWsPort(), properties.getWsPath());
+            String bindHost = (properties.getWsBindAddress() == null || properties.getWsBindAddress().isBlank())
+                    ? "0.0.0.0" : properties.getWsBindAddress().trim();
+            serverChannel = bootstrap.bind(new InetSocketAddress(bindHost, properties.getWsPort())).sync().channel();
+            log.info("Netty WebSocket 网关启动成功: nodeId={}, bind={}:{}, path={}",
+                    properties.getNodeId(), bindHost, properties.getWsPort(), properties.getWsPath());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             stop();
             throw new IllegalStateException("Netty 网关启动被中断", e);
+        } catch (Exception e) {
+            stop();
+            throw new IllegalStateException("Netty 网关启动失败: " + e.getMessage(), e);
         }
     }
 

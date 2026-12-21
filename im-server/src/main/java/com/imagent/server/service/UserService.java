@@ -339,7 +339,7 @@ public class UserService {
         }
 
         if (securityProperties.getAuth().isRequireEmailCode()) {
-            authSecurityService.verifyEmailCode(email, req.getEmailCode());
+            authSecurityService.verifyBindEmailCode(email, req.getEmailCode());
         }
 
         ImUser update = new ImUser();
@@ -355,6 +355,9 @@ public class UserService {
      * 找回密码：发送邮箱重置验证码（校验邮箱已绑定有效账号）
      */
     public SendEmailCodeVO sendPasswordResetCode(String rawEmail, String captchaId, String captchaCode, String clientIp) {
+        // 先执行 IP 限流再查库，防止未认证接口被无限制枚举邮箱与账号状态
+        ServerSecurityProperties.AuthPolicy auth = securityProperties.getAuth();
+        authSecurityService.checkIpRateLimit("pwd_reset_code", clientIp, auth.getIpEmailCodeMaxPerHour(), Duration.ofHours(1));
         String email = authSecurityService.normalizeEmail(rawEmail);
         ImUser user = userMapper.selectOne(new LambdaQueryWrapper<ImUser>()
                 .eq(ImUser::getEmail, email)

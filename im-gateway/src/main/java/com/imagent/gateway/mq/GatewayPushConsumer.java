@@ -29,18 +29,36 @@ public class GatewayPushConsumer {
         if (event == null || event.getTargetUserIds() == null || event.getPacket() == null) {
             return;
         }
+        String jsonFrame;
         try {
-            String jsonFrame = objectMapper.writeValueAsString(event.getPacket());
-            boolean forceLogout = event.getPacket().getType() == WsPacketType.FORCE_LOGOUT;
-            for (Long userId : event.getTargetUserIds()) {
-                if (forceLogout) {
-                    channelManager.forceDisconnect(userId, event.getTargetDeviceId(), jsonFrame);
-                } else {
-                    channelManager.pushToUser(userId, jsonFrame, event.getTargetDeviceId(), event.getExcludeDeviceId());
-                }
-            }
+            jsonFrame = objectMapper.writeValueAsString(event.getPacket());
         } catch (Exception e) {
-            log.error("处理下行推送事件失败: event={}", event, e);
+            log.error("序列化下行推送帧失败: type={}, targetCount={}, err={}",
+                    event.getPacket().getType(), event.getTargetUserIds().size(), e.getMessage());
+            return;
+        }
+
+        WsPacketType packetType = event.getPacket().getType();
+        boolean forceLogout = packetType == WsPacketType.FORCE_LOGOUT;
+        long packetTs = event.getPacket().getTimestamp() == null ? 0L : event.getPacket().getTimestamp();
+        if (packetType == WsPacketType.TYPING && packetTs > 0L
+                && System.currentTimeMillis() - packetTs > 15_000L) {
+            return;
+        }
+
+        for (Long userId : event.getTargetUserIds()) {
+            if (userId == null) {
+                continue;
+            }
+            try {
+                if (forceLogout) {
+                    channelManager.forceDisconnect(userId, event.getTargetDeviceId(), jsonFrame, packetTs);
+                } else {
+                    channelManager.pushToUser(userId, jsonFrame, event.getTargetDeviceId(), event.getExcludeDeviceId(), packetType);
+                }
+            } catch (Exception e) {
+                log.error("下行推送单用户失败: userId={}, type={}, err={}", userId, packetType, e.getMessage());
+            }
         }
     }
 }

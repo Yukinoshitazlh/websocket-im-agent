@@ -1,5 +1,5 @@
 import type { ApiResult, FileUploadResp } from '../types/im';
-import { resolveApiUrl } from './runtime';
+import { readStoredToken, resolveApiUrl } from './runtime';
 
 let unauthorizedHandler: ((message: string) => void) | null = null;
 let refreshTokenHandler: (() => Promise<string | null>) | null = null;
@@ -16,14 +16,43 @@ export function setRefreshTokenHandler(handler: (() => Promise<string | null>) |
   refreshTokenHandler = handler;
 }
 
-async function runSingleFlightRefresh(): Promise<string | null> {
+async function runSingleFlightRefresh(failedToken?: string): Promise<string | null> {
   if (!refreshTokenHandler) return null;
   if (!activeRefreshPromise) {
-    activeRefreshPromise = refreshTokenHandler().finally(() => {
+    const execute = async (): Promise<string | null> => {
+      // 多窗口/多标签页间使用 Web Locks 串行协调 Refresh Token 轮换，防止并发使用同一一次性 Refresh Token 互踢
+      const navLocks = typeof navigator !== 'undefined' ? (navigator as any).locks : null;
+      if (navLocks && typeof navLocks.request === 'function') {
+        return navLocks.request('pulseim_auth_refresh_lock', async () => {
+          const latest = readStoredToken();
+          if (failedToken && latest && latest !== failedToken) {
+            return latest;
+          }
+          return refreshTokenHandler ? refreshTokenHandler() : null;
+        });
+      }
+      return refreshTokenHandler ? refreshTokenHandler() : null;
+    };
+    activeRefreshPromise = execute().finally(() => {
       activeRefreshPromise = null;
     });
   }
   return activeRefreshPromise;
+}
+
+async function parseApiResponse<T>(res: Response): Promise<ApiResult<T>> {
+  const text = await res.text();
+  if (!text) {
+    if (!res.ok) {
+      throw new Error(`服务响应异常（HTTP ${res.status}）`);
+    }
+    return { code: 200, message: 'ok', data: undefined as T };
+  }
+  try {
+    return JSON.parse(text) as ApiResult<T>;
+  } catch {
+    throw new Error(res.ok ? '服务端响应格式异常' : `服务暂时不可用（HTTP ${res.status}），请稍后重试`);
+  }
 }
 
 export async function apiRequest<T>(
@@ -40,7 +69,7 @@ export async function apiRequest<T>(
     headers['Authorization'] = 'Bearer ' + token;
   }
   const res = await fetch(resolveApiUrl(path), { ...options, headers });
-  const json = (await res.json()) as ApiResult<T>;
+  const json = await parseApiResponse<T>(res);
   if (json.code !== 200) {
     // Access Token 过期（4010）：单飞锁静默轮换 Refresh Token 并自动重放当前请求
     if (
@@ -50,7 +79,7 @@ export async function apiRequest<T>(
       !path.includes('/api/auth/refresh') &&
       refreshTokenHandler
     ) {
-      const freshToken = await runSingleFlightRefresh();
+      const freshToken = await runSingleFlightRefresh(token);
       if (freshToken) {
         return apiRequest<T>(path, freshToken, options, true);
       }
@@ -81,12 +110,12 @@ export async function computeFileSha256(file: File): Promise<string | null> {
   }
 }
 
-function uploadFormWithXhr<T>(
+function sendXhrOnce<T>(
   path: string,
   token: string,
   form: FormData,
   onProgress?: (percent: number) => void
-): Promise<T> {
+): Promise<{ ok: true; data: T } | { ok: false; code: number; message: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', resolveApiUrl(path), true);
@@ -102,13 +131,13 @@ function uploadFormWithXhr<T>(
       try {
         const json = JSON.parse(xhr.responseText) as ApiResult<T>;
         if (json.code !== 200) {
-          reject(new Error(json.message || '文件上传失败'));
+          resolve({ ok: false, code: json.code, message: json.message || '文件上传失败' });
           return;
         }
         onProgress?.(100);
-        resolve(json.data);
+        resolve({ ok: true, data: json.data });
       } catch {
-        reject(new Error('文件上传响应解析失败'));
+        reject(new Error(xhr.status >= 400 ? `文件上传失败（HTTP ${xhr.status}）` : '文件上传响应解析失败'));
       }
     };
     xhr.onerror = () => reject(new Error('网络异常，文件上传失败'));
@@ -116,10 +145,34 @@ function uploadFormWithXhr<T>(
   });
 }
 
+async function uploadFormWithXhr<T>(
+  path: string,
+  token: string,
+  buildForm: () => FormData,
+  onProgress?: (percent: number) => void
+): Promise<{ data: T; tokenUsed: string }> {
+  let activeToken = token;
+  let first = await sendXhrOnce<T>(path, activeToken, buildForm(), onProgress);
+  if (!first.ok && activeToken && first.code === 4010 && refreshTokenHandler) {
+    const freshToken = await runSingleFlightRefresh(activeToken);
+    if (freshToken) {
+      activeToken = freshToken;
+      first = await sendXhrOnce<T>(path, activeToken, buildForm(), onProgress);
+    }
+  }
+  if (!first.ok) {
+    if (activeToken && first.code === 4010 && unauthorizedHandler) {
+      unauthorizedHandler(first.message || '登录状态已失效，请重新登录');
+    }
+    throw new Error(first.message || '文件上传失败');
+  }
+  return { data: first.data, tokenUsed: activeToken };
+}
+
 /**
  * 统一文件上传入口：
  * 1. 先做 SHA-256 秒传探测；
- * 2. <= 4MB 走 XHR 单次直传（带实时进度条）；
+ * 2. <= 4MB 走 XHR 单次直传（带实时进度条与 4010 自动无感续期）；
  * 3. > 4MB（最高 100MB）自动切换 2MB 分片上传 + 进度条 + 服务端合并与缩略图生成。
  */
 export async function uploadFileWithInstantCheck(
@@ -131,14 +184,18 @@ export async function uploadFileWithInstantCheck(
   } = {}
 ): Promise<FileUploadResp> {
   const { onProgress, durationSec } = options;
+  let activeToken = token;
+  const resolveLatestToken = () => readStoredToken() || activeToken;
+
   onProgress?.(3);
   const sha256 = await computeFileSha256(file);
   if (sha256) {
     try {
       const hit = await apiRequest<FileUploadResp | null>(
         `/api/files/instant-check?sha256=${encodeURIComponent(sha256)}`,
-        token
+        resolveLatestToken()
       );
+      activeToken = resolveLatestToken();
       if (hit) {
         onProgress?.(100);
         return {
@@ -160,7 +217,7 @@ export async function uploadFileWithInstantCheck(
       instantHit?: boolean;
       file?: FileUploadResp;
       uploadId?: string;
-    }>('/api/files/chunk/init', token, {
+    }>('/api/files/chunk/init', resolveLatestToken(), {
       method: 'POST',
       body: JSON.stringify({
         fileName: file.name,
@@ -170,6 +227,7 @@ export async function uploadFileWithInstantCheck(
         durationSec
       })
     });
+    activeToken = resolveLatestToken();
     if (init.instantHit && init.file) {
       onProgress?.(100);
       return { ...init.file, fileName: file.name || init.file.fileName, instantHit: true };
@@ -179,17 +237,25 @@ export async function uploadFileWithInstantCheck(
       const start = i * CHUNK_SIZE_BYTES;
       const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
       const blob = file.slice(start, end);
-      const form = new FormData();
-      form.append('uploadId', uploadId);
-      form.append('chunkIndex', String(i));
-      form.append('chunk', blob, `part_${i}.bin`);
-      await uploadFormWithXhr('/api/files/chunk/upload', token, form, (partPct) => {
-        const overall = Math.min(96, Math.round(((i + partPct / 100) / totalChunks) * 95));
-        onProgress?.(overall);
-      });
+      const res = await uploadFormWithXhr(
+        '/api/files/chunk/upload',
+        resolveLatestToken(),
+        () => {
+          const form = new FormData();
+          form.append('uploadId', uploadId);
+          form.append('chunkIndex', String(i));
+          form.append('chunk', blob, `part_${i}.bin`);
+          return form;
+        },
+        (partPct) => {
+          const overall = Math.min(96, Math.round(((i + partPct / 100) / totalChunks) * 95));
+          onProgress?.(overall);
+        }
+      );
+      activeToken = res.tokenUsed;
     }
     onProgress?.(98);
-    const merged = await apiRequest<FileUploadResp>('/api/files/chunk/complete', token, {
+    const merged = await apiRequest<FileUploadResp>('/api/files/chunk/complete', resolveLatestToken(), {
       method: 'POST',
       body: JSON.stringify({ uploadId })
     });
@@ -197,10 +263,18 @@ export async function uploadFileWithInstantCheck(
     return { ...merged, fileName: file.name || merged.fileName };
   }
 
-  const form = new FormData();
-  form.append('file', file);
-  if (durationSec && durationSec > 0) {
-    form.append('durationSec', String(Math.round(durationSec)));
-  }
-  return uploadFormWithXhr<FileUploadResp>('/api/files/upload', token, form, onProgress);
+  const res = await uploadFormWithXhr<FileUploadResp>(
+    '/api/files/upload',
+    resolveLatestToken(),
+    () => {
+      const form = new FormData();
+      form.append('file', file);
+      if (durationSec && durationSec > 0) {
+        form.append('durationSec', String(Math.round(durationSec)));
+      }
+      return form;
+    },
+    onProgress
+  );
+  return res.data;
 }

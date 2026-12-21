@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
+import com.imagent.common.security.OutboundUrlGuard;
 import com.imagent.server.entity.ImMessage;
 import com.imagent.server.mapper.ImMessageMapper;
 import lombok.RequiredArgsConstructor;
@@ -38,7 +39,11 @@ public class VoiceTranscribeService {
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
+
+    private record SttTarget(String endpoint, String apiKey, boolean userProvided) {
+    }
 
     private final ImMessageMapper messageMapper;
     private final ConversationService conversationService;
@@ -81,17 +86,23 @@ public class VoiceTranscribeService {
             throw new BizException(ErrorCode.BAD_REQUEST, "无法读取该语音音频文件");
         }
 
-        String endpoint = resolveSttEndpoint(userId);
-        String apiKey = resolveSttApiKey(userId);
+        SttTarget target = resolveSttTarget(userId);
         String model = (sttModel == null || sttModel.isBlank()) ? "whisper-1" : sttModel.trim();
-        if (endpoint.isBlank() || apiKey.isBlank()) {
+        if (target == null) {
             throw new BizException(
                     ErrorCode.BAD_REQUEST,
                     "该历史语音未附带识别文本，且服务端未配置 STT_API_URL / STT_API_KEY；新录制的语音将自动支持即时转文字"
             );
         }
+        if (target.userProvided()) {
+            try {
+                OutboundUrlGuard.validateExternalBaseUrl(target.endpoint(), false, true);
+            } catch (IllegalArgumentException e) {
+                throw new BizException(ErrorCode.BAD_REQUEST, e.getMessage());
+            }
+        }
 
-        String transcript = callOpenAiTranscription(endpoint, apiKey, model, fileName, audioBytes);
+        String transcript = callOpenAiTranscription(target.endpoint(), target.apiKey(), model, fileName, audioBytes);
         if (transcript.isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "未识别出有效语音内容");
         }
@@ -146,25 +157,26 @@ public class VoiceTranscribeService {
         return null;
     }
 
-    private String resolveSttEndpoint(Long userId) {
-        if (sttApiUrl != null && !sttApiUrl.isBlank()) {
+    /**
+     * 成对原子解析 (endpoint, apiKey)，杜绝服务端 STT_API_KEY 与用户 BYOK Base URL 交叉混用导致密钥泄露。
+     */
+    private SttTarget resolveSttTarget(Long userId) {
+        boolean hasServerUrl = sttApiUrl != null && !sttApiUrl.isBlank();
+        boolean hasServerKey = sttApiKey != null && !sttApiKey.isBlank();
+        if (hasServerUrl && hasServerKey) {
             String clean = sttApiUrl.trim().replaceAll("/+$", "");
-            return clean.endsWith("/audio/transcriptions") ? clean : clean + "/audio/transcriptions";
+            String endpoint = clean.endsWith("/audio/transcriptions") ? clean : clean + "/audio/transcriptions";
+            return new SttTarget(endpoint, sttApiKey.trim(), false);
         }
         UserLlmConfigService.ResolvedLlmConfig byok = userLlmConfigService.resolveActiveConfig(userId);
-        if (byok != null && byok.baseUrl() != null && !byok.baseUrl().isBlank()) {
+        if (byok != null
+                && byok.baseUrl() != null && !byok.baseUrl().isBlank()
+                && byok.apiKey() != null && !byok.apiKey().isBlank()) {
             String clean = byok.baseUrl().trim().replaceAll("/+$", "");
-            return clean.endsWith("/audio/transcriptions") ? clean : clean + "/audio/transcriptions";
+            String endpoint = clean.endsWith("/audio/transcriptions") ? clean : clean + "/audio/transcriptions";
+            return new SttTarget(endpoint, byok.apiKey().trim(), true);
         }
-        return "";
-    }
-
-    private String resolveSttApiKey(Long userId) {
-        if (sttApiKey != null && !sttApiKey.isBlank()) {
-            return sttApiKey.trim();
-        }
-        UserLlmConfigService.ResolvedLlmConfig byok = userLlmConfigService.resolveActiveConfig(userId);
-        return byok != null && byok.apiKey() != null ? byok.apiKey().trim() : "";
+        return null;
     }
 
     private String callOpenAiTranscription(String endpoint, String apiKey, String model, String fileName, byte[] audioBytes) {
@@ -198,7 +210,7 @@ public class VoiceTranscribeService {
             throw be;
         } catch (Exception e) {
             log.warn("调用 STT 转写异常: err={}", e.getMessage());
-            throw new BizException(ErrorCode.BAD_REQUEST, "语音转文字请求失败：" + e.getMessage());
+            throw new BizException(ErrorCode.BAD_REQUEST, "语音转文字服务暂时不可用，请稍后重试");
         }
     }
 
@@ -211,8 +223,14 @@ public class VoiceTranscribeService {
 
     private static void writeFileField(ByteArrayOutputStream out, String boundary, String name, String fileName,
                                        String contentType, byte[] bytes) throws Exception {
+        String safeFileName = (fileName == null ? "voice.webm" : fileName)
+                .replaceAll("[\\r\\n\"\\\\]", "_")
+                .trim();
+        if (safeFileName.isEmpty()) {
+            safeFileName = "voice.webm";
+        }
         String header = "--" + boundary + "\r\n"
-                + "Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + fileName + "\"\r\n"
+                + "Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" + safeFileName + "\"\r\n"
                 + "Content-Type: " + contentType + "\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
         out.write(bytes);

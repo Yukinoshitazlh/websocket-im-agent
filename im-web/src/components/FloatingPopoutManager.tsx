@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { useChatStore } from '../stores/chat';
@@ -46,6 +46,12 @@ export function FloatingPopoutManager({
 }: FloatingPopoutManagerProps) {
   const conversations = useChatStore((s) => s.conversations);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   const visibleWindows = windows.filter((w) => !w.minimized);
   const minimizedWindows = windows.filter((w) => w.minimized);

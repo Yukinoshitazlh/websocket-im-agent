@@ -25,6 +25,8 @@ public final class MqConstants {
     public static final String AGENT_TASK_DLQ = "im.agent.task.dlq";
     public static final String AGENT_TASK_DLQ_ROUTING_KEY = "agent.task.dead";
 
-    // 3. Agent 控制信号广播拓扑（用于实时打断 Cancel 与人机审批唤醒）
+    // 3. Agent 控制信号广播拓扑（用于实时打断 Cancel）与审批恢复竞争队列（防止多实例重复执行写工具）
     public static final String AGENT_CTRL_EXCHANGE = "im.agent.ctrl.exchange";
+    public static final String AGENT_RESUME_QUEUE = "im.agent.resume.queue";
+    public static final String AGENT_RESUME_ROUTING_KEY = "agent.resume";
 }

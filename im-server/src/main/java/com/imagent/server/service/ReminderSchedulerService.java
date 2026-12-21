@@ -68,10 +68,14 @@ public class ReminderSchedulerService {
         try {
             List<ImGroupReminder> dueList = reminderMapper.selectDuePending(20);
             for (ImGroupReminder r : dueList) {
-                triggerReminderIfPending(r.getId());
+                try {
+                    triggerReminderIfPending(r.getId());
+                } catch (Exception itemEx) {
+                    log.error("数据库兜底触发到期提醒失败: reminderId={}", r.getId(), itemEx);
+                }
             }
         } catch (Exception e) {
-            log.debug("数据库提醒兜底扫描跳过本次异常: {}", e.getMessage());
+            log.warn("数据库提醒兜底扫描异常: {}", e.getMessage());
         }
     }
 

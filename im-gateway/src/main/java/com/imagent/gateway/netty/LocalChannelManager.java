@@ -13,21 +13,21 @@ import io.netty.util.AttributeKey;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 多端本地长连接与 Redis 分布式路由表管理器（v4.0 多端共存升级）：
- * 1. 支持同账号多端同时在线（DESKTOP + WEB + MOBILE 共存），同时保持“同平台互斥”（新 PC 顶旧 PC）；
- * 2. Redis Hash im:route:devices:{userId} 精细记录每台设备所在网关节点，并聚合活跃节点至 im:route:user:{userId} 保持全链路兼容；
- * 3. 支持按 targetDeviceId 精准踢下线某台设备，也支持改密/封号全端强制断连及优雅停机排空。
+ * 多端本地长连接与 Redis 分布式路由表管理器（v4.1 并发与背压加固版）：
+ * 1. 所有内存 Map 变更均在 userDevicesMap.compute(...) 内原子执行，彻底消除嵌套 Map 误删孤立连接与同端并发互踢竞态；
+ * 2. Redis 设备路由写入、CAS 删除、宕机节点僵尸设备清理与节点集合聚合通过单次 Lua 脚本原子完成（1 RTT）；
+ * 3. 下行推送校验 channel.isWritable() 背压，防止慢消费者拖垮堆外内存；
+ * 4. 校验 FORCE_LOGOUT 时间戳晚于建连时间，防止队列陈旧踢出消息误伤刚重登的新会话。
  */
 @Slf4j
 @Component
@@ -38,8 +38,121 @@ public class LocalChannelManager {
     public static final AttributeKey<String> ATTR_DEVICE_ID = AttributeKey.valueOf("im.deviceId");
     public static final AttributeKey<String> ATTR_PLATFORM = AttributeKey.valueOf("im.platform");
     public static final AttributeKey<String> ATTR_DEVICE_NAME = AttributeKey.valueOf("im.deviceName");
+    public static final AttributeKey<Long> ATTR_CONNECTED_AT = AttributeKey.valueOf("im.connectedAt");
+    public static final AttributeKey<Long> ATTR_LAST_RENEW_MS = AttributeKey.valueOf("im.lastRenewMs");
     public static final int WS_CLOSE_KICKED = 4001;
     private static final long ROUTE_TTL_SECONDS = 90L;
+    private static final long ROUTE_TTL_MS = ROUTE_TTL_SECONDS * 1000L;
+    private static final long MIN_RENEW_INTERVAL_MS = 15_000L;
+
+    /**
+     * 原子写入/续期设备路由 + 清理超时僵尸设备 + 聚合 im:route:user:{userId}（1 RTT）
+     * KEYS[1] = im:route:devices:{userId}, KEYS[2] = im:route:user:{userId}
+     * ARGV[1] = deviceId, ARGV[2] = value ("nodeId|platform|deviceName|nowMs|connId"),
+     * ARGV[3] = nowMs, ARGV[4] = ttlSeconds, ARGV[5] = staleThresholdMs
+     */
+    private static final DefaultRedisScript<Long> UPSERT_ROUTE_SCRIPT = new DefaultRedisScript<>(
+            """
+            local devKey = KEYS[1]
+            local userKey = KEYS[2]
+            local devId = ARGV[1]
+            local val = ARGV[2]
+            local nowMs = tonumber(ARGV[3])
+            local ttlSec = tonumber(ARGV[4])
+            local staleMs = tonumber(ARGV[5])
+
+            redis.call('HSET', devKey, devId, val)
+            redis.call('EXPIRE', devKey, ttlSec)
+
+            local all = redis.call('HGETALL', devKey)
+            local nodes = {}
+            local seen = {}
+            for i = 1, #all, 2 do
+                local f = all[i]
+                local v = all[i + 1]
+                local parts = {}
+                for p in string.gmatch(v .. '|', '([^|]*)|') do
+                    table.insert(parts, p)
+                end
+                local node = parts[1] or ''
+                local ts = tonumber(parts[4]) or nowMs
+                if (nowMs - ts) > staleMs then
+                    redis.call('HDEL', devKey, f)
+                elseif node ~= '' and not seen[node] then
+                    seen[node] = true
+                    table.insert(nodes, node)
+                end
+            end
+
+            if #nodes == 0 then
+                redis.call('DEL', userKey)
+            else
+                redis.call('SET', userKey, table.concat(nodes, ','), 'EX', ttlSec)
+            end
+            return #nodes
+            """,
+            Long.class
+    );
+
+    /**
+     * 原子 CAS 删除设备路由（仅当 nodeId 且 connId 匹配时删除，防重连竞态误删新连接）+ 清理僵尸 + 重新聚合
+     * KEYS[1] = im:route:devices:{userId}, KEYS[2] = im:route:user:{userId}
+     * ARGV[1] = deviceId, ARGV[2] = expectedNodeId, ARGV[3] = expectedConnId (空串表示仅按 nodeId 匹配),
+     * ARGV[4] = nowMs, ARGV[5] = ttlSeconds, ARGV[6] = staleThresholdMs
+     */
+    private static final DefaultRedisScript<Long> REMOVE_ROUTE_SCRIPT = new DefaultRedisScript<>(
+            """
+            local devKey = KEYS[1]
+            local userKey = KEYS[2]
+            local devId = ARGV[1]
+            local expectedNode = ARGV[2]
+            local expectedConn = ARGV[3]
+            local nowMs = tonumber(ARGV[4])
+            local ttlSec = tonumber(ARGV[5])
+            local staleMs = tonumber(ARGV[6])
+
+            local cur = redis.call('HGET', devKey, devId)
+            if cur then
+                local parts = {}
+                for p in string.gmatch(cur .. '|', '([^|]*)|') do
+                    table.insert(parts, p)
+                end
+                local curNode = parts[1] or ''
+                local curConn = parts[5] or ''
+                if curNode == expectedNode and (expectedConn == '' or curConn == '' or curConn == expectedConn) then
+                    redis.call('HDEL', devKey, devId)
+                end
+            end
+
+            local all = redis.call('HGETALL', devKey)
+            local nodes = {}
+            local seen = {}
+            for i = 1, #all, 2 do
+                local f = all[i]
+                local v = all[i + 1]
+                local parts = {}
+                for p in string.gmatch(v .. '|', '([^|]*)|') do
+                    table.insert(parts, p)
+                end
+                local node = parts[1] or ''
+                local ts = tonumber(parts[4]) or nowMs
+                if (nowMs - ts) > staleMs then
+                    redis.call('HDEL', devKey, f)
+                elseif node ~= '' and not seen[node] then
+                    seen[node] = true
+                    table.insert(nodes, node)
+                end
+            end
+
+            if #nodes == 0 then
+                redis.call('DEL', userKey)
+            else
+                redis.call('SET', userKey, table.concat(nodes, ','), 'EX', ttlSec)
+            end
+            return #nodes
+            """,
+            Long.class
+    );
 
     /** userId -> (deviceId -> Channel) */
     private final ConcurrentHashMap<Long, ConcurrentHashMap<String, Channel>> userDevicesMap = new ConcurrentHashMap<>();
@@ -53,49 +166,65 @@ public class LocalChannelManager {
             deviceId = "dev-" + channel.id().asShortText();
             channel.attr(ATTR_DEVICE_ID).set(deviceId);
         }
-        String platform = channel.attr(ATTR_PLATFORM).get();
-        if (platform == null || platform.isBlank()) {
-            platform = "WEB";
-            channel.attr(ATTR_PLATFORM).set(platform);
-        }
-        String deviceName = channel.attr(ATTR_DEVICE_NAME).get();
-        if (deviceName == null) {
-            deviceName = "";
-        }
+        String platform = sanitizeDelimiter(channel.attr(ATTR_PLATFORM).get(), "WEB");
+        channel.attr(ATTR_PLATFORM).set(platform);
+        String deviceName = sanitizeDelimiter(channel.attr(ATTR_DEVICE_NAME).get(), "");
+        channel.attr(ATTR_DEVICE_NAME).set(deviceName);
 
-        ConcurrentHashMap<String, Channel> devices = userDevicesMap.computeIfAbsent(userId, k -> new ConcurrentHashMap<>());
+        long nowMs = System.currentTimeMillis();
+        channel.attr(ATTR_CONNECTED_AT).set(nowMs);
+        channel.attr(ATTR_LAST_RENEW_MS).set(nowMs);
 
-        // 1. 同一 deviceId 重复建连：替换旧 Channel
-        Channel sameDevPrev = devices.put(deviceId, channel);
-        if (sameDevPrev != null && sameDevPrev != channel && sameDevPrev.isActive()) {
-            log.info("同设备重复建连，静默关闭旧连接（不触发 FORCE_LOGOUT 避免同端重连竞态误退）: userId={}, deviceId={}, oldCh={}",
-                    userId, deviceId, sameDevPrev.id().asShortText());
+        final String finalDeviceId = deviceId;
+        final String finalPlatform = platform;
+        AtomicReference<Channel> replacedSameDev = new AtomicReference<>();
+        List<Map.Entry<String, Channel>> kickedSamePlatform = new ArrayList<>();
+        int[] activeCount = new int[1];
+
+        // 原子执行本机设备替换与同端互斥，绝不在 compute 内执行阻塞 I/O
+        userDevicesMap.compute(userId, (uid, devices) -> {
+            ConcurrentHashMap<String, Channel> map = devices != null ? devices : new ConcurrentHashMap<>();
+            Channel prev = map.put(finalDeviceId, channel);
+            if (prev != null && prev != channel) {
+                replacedSameDev.set(prev);
+            }
+            for (Map.Entry<String, Channel> entry : new ArrayList<>(map.entrySet())) {
+                String existingDevId = entry.getKey();
+                Channel existingCh = entry.getValue();
+                if (existingDevId.equals(finalDeviceId) || existingCh == channel) {
+                    continue;
+                }
+                String existingPlatform = existingCh.attr(ATTR_PLATFORM).get();
+                if (finalPlatform.equalsIgnoreCase(existingPlatform)) {
+                    map.remove(existingDevId, existingCh);
+                    kickedSamePlatform.add(entry);
+                }
+            }
+            activeCount[0] = map.size();
+            return map;
+        });
+
+        Channel sameDevPrev = replacedSameDev.get();
+        if (sameDevPrev != null && sameDevPrev.isActive()) {
+            log.info("同设备重复建连，静默关闭旧连接: userId={}, deviceId={}, oldCh={}",
+                    userId, finalDeviceId, sameDevPrev.id().asShortText());
             sameDevPrev.close();
         }
 
-        // 2. 同端互斥（例如 PC 顶 PC、Web 顶 Web），保留跨平台设备继续在线（DESKTOP + WEB + MOBILE 共存）
-        for (Map.Entry<String, Channel> entry : new ArrayList<>(devices.entrySet())) {
-            String existingDevId = entry.getKey();
-            Channel existingCh = entry.getValue();
-            if (existingDevId.equals(deviceId) || existingCh == channel) {
-                continue;
-            }
-            String existingPlatform = existingCh.attr(ATTR_PLATFORM).get();
-            if (platform.equalsIgnoreCase(existingPlatform)) {
-                if (devices.remove(existingDevId, existingCh)) {
-                    log.info("同平台设备顶号下线: userId={}, platform={}, oldDevice={}, newDevice={}",
-                            userId, platform, existingDevId, deviceId);
-                    removeDeviceRoute(userId, existingDevId);
-                    if (existingCh.isActive()) {
-                        sendKickAndClose(existingCh, buildDuplicateKickFrame("你的账号已在另一台同类型设备登录，当前连接已下线"));
-                    }
-                }
+        for (Map.Entry<String, Channel> kicked : kickedSamePlatform) {
+            String kickedDevId = kicked.getKey();
+            Channel kickedCh = kicked.getValue();
+            log.info("同平台设备顶号下线: userId={}, platform={}, oldDevice={}, newDevice={}",
+                    userId, finalPlatform, kickedDevId, finalDeviceId);
+            removeDeviceRoute(userId, kickedDevId, kickedCh.id().asLongText());
+            if (kickedCh.isActive()) {
+                sendKickAndClose(kickedCh, buildDuplicateKickFrame("你的账号已在另一台同类型设备登录，当前连接已下线"));
             }
         }
 
-        upsertDeviceRoute(userId, deviceId, platform, deviceName);
+        upsertDeviceRoute(userId, finalDeviceId, finalPlatform, deviceName, channel.id().asLongText());
         log.info("用户设备上线绑定成功: userId={}, deviceId={}, platform={}, nodeId={}, activeDevices={}",
-                userId, deviceId, platform, properties.getNodeId(), devices.size());
+                userId, finalDeviceId, finalPlatform, properties.getNodeId(), activeCount[0]);
     }
 
     public void renewRoute(Long userId) {
@@ -103,27 +232,24 @@ public class LocalChannelManager {
     }
 
     public void renewRoute(Long userId, String deviceId) {
-        if (userId == null) {
+        if (userId == null || deviceId == null || deviceId.isBlank()) {
             return;
         }
-        try {
-            String devicesKey = RedisKeys.userDeviceRoutes(userId);
-            if (deviceId != null && !deviceId.isBlank()) {
-                ConcurrentHashMap<String, Channel> devices = userDevicesMap.get(userId);
-                Channel ch = devices == null ? null : devices.get(deviceId);
-                if (ch != null && ch.isActive()) {
-                    String pf = ch.attr(ATTR_PLATFORM).get();
-                    String name = ch.attr(ATTR_DEVICE_NAME).get();
-                    String val = properties.getNodeId() + "|" + (pf == null ? "WEB" : pf)
-                            + "|" + (name == null ? "" : name) + "|" + System.currentTimeMillis();
-                    redisTemplate.opsForHash().put(devicesKey, deviceId, val);
-                }
-            }
-            redisTemplate.expire(devicesKey, ROUTE_TTL_SECONDS, TimeUnit.SECONDS);
-            syncAggregatedUserRoute(userId);
-        } catch (Exception e) {
-            log.warn("续期多端路由失败: userId={}, err={}", userId, e.getMessage());
+        ConcurrentHashMap<String, Channel> devices = userDevicesMap.get(userId);
+        Channel ch = devices == null ? null : devices.get(deviceId);
+        if (ch == null || !ch.isActive()) {
+            return;
         }
+        // 单连接节流：15 秒内不重复打 Redis，防止高频 PING 放大 Redis 负载
+        long nowMs = System.currentTimeMillis();
+        Long lastRenew = ch.attr(ATTR_LAST_RENEW_MS).get();
+        if (lastRenew != null && (nowMs - lastRenew) < MIN_RENEW_INTERVAL_MS) {
+            return;
+        }
+        ch.attr(ATTR_LAST_RENEW_MS).set(nowMs);
+        String pf = sanitizeDelimiter(ch.attr(ATTR_PLATFORM).get(), "WEB");
+        String name = sanitizeDelimiter(ch.attr(ATTR_DEVICE_NAME).get(), "");
+        upsertDeviceRoute(userId, deviceId, pf, name, ch.id().asLongText());
     }
 
     public void unbind(Channel channel) {
@@ -132,167 +258,200 @@ public class LocalChannelManager {
         if (userId == null || deviceId == null) {
             return;
         }
-        ConcurrentHashMap<String, Channel> devices = userDevicesMap.get(userId);
-        if (devices == null) {
-            return;
-        }
-        boolean removed = devices.remove(deviceId, channel);
-        if (removed) {
-            if (devices.isEmpty()) {
-                userDevicesMap.remove(userId, devices);
+        boolean[] removed = new boolean[1];
+        userDevicesMap.computeIfPresent(userId, (uid, devices) -> {
+            if (devices.remove(deviceId, channel)) {
+                removed[0] = true;
             }
-            removeDeviceRoute(userId, deviceId);
+            return devices.isEmpty() ? null : devices;
+        });
+        if (removed[0]) {
+            removeDeviceRoute(userId, deviceId, channel.id().asLongText());
             log.info("用户设备下线解绑: userId={}, deviceId={}, channel={}", userId, deviceId, channel.id().asShortText());
         }
     }
 
     public void pushToUser(Long userId, String jsonFrame) {
-        pushToUser(userId, jsonFrame, null, null);
+        pushToUser(userId, jsonFrame, null, null, null);
     }
 
     public void pushToUser(Long userId, String jsonFrame, String targetDeviceId, String excludeDeviceId) {
+        pushToUser(userId, jsonFrame, targetDeviceId, excludeDeviceId, null);
+    }
+
+    public void pushToUser(Long userId, String jsonFrame, String targetDeviceId, String excludeDeviceId, WsPacketType packetType) {
         ConcurrentHashMap<String, Channel> devices = userDevicesMap.get(userId);
         if (devices == null || devices.isEmpty()) {
             return;
         }
         if (targetDeviceId != null && !targetDeviceId.isBlank()) {
             Channel ch = devices.get(targetDeviceId);
-            if (ch != null && ch.isActive()) {
-                ch.writeAndFlush(new TextWebSocketFrame(jsonFrame));
-            }
+            writeWithBackpressure(ch, jsonFrame, packetType, userId);
             return;
         }
         for (Map.Entry<String, Channel> entry : devices.entrySet()) {
             if (excludeDeviceId != null && excludeDeviceId.equals(entry.getKey())) {
                 continue;
             }
-            Channel ch = entry.getValue();
-            if (ch != null && ch.isActive()) {
-                ch.writeAndFlush(new TextWebSocketFrame(jsonFrame));
-            }
+            writeWithBackpressure(entry.getValue(), jsonFrame, packetType, userId);
         }
+    }
+
+    private void writeWithBackpressure(Channel ch, String jsonFrame, WsPacketType packetType, Long userId) {
+        if (ch == null || !ch.isActive()) {
+            return;
+        }
+        if (!ch.isWritable()) {
+            if (packetType == WsPacketType.TYPING || packetType == WsPacketType.AGENT_STREAM) {
+                log.debug("下行写缓冲区满，丢弃瞬时帧防 OOM: userId={}, type={}", userId, packetType);
+                return;
+            }
+            log.warn("慢消费者写缓冲区持续积压，主动关闭以触发增量重连: userId={}, channel={}", userId, ch.id().asShortText());
+            ch.close();
+            return;
+        }
+        ch.writeAndFlush(new TextWebSocketFrame(jsonFrame));
     }
 
     /**
      * 强制下线：targetDeviceId 为空时踢出该用户全部设备；非空时精准踢出指定设备
      */
     public void forceDisconnect(Long userId, String jsonFrame) {
-        forceDisconnect(userId, null, jsonFrame);
+        forceDisconnect(userId, null, jsonFrame, 0L);
     }
 
     public void forceDisconnect(Long userId, String targetDeviceId, String jsonFrame) {
-        ConcurrentHashMap<String, Channel> devices = userDevicesMap.get(userId);
+        forceDisconnect(userId, targetDeviceId, jsonFrame, 0L);
+    }
+
+    public void forceDisconnect(Long userId, String targetDeviceId, String jsonFrame, long eventTimestampMs) {
         if (targetDeviceId != null && !targetDeviceId.isBlank()) {
-            Channel ch = devices == null ? null : devices.remove(targetDeviceId);
-            if (devices != null && devices.isEmpty()) {
-                userDevicesMap.remove(userId, devices);
-            }
-            removeDeviceRoute(userId, targetDeviceId);
-            if (ch != null && ch.isActive()) {
-                log.info("精准踢下线指定设备: userId={}, deviceId={}", userId, targetDeviceId);
-                sendKickAndClose(ch, jsonFrame);
+            AtomicReference<Channel> kickedRef = new AtomicReference<>();
+            userDevicesMap.computeIfPresent(userId, (uid, devices) -> {
+                Channel ch = devices.get(targetDeviceId);
+                if (ch != null && !isStaleKickForChannel(ch, eventTimestampMs)) {
+                    devices.remove(targetDeviceId, ch);
+                    kickedRef.set(ch);
+                }
+                return devices.isEmpty() ? null : devices;
+            });
+            Channel ch = kickedRef.get();
+            if (ch != null) {
+                removeDeviceRoute(userId, targetDeviceId, ch.id().asLongText());
+                if (ch.isActive()) {
+                    log.info("精准踢下线指定设备: userId={}, deviceId={}", userId, targetDeviceId);
+                    sendKickAndClose(ch, jsonFrame);
+                }
             }
             return;
         }
 
-        ConcurrentHashMap<String, Channel> removedAll = userDevicesMap.remove(userId);
-        if (removedAll != null) {
-            for (Map.Entry<String, Channel> entry : removedAll.entrySet()) {
-                removeDeviceRoute(userId, entry.getKey());
+        List<Map.Entry<String, Channel>> toKick = new ArrayList<>();
+        userDevicesMap.computeIfPresent(userId, (uid, devices) -> {
+            for (Map.Entry<String, Channel> entry : new ArrayList<>(devices.entrySet())) {
                 Channel ch = entry.getValue();
-                if (ch != null && ch.isActive()) {
-                    log.info("全端强制踢下线: userId={}, deviceId={}", userId, entry.getKey());
-                    sendKickAndClose(ch, jsonFrame);
+                if (!isStaleKickForChannel(ch, eventTimestampMs)) {
+                    devices.remove(entry.getKey(), ch);
+                    toKick.add(entry);
                 }
+            }
+            return devices.isEmpty() ? null : devices;
+        });
+
+        for (Map.Entry<String, Channel> entry : toKick) {
+            Channel ch = entry.getValue();
+            removeDeviceRoute(userId, entry.getKey(), ch.id().asLongText());
+            if (ch != null && ch.isActive()) {
+                log.info("全端强制踢下线: userId={}, deviceId={}", userId, entry.getKey());
+                sendKickAndClose(ch, jsonFrame);
             }
         }
     }
 
+    private boolean isStaleKickForChannel(Channel ch, long eventTimestampMs) {
+        if (eventTimestampMs <= 0L) {
+            return false;
+        }
+        Long connectedAt = ch.attr(ATTR_CONNECTED_AT).get();
+        // 留出 1000ms 时钟容差，若 FORCE_LOGOUT 产生于连接建立超过 1s 之前则视为重放陈旧踢出帧
+        return connectedAt != null && (connectedAt - eventTimestampMs) > 1000L;
+    }
+
     /**
-     * 优雅停机排空：关闭本节点所有活跃连接并精确移除本节点对应的设备路由
+     * 优雅停机排空：原子摘除本节点所有活跃连接并精确清理本节点设备路由
      */
     public void drainAllConnections() {
-        List<Map.Entry<Long, ConcurrentHashMap<String, Channel>>> snapshot = new ArrayList<>(userDevicesMap.entrySet());
-        if (snapshot.isEmpty()) {
+        List<Long> userIds = new ArrayList<>(userDevicesMap.keySet());
+        if (userIds.isEmpty()) {
             return;
         }
-        log.info("开始优雅排空本网关节点活跃多端连接: nodeId={}, userCount={}", properties.getNodeId(), snapshot.size());
-        for (Map.Entry<Long, ConcurrentHashMap<String, Channel>> userEntry : snapshot) {
-            Long userId = userEntry.getKey();
-            ConcurrentHashMap<String, Channel> devices = userEntry.getValue();
-            for (Map.Entry<String, Channel> devEntry : new ArrayList<>(devices.entrySet())) {
-                String deviceId = devEntry.getKey();
+        log.info("开始优雅排空本网关节点活跃多端连接: nodeId={}, userCount={}", properties.getNodeId(), userIds.size());
+        for (Long userId : userIds) {
+            List<Map.Entry<String, Channel>> drained = new ArrayList<>();
+            userDevicesMap.computeIfPresent(userId, (uid, devices) -> {
+                drained.addAll(devices.entrySet());
+                devices.clear();
+                return null;
+            });
+            for (Map.Entry<String, Channel> devEntry : drained) {
                 Channel ch = devEntry.getValue();
-                devices.remove(deviceId, ch);
-                removeDeviceRoute(userId, deviceId);
+                removeDeviceRoute(userId, devEntry.getKey(), ch != null ? ch.id().asLongText() : "");
                 if (ch != null && ch.isActive()) {
                     ch.writeAndFlush(new CloseWebSocketFrame(1001, "Gateway node restarting"))
                             .addListener(ChannelFutureListener.CLOSE);
                 }
             }
-            if (devices.isEmpty()) {
-                userDevicesMap.remove(userId, devices);
-            }
         }
     }
 
-    private void upsertDeviceRoute(Long userId, String deviceId, String platform, String deviceName) {
+    private void upsertDeviceRoute(Long userId, String deviceId, String platform, String deviceName, String connId) {
         try {
-            String devicesKey = RedisKeys.userDeviceRoutes(userId);
-            String value = properties.getNodeId() + "|" + platform + "|" + deviceName + "|" + System.currentTimeMillis();
-            redisTemplate.opsForHash().put(devicesKey, deviceId, value);
-            redisTemplate.expire(devicesKey, ROUTE_TTL_SECONDS, TimeUnit.SECONDS);
-            syncAggregatedUserRoute(userId);
+            long nowMs = System.currentTimeMillis();
+            String value = properties.getNodeId() + "|" + platform + "|" + deviceName + "|" + nowMs + "|" + connId;
+            redisTemplate.execute(
+                    UPSERT_ROUTE_SCRIPT,
+                    List.of(RedisKeys.userDeviceRoutes(userId), RedisKeys.userRoute(userId)),
+                    deviceId,
+                    value,
+                    String.valueOf(nowMs),
+                    String.valueOf(ROUTE_TTL_SECONDS),
+                    String.valueOf(ROUTE_TTL_MS)
+            );
         } catch (Exception e) {
             log.warn("写入多端设备路由失败: userId={}, deviceId={}, err={}", userId, deviceId, e.getMessage());
         }
     }
 
-    private void removeDeviceRoute(Long userId, String deviceId) {
+    private void removeDeviceRoute(Long userId, String deviceId, String connId) {
         try {
-            String devicesKey = RedisKeys.userDeviceRoutes(userId);
-            Object current = redisTemplate.opsForHash().get(devicesKey, deviceId);
-            if (current != null) {
-                String str = String.valueOf(current);
-                String ownerNode = str.contains("|") ? str.substring(0, str.indexOf('|')) : str;
-                if (properties.getNodeId().equals(ownerNode)) {
-                    redisTemplate.opsForHash().delete(devicesKey, deviceId);
-                }
-            }
-            syncAggregatedUserRoute(userId);
+            long nowMs = System.currentTimeMillis();
+            redisTemplate.execute(
+                    REMOVE_ROUTE_SCRIPT,
+                    List.of(RedisKeys.userDeviceRoutes(userId), RedisKeys.userRoute(userId)),
+                    deviceId,
+                    properties.getNodeId(),
+                    connId == null ? "" : connId,
+                    String.valueOf(nowMs),
+                    String.valueOf(ROUTE_TTL_SECONDS),
+                    String.valueOf(ROUTE_TTL_MS)
+            );
         } catch (Exception e) {
             log.warn("清理设备路由失败: userId={}, deviceId={}, err={}", userId, deviceId, e.getMessage());
         }
     }
 
-    private void syncAggregatedUserRoute(Long userId) {
-        String devicesKey = RedisKeys.userDeviceRoutes(userId);
-        String routeKey = RedisKeys.userRoute(userId);
-        Map<Object, Object> entries = redisTemplate.opsForHash().entries(devicesKey);
-        if (entries == null || entries.isEmpty()) {
-            redisTemplate.delete(routeKey);
-            return;
+    private static String sanitizeDelimiter(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
         }
-        Set<String> nodes = new LinkedHashSet<>();
-        for (Object val : entries.values()) {
-            String s = String.valueOf(val);
-            String node = s.contains("|") ? s.substring(0, s.indexOf('|')).trim() : s.trim();
-            if (!node.isEmpty()) {
-                nodes.add(node);
-            }
-        }
-        if (nodes.isEmpty()) {
-            redisTemplate.delete(routeKey);
-        } else {
-            redisTemplate.opsForValue().set(routeKey, String.join(",", nodes), ROUTE_TTL_SECONDS, TimeUnit.SECONDS);
-        }
+        return raw.replace('|', '_').replace(',', '_').trim();
     }
 
     private void sendKickAndClose(Channel channel, String jsonFrame) {
         if (jsonFrame != null) {
             channel.write(new TextWebSocketFrame(jsonFrame));
         }
-        channel.writeAndFlush(new CloseWebSocketFrame(WS_CLOSE_KICKED, "Kicked by newer login"))
+        channel.writeAndFlush(new CloseWebSocketFrame(WS_CLOSE_KICKED, "Session terminated"))
                 .addListener(ChannelFutureListener.CLOSE);
     }
 

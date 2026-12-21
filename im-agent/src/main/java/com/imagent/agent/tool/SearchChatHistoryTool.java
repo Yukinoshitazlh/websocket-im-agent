@@ -87,21 +87,23 @@ public class SearchChatHistoryTool implements AgentTool {
         } catch (Exception ignored) {
         }
 
-        // 强制绑定当前会话 ID 进行权限隔离检索
-        List<ChatHistorySnippet> rows = keyword.isEmpty()
-                ? conversationReadMapper.selectRecentMessages(context.getConversationId(), limit)
-                : conversationReadMapper.searchMessagesByKeyword(context.getConversationId(), keyword, limit);
-
-        // 若开启了服务端静态加密导致 SQL LIKE 未命中，回退拉取近期消息解密后在内存匹配
-        if (!keyword.isEmpty() && (rows == null || rows.isEmpty())) {
-            List<ChatHistorySnippet> recent = conversationReadMapper.selectRecentMessages(context.getConversationId(), 200);
+        // 强制绑定当前会话 ID 进行权限隔离检索：
+        // 统一拉取近期消息并在内存透明解密（支持 ENC2+AAD 与历史 ENC1），彻底避免 SQL LIKE 误命中密文 Base64 字符或通配符
+        Long convId = context.getConversationId();
+        List<ChatHistorySnippet> rows;
+        if (keyword.isEmpty()) {
+            rows = conversationReadMapper.selectRecentMessages(convId, limit);
+        } else {
+            List<ChatHistorySnippet> recent = conversationReadMapper.selectRecentMessages(convId, 200);
             if (recent != null && !recent.isEmpty()) {
                 String kwLower = keyword.toLowerCase(Locale.ROOT);
                 rows = recent.stream()
                         .filter(r -> !"E2EE_TEXT".equals(r.getMsgType()))
-                        .filter(r -> decryptContent(r).toLowerCase(Locale.ROOT).contains(kwLower))
+                        .filter(r -> decryptContent(r, convId).toLowerCase(Locale.ROOT).contains(kwLower))
                         .limit(limit)
                         .collect(Collectors.toList());
+            } else {
+                rows = Collections.emptyList();
             }
         }
 
@@ -110,16 +112,29 @@ public class SearchChatHistoryTool implements AgentTool {
         }
         Collections.reverse(rows);
         return rows.stream()
-                .map(r -> String.format("[#%d %s]: %s", r.getSeq(), r.getSenderNickname(),
-                        "E2EE_TEXT".equals(r.getMsgType()) ? "[端到端加密消息，AI 不可见]" : decryptContent(r)))
+                .map(r -> {
+                    String display = "E2EE_TEXT".equals(r.getMsgType())
+                            ? "[端到端加密消息，AI 不可见]"
+                            : truncateSnippet(decryptContent(r, convId));
+                    return String.format("[#%d %s]: %s", r.getSeq(), r.getSenderNickname(), display);
+                })
                 .collect(Collectors.joining("\n"));
     }
 
-    private String decryptContent(ChatHistorySnippet snippet) {
+    private String decryptContent(ChatHistorySnippet snippet, Long convId) {
         String raw = snippet.getContent() == null ? "" : snippet.getContent();
         if (messageEncryptionKey == null || messageEncryptionKey.isBlank()) {
             return raw;
         }
-        return SecretCryptoUtil.decryptAtRest(raw, messageEncryptionKey);
+        String aad = convId == null ? null : "conv:" + convId;
+        return SecretCryptoUtil.decryptAtRest(raw, messageEncryptionKey, aad);
+    }
+
+    private static String truncateSnippet(String text) {
+        if (text == null) {
+            return "";
+        }
+        String singleLine = text.replace('\r', ' ').replace('\n', ' ').trim();
+        return singleLine.length() > 300 ? singleLine.substring(0, 300) + "..." : singleLine;
     }
 }

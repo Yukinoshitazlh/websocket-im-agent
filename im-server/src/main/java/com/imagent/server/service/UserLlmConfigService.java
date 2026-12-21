@@ -1,7 +1,9 @@
 package com.imagent.server.service;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
+import com.imagent.common.security.OutboundUrlGuard;
 import com.imagent.common.security.SecretCryptoUtil;
 import com.imagent.server.config.ServerSecurityProperties;
 import com.imagent.server.dto.UpdateUserLlmConfigRequest;
@@ -12,8 +14,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -68,7 +68,11 @@ public class UserLlmConfigService {
                 entity.setModel("deepseek-chat");
                 configMapper.insert(entity);
             } else {
-                configMapper.updateById(entity);
+                configMapper.update(null, new LambdaUpdateWrapper<ImUserLlmConfig>()
+                        .eq(ImUserLlmConfig::getUserId, userId)
+                        .set(ImUserLlmConfig::getEnabled, 0)
+                        .set(ImUserLlmConfig::getApiKeyEncrypted, null)
+                        .set(ImUserLlmConfig::getApiKeyMask, ""));
             }
             return getConfig(userId);
         }
@@ -84,7 +88,7 @@ public class UserLlmConfigService {
 
         if (req.getApiKey() != null && !req.getApiKey().isBlank()) {
             String rawKey = req.getApiKey().trim();
-            entity.setApiKeyEncrypted(SecretCryptoUtil.encrypt(rawKey, securityProperties.getJwtSecret()));
+            entity.setApiKeyEncrypted(SecretCryptoUtil.encryptByok(rawKey, securityProperties.resolveMessageEncryptionKey(), userId));
             entity.setApiKeyMask(SecretCryptoUtil.maskApiKey(rawKey));
         }
 
@@ -124,7 +128,13 @@ public class UserLlmConfigService {
             return null;
         }
         try {
-            String apiKey = SecretCryptoUtil.decrypt(cfg.getApiKeyEncrypted(), securityProperties.getJwtSecret());
+            String apiKey;
+            try {
+                apiKey = SecretCryptoUtil.decryptByok(cfg.getApiKeyEncrypted(), securityProperties.resolveMessageEncryptionKey(), userId);
+            } catch (Exception firstEx) {
+                // 兼容历史使用 jwtSecret 加密的旧记录
+                apiKey = SecretCryptoUtil.decryptByok(cfg.getApiKeyEncrypted(), securityProperties.getJwtSecret(), userId);
+            }
             if (apiKey.isBlank()) {
                 return null;
             }
@@ -140,21 +150,10 @@ public class UserLlmConfigService {
     }
 
     void validateSafeLlmBaseUrl(String url) {
-        URI uri;
         try {
-            uri = URI.create(url);
-        } catch (Exception e) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "API Base URL 格式不合法");
-        }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (!"https".equals(scheme) && !"http".equals(scheme)) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "API Base URL 仅支持 http/https 协议");
-        }
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-        if (host.isEmpty() || host.equals("169.254.169.254") || host.equals("metadata.google.internal")
-                || host.equals("localhost") || host.equals("127.0.0.1") || host.equals("::1")
-                || host.startsWith("10.") || host.startsWith("192.168.")) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "出于 SSRF 安全防护，不支持填写本机或内网元数据地址");
+            OutboundUrlGuard.validateExternalBaseUrl(url, false, false);
+        } catch (IllegalArgumentException e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, e.getMessage());
         }
     }
 }

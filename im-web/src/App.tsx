@@ -478,7 +478,9 @@ function WorkbenchShell() {
       }
 
       if (desktopRtcOpenRef.current && !desktopRtcReadyRef.current) {
-        if (pendingDesktopRtcSignalsRef.current.length < 32) {
+        const isTerminal =
+          sig.signalType === 'HANGUP' || sig.signalType === 'REJECT' || sig.signalType === 'BUSY';
+        if (pendingDesktopRtcSignalsRef.current.length < 64 || isTerminal) {
           pendingDesktopRtcSignalsRef.current.push(sig);
         }
       }
@@ -661,6 +663,16 @@ function WorkbenchShell() {
     return () => window.clearInterval(timer);
   }, [hasRecallableOwnMessage]);
 
+  const mentionOpenRef = useRef(mentionOpen);
+  mentionOpenRef.current = mentionOpen;
+
+  // 仅在组件真正卸载时清理待发文件 ObjectURL，避免开关 @ 提及浮层时误清空附件
+  useEffect(() => {
+    return () => {
+      clearPendingFiles();
+    };
+  }, [clearPendingFiles]);
+
   // Ctrl+K / Esc 快捷键 & 全局防文件拖放跳转处理
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
@@ -677,7 +689,7 @@ function WorkbenchShell() {
       }
       if (e.key === 'Escape') {
         if (useChatStore.getState().lightboxUrl) setLightboxUrl(null);
-        else if (mentionOpen) setMentionOpen(false);
+        else if (mentionOpenRef.current) setMentionOpen(false);
         else if (useChatStore.getState().multiSelectMode) exitMultiSelect();
       }
     };
@@ -703,9 +715,8 @@ function WorkbenchShell() {
       window.removeEventListener('drop', preventWindowFileDrop);
       window.removeEventListener('drop', resetDragOverlay);
       window.removeEventListener('dragend', resetDragOverlay);
-      clearPendingFiles();
     };
-  }, [clearPendingFiles, exitMultiSelect, mentionOpen, setLightboxUrl]);
+  }, [exitMultiSelect, setLightboxUrl]);
 
   const scrollToBottom = useCallback(
     (smooth = false) => {
@@ -1615,6 +1626,23 @@ function WorkbenchShell() {
                     >
                       {activeConversation.type === 1 && activeConversation.peerUserId ? (
                         <>
+                          <Tooltip
+                            content={
+                              isE2eeActive
+                                ? '已开启端到端私密加密（点击关闭）'
+                                : '开启单聊端到端私密加密（仅双方设备可解密）'
+                            }
+                          >
+                            <button
+                              type="button"
+                              data-dock-item
+                              className={`pearl-dock-icon-btn${isE2eeActive ? ' active' : ''}`}
+                              aria-label={isE2eeActive ? '关闭端到端加密' : '开启端到端加密'}
+                              onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
+                            >
+                              {isE2eeActive ? <Lock size={15} /> : <LockOpen size={15} />}
+                            </button>
+                          </Tooltip>
                           <Tooltip content="发起 1v1 语音通话">
                             <button
                               type="button"

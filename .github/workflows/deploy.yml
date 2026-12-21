@@ -9,8 +9,7 @@ on:
         default: '1'
   push:
     tags:
-      - 'v2.*'
-      - 'v3.*'
+      - 'v*'
 
 permissions:
   contents: read
@@ -77,9 +76,9 @@ jobs:
           VERSION="${GITHUB_REF_NAME//\//-}-$(date +%Y%m%d%H%M)-${GITHUB_SHA::7}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           mkdir -p "dist-release/${VERSION}"
-          cp "$(find im-server/target -maxdepth 1 -type f -name 'im-server-*.jar' | head -n 1)" "dist-release/${VERSION}/im-server.jar"
-          cp "$(find im-gateway/target -maxdepth 1 -type f -name 'im-gateway-*.jar' | head -n 1)" "dist-release/${VERSION}/im-gateway.jar"
-          cp "$(find im-agent/target -maxdepth 1 -type f -name 'im-agent-*.jar' | head -n 1)" "dist-release/${VERSION}/im-agent.jar"
+          cp "$(find im-server/target -maxdepth 1 -type f -name 'im-server-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)" "dist-release/${VERSION}/im-server.jar"
+          cp "$(find im-gateway/target -maxdepth 1 -type f -name 'im-gateway-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)" "dist-release/${VERSION}/im-gateway.jar"
+          cp "$(find im-agent/target -maxdepth 1 -type f -name 'im-agent-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)" "dist-release/${VERSION}/im-agent.jar"
           (cd "dist-release/${VERSION}" && sha256sum im-server.jar im-gateway.jar im-agent.jar > SHA256SUMS.txt)
           ls -lh "dist-release/${VERSION}"
 
@@ -88,12 +87,19 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "${DEPLOY_PORT}" -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts
+          if [ -n "${DEPLOY_KNOWN_HOSTS}" ]; then
+            printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+          else
+            echo "::warning::未配置 DEPLOY_KNOWN_HOSTS Secret，建议固定服务器 SSH 公钥以防范 MITM 风险"
+            ssh-keyscan -p "${DEPLOY_PORT}" -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts
+          fi
+          chmod 600 ~/.ssh/known_hosts
 
       - name: Upload artifacts and execute rolling deploy with auto-rollback
         env:
@@ -103,10 +109,15 @@ jobs:
           RELEASE_VERSION: ${{ steps.prep.outputs.version }}
           GATEWAY_INSTANCES: ${{ github.event.inputs.gateway_instances || '1' }}
         run: |
+          if ! [[ "${GATEWAY_INSTANCES}" =~ ^[0-9]+(\ [0-9]+)*$ ]]; then
+            echo "非法的 gateway_instances 参数: ${GATEWAY_INSTANCES}" >&2
+            exit 1
+          fi
           SSH_OPTS="-i ~/.ssh/deploy_key -p ${DEPLOY_PORT} -o StrictHostKeyChecking=yes"
           SCP_OPTS="-i ~/.ssh/deploy_key -P ${DEPLOY_PORT} -o StrictHostKeyChecking=yes"
 
-          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p /opt/pulseim/releases/${RELEASE_VERSION}"
-          scp ${SCP_OPTS} "dist-release/${RELEASE_VERSION}/"* "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/pulseim/releases/${RELEASE_VERSION}/"
-          scp ${SCP_OPTS} deploy/scripts/deploy.sh "${DEPLOY_USER}@${DEPLOY_HOST}:/opt/pulseim/deploy.sh"
-          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "chmod +x /opt/pulseim/deploy.sh && sudo /opt/pulseim/deploy.sh '${RELEASE_VERSION}' '${GATEWAY_INSTANCES}'"
+          STAGE_DIR="/tmp/pulseim-stage-${RELEASE_VERSION}"
+          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "rm -rf '${STAGE_DIR}' && mkdir -p '${STAGE_DIR}'"
+          scp ${SCP_OPTS} "dist-release/${RELEASE_VERSION}/"* "${DEPLOY_USER}@${DEPLOY_HOST}:${STAGE_DIR}/"
+          scp ${SCP_OPTS} deploy/scripts/deploy.sh "${DEPLOY_USER}@${DEPLOY_HOST}:${STAGE_DIR}/deploy.sh"
+          ssh ${SSH_OPTS} "${DEPLOY_USER}@${DEPLOY_HOST}" "sudo mkdir -p '/opt/pulseim/releases/${RELEASE_VERSION}' && sudo mv '${STAGE_DIR}/'*.jar '${STAGE_DIR}/SHA256SUMS.txt' '/opt/pulseim/releases/${RELEASE_VERSION}/' && sudo install -o root -g root -m 700 '${STAGE_DIR}/deploy.sh' /usr/local/sbin/pulseim-deploy.sh && rm -rf '${STAGE_DIR}' && sudo /usr/local/sbin/pulseim-deploy.sh '${RELEASE_VERSION}' '${GATEWAY_INSTANCES}'"

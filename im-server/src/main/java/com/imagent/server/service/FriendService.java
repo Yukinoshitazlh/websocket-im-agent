@@ -549,7 +549,7 @@ public class FriendService {
         return UserProfileVO.builder()
                 .id(user.getId())
                 .username(user.getUsername())
-                .email(user.getEmail())
+                .email("")
                 .nickname(user.getNickname())
                 .avatar(Objects.requireNonNullElse(user.getAvatar(), ""))
                 .signature(Objects.requireNonNullElse(user.getSignature(), ""))

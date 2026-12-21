@@ -27,7 +27,7 @@ public class FileController {
 
     @GetMapping("/instant-check")
     public Result<FileUploadVO> instantCheck(@RequestParam String sha256) {
-        return Result.ok(fileStorageService.checkInstantUpload(sha256));
+        return Result.ok(fileStorageService.checkInstantUpload(UserContext.getUserId(), sha256));
     }
 
     @PostMapping("/upload")

@@ -185,7 +185,7 @@ class UserServiceProfileTest {
         UserProfileVO vo = userService.updateEmail(3005L, req);
 
         assertEquals("newuser@example.com", vo.getEmail());
-        verify(authSecurityService).verifyEmailCode("newuser@example.com", "654321");
+        verify(authSecurityService).verifyBindEmailCode("newuser@example.com", "654321");
         verify(userMapper).updateById(any(ImUser.class));
     }
 

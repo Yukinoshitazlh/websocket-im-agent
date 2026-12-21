@@ -107,6 +107,15 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
     return Math.round(228 + (Math.min(sec, 30) / 30) * 68);
   }, [effectiveDuration]);
 
+  const pendingSeekRatioRef = useRef<number | null>(null);
+
+  const ensureAudioSource = (audio: HTMLAudioElement) => {
+    if (!activated || !audio.getAttribute('src')) {
+      setActivated(true);
+      audio.src = src;
+    }
+  };
+
   const togglePlay = async (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     const audio = audioRef.current;
@@ -118,10 +127,7 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
     window.dispatchEvent(new CustomEvent(VOICE_PLAY_EVENT, { detail: { id: instanceId } }));
     try {
       setLoading(true);
-      if (!activated) {
-        setActivated(true);
-        audio.src = src;
-      }
+      ensureAudioSource(audio);
       audio.playbackRate = SPEEDS[speedIdx];
       await audio.play();
     } catch {
@@ -131,25 +137,33 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
     }
   };
 
-  const handleSeek = (e: ReactMouseEvent<HTMLDivElement>) => {
-    e.stopPropagation();
+  const seekToRatio = (ratio: number) => {
     const audio = audioRef.current;
-    const wave = waveRef.current;
-    if (!audio || !wave || !src) return;
-    const rect = wave.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    if (!activated) {
-      setActivated(true);
-      audio.src = src;
+    if (!audio || !src) return;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    ensureAudioSource(audio);
+    if (audio.readyState < 1 || !Number.isFinite(audio.duration) || audio.duration <= 0) {
+      // 元数据尚未就绪时暂存目标比例，loadedmetadata 后再精确跳转，避免被浏览器归零
+      pendingSeekRatioRef.current = clamped;
+      setCurrentTime(clamped * effectiveDuration);
+    } else {
+      audio.currentTime = clamped * audio.duration;
+      setCurrentTime(audio.currentTime);
     }
-    const targetDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : effectiveDuration;
-    audio.currentTime = ratio * targetDur;
-    setCurrentTime(audio.currentTime);
     if (audio.paused) {
       window.dispatchEvent(new CustomEvent(VOICE_PLAY_EVENT, { detail: { id: instanceId } }));
       audio.playbackRate = SPEEDS[speedIdx];
       void audio.play().catch(() => {});
     }
+  };
+
+  const handleSeek = (e: ReactMouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const wave = waveRef.current;
+    if (!wave) return;
+    const rect = wave.getBoundingClientRect();
+    const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+    seekToRatio(ratio);
   };
 
   const cycleSpeed = (e: ReactMouseEvent<HTMLButtonElement>) => {
@@ -171,14 +185,19 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
       style={{ width: bubbleWidth }}
       onClick={(e) => e.stopPropagation()}
     >
+      {/* 音频 src 完全由命令式 ensureAudioSource 驱动，避免首次点击 setActivated(true) 重渲染覆写 DOM src 打断 play() */}
       <audio
         ref={audioRef}
-        src={activated ? src : undefined}
         preload="none"
         onLoadedMetadata={(e) => {
           const dur = e.currentTarget.duration;
           if (Number.isFinite(dur) && dur > 0) {
             setTotalDuration(dur);
+            if (pendingSeekRatioRef.current !== null) {
+              e.currentTarget.currentTime = pendingSeekRatioRef.current * dur;
+              setCurrentTime(e.currentTarget.currentTime);
+              pendingSeekRatioRef.current = null;
+            }
           }
         }}
         onTimeUpdate={(e) => {
@@ -220,12 +239,20 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
         ref={waveRef}
         className="voice-waveform"
         role="slider"
+        tabIndex={0}
         aria-label="语音播放进度"
         aria-valuemin={0}
         aria-valuemax={Math.round(effectiveDuration)}
         aria-valuenow={Math.round(currentTime)}
         title="点击波形任意位置跳转播放"
         onClick={handleSeek}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const delta = e.key === 'ArrowRight' ? 2 : -2;
+            seekToRatio((currentTime + delta) / Math.max(effectiveDuration, 0.1));
+          }
+        }}
       >
         {bars.map((pct, idx) => {
           const barPos = (idx + 0.5) / bars.length;

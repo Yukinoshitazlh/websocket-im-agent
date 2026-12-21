@@ -2,16 +2,21 @@ package com.imagent.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.imagent.common.model.BizException;
+import com.imagent.common.model.ErrorCode;
+import com.imagent.common.security.OutboundUrlGuard;
 import com.imagent.common.security.SecretCryptoUtil;
 import com.imagent.server.config.ServerSecurityProperties;
 import com.imagent.server.dto.WebPushSubscribeRequest;
 import com.imagent.server.entity.ImWebPushSubscription;
 import com.imagent.server.mapper.ImWebPushSubscriptionMapper;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import nl.martijndwars.webpush.Notification;
 import nl.martijndwars.webpush.PushService;
 import org.apache.http.HttpResponse;
+import org.apache.http.util.EntityUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
@@ -21,7 +26,11 @@ import java.security.Security;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 标准 Web Push (RFC 8291 / VAPID) 离线推送服务：
@@ -32,10 +41,12 @@ import java.util.concurrent.Executor;
 @Service
 public class WebPushService {
 
+    private static final int MAX_SUBSCRIPTIONS_PER_USER = 10;
+
     private final ImWebPushSubscriptionMapper subscriptionMapper;
     private final ServerSecurityProperties securityProperties;
     private final ObjectMapper objectMapper;
-    private final Executor pushDispatchExecutor;
+    private final ExecutorService webPushExecutor;
 
     private volatile PushService pushService;
 
@@ -46,7 +57,22 @@ public class WebPushService {
         this.subscriptionMapper = subscriptionMapper;
         this.securityProperties = securityProperties;
         this.objectMapper = objectMapper;
-        this.pushDispatchExecutor = pushDispatchExecutor;
+        // 独立有界后台线程池，绝不阻塞核心实时推送线程池 pushDispatchExecutor
+        this.webPushExecutor = new ThreadPoolExecutor(
+                2, 8, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(512),
+                r -> {
+                    Thread t = new Thread(r, "im-webpush-worker");
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.DiscardOldestPolicy()
+        );
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        webPushExecutor.shutdown();
     }
 
     @PostConstruct
@@ -79,6 +105,11 @@ public class WebPushService {
 
     public void subscribe(Long userId, WebPushSubscribeRequest req, String userAgent) {
         String endpoint = req.getEndpoint().trim();
+        try {
+            OutboundUrlGuard.validateWebPushEndpoint(endpoint, false);
+        } catch (IllegalArgumentException e) {
+            throw new BizException(ErrorCode.BAD_REQUEST, e.getMessage());
+        }
         String hash = SecretCryptoUtil.sha256Hex(endpoint);
         ImWebPushSubscription existing = subscriptionMapper.selectOne(
                 new LambdaQueryWrapper<ImWebPushSubscription>()
@@ -87,6 +118,17 @@ public class WebPushService {
         String devId = req.getDeviceId() == null ? "" : req.getDeviceId().trim();
 
         if (existing == null) {
+            // 限制单用户最多保留 10 个活跃推送订阅，超限时清理最旧订阅
+            List<ImWebPushSubscription> userSubs = subscriptionMapper.selectList(
+                    new LambdaQueryWrapper<ImWebPushSubscription>()
+                            .eq(ImWebPushSubscription::getUserId, userId)
+                            .orderByAsc(ImWebPushSubscription::getUpdatedAt));
+            if (userSubs != null && userSubs.size() >= MAX_SUBSCRIPTIONS_PER_USER) {
+                int toDrop = userSubs.size() - MAX_SUBSCRIPTIONS_PER_USER + 1;
+                for (int i = 0; i < toDrop; i++) {
+                    subscriptionMapper.deleteById(userSubs.get(i).getId());
+                }
+            }
             ImWebPushSubscription entity = new ImWebPushSubscription();
             entity.setUserId(userId);
             entity.setDeviceId(devId);
@@ -123,7 +165,7 @@ public class WebPushService {
         if (pushService == null || offlineUserIds == null || offlineUserIds.isEmpty()) {
             return;
         }
-        pushDispatchExecutor.execute(() -> {
+        webPushExecutor.execute(() -> {
             try {
                 List<ImWebPushSubscription> subs = subscriptionMapper.selectList(
                         new LambdaQueryWrapper<ImWebPushSubscription>()
@@ -139,17 +181,26 @@ public class WebPushService {
                 byte[] payloadBytes = payloadJson.getBytes(StandardCharsets.UTF_8);
 
                 for (ImWebPushSubscription sub : subs) {
+                    HttpResponse resp = null;
                     try {
+                        OutboundUrlGuard.validateWebPushEndpoint(sub.getEndpoint(), true);
                         Notification notification = new Notification(
                                 sub.getEndpoint(), sub.getP256dh(), sub.getAuthSecret(), payloadBytes);
-                        HttpResponse resp = pushService.send(notification);
+                        resp = pushService.send(notification);
                         int status = resp != null && resp.getStatusLine() != null ? resp.getStatusLine().getStatusCode() : 0;
                         if (status == 404 || status == 410) {
                             subscriptionMapper.deleteById(sub.getId());
                             log.debug("自动清理失效 Web Push 订阅: subId={}, status={}", sub.getId(), status);
                         }
+                    } catch (IllegalArgumentException unsafeEx) {
+                        subscriptionMapper.deleteById(sub.getId());
+                        log.warn("拦截并清理非法 Web Push 订阅: subId={}, err={}", sub.getId(), unsafeEx.getMessage());
                     } catch (Exception e) {
                         log.debug("发送 Web Push 失败: userId={}, err={}", sub.getUserId(), e.getMessage());
+                    } finally {
+                        if (resp != null && resp.getEntity() != null) {
+                            EntityUtils.consumeQuietly(resp.getEntity());
+                        }
                     }
                 }
             } catch (Exception e) {

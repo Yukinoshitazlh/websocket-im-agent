@@ -138,15 +138,30 @@ public class AuthSecurityService {
     }
 
     /**
-     * 已登录用户绑定/更换邮箱时发送 6 位验证码（走 IP 限流 + 60 秒冷却，无需重复填图形验证码）
+     * 已登录用户绑定/更换邮箱时发送 6 位验证码（走 IP 限流 + 60 秒冷却，使用独立 bind: 命名空间防与注册验证码混用）
      */
     public SendEmailCodeVO sendBindEmailCode(String rawEmail, String clientIp) {
         ServerSecurityProperties.AuthPolicy auth = securityProperties.getAuth();
         checkIpRateLimit("email_code", clientIp, auth.getIpEmailCodeMaxPerHour(), Duration.ofHours(1));
-        return dispatchEmailCode(
+        String email = normalizeEmail(rawEmail);
+        return dispatchEmailCodeToKeys(
                 rawEmail,
+                RedisKeys.emailCode("bind:" + email),
+                RedisKeys.emailCodeAttempts("bind:" + email),
                 "【PulseIM】绑定 / 更换邮箱验证码",
                 "您正在 PulseIM 绑定或更换账号邮箱，本次验证码为："
+        );
+    }
+
+    public void verifyBindEmailCode(String rawEmail, String providedCode) {
+        if (providedCode == null || providedCode.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请输入邮箱验证码");
+        }
+        String email = normalizeEmail(rawEmail);
+        verifyCodeWithKeys(
+                RedisKeys.emailCode("bind:" + email),
+                RedisKeys.emailCodeAttempts("bind:" + email),
+                providedCode
         );
     }
 
@@ -197,6 +212,7 @@ public class AuthSecurityService {
             JavaMailSender sender = mailSenderProvider.getIfAvailable();
             if (sender == null) {
                 redisTemplate.delete(cooldownKey);
+                redisTemplate.delete(codeKey);
                 throw new BizException(ErrorCode.INTERNAL_ERROR, "邮件服务未配置，请联系管理员检查 SMTP 参数");
             }
             try {
@@ -210,6 +226,7 @@ public class AuthSecurityService {
                 log.info("已向邮箱 {} 发送验证码: subject={}", maskEmail(email), subject);
             } catch (Exception e) {
                 redisTemplate.delete(cooldownKey);
+                redisTemplate.delete(codeKey);
                 log.error("发送验证码邮件失败: email={}", maskEmail(email), e);
                 throw new BizException(ErrorCode.INTERNAL_ERROR, "发送邮件失败，请稍后重试或检查邮箱地址");
             }

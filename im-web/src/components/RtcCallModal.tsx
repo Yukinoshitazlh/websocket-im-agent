@@ -1224,6 +1224,10 @@ export function RtcCallModal({
           }
         }, 45000);
       } catch (err: any) {
+        // 若期间已通过双向呼叫合并切换到对方新 callId，绝不能误杀已接通的新通话
+        if (callIdRef.current !== callId) {
+          return;
+        }
         const fallbackOffer = collidingIncomingOfferRef.current?.offer || null;
         if (fallbackOffer && callIdRef.current === callId) {
           collidingIncomingOfferRef.current = null;
@@ -1413,7 +1417,7 @@ export function RtcCallModal({
             const pc = pcRef.current;
             if (!pc) return;
             const peerUid = String(sig.fromUserId || peerRef.current?.userId || '');
-            const polite = myUserId < peerUid;
+            const polite = compareUserId(myUserId, peerUid) < 0;
             const offerCollision = makingOfferRef.current || pc.signalingState !== 'stable';
             if (offerCollision) {
               if (!polite) {
@@ -1490,12 +1494,8 @@ export function RtcCallModal({
       if (sig.signalType === 'ICE' && sig.candidate) {
         try {
           const cand = JSON.parse(sig.candidate) as RTCIceCandidateInit;
-          if (pcRef.current && pcRef.current.remoteDescription && (!sig.callId || sig.callId === callIdRef.current)) {
-            void pcRef.current
-              .addIceCandidate(new RTCIceCandidate(cand))
-              .then(() => checkPeerConnected(pcRef.current))
-              .catch(() => {});
-          } else {
+          const pc = pcRef.current;
+          const enqueueCandidate = () => {
             const bucketKey = sig.callId || '__default__';
             const map = pendingIceByCallIdRef.current;
             const list = map.get(bucketKey) || [];
@@ -1509,6 +1509,23 @@ export function RtcCallModal({
                 map.delete(oldest);
               }
             }
+          };
+          // 重协商/ICE Restart 尚未回到 stable 前先入队，且 addIceCandidate 失败（旧 ufrag）也回退入队，等新 SDP 生效后自动冲刷
+          const canApplyImmediately =
+            Boolean(pc) &&
+            Boolean(pc?.remoteDescription) &&
+            pc?.signalingState === 'stable' &&
+            !makingOfferRef.current &&
+            (!sig.callId || sig.callId === callIdRef.current);
+          if (canApplyImmediately && pc) {
+            void pc
+              .addIceCandidate(new RTCIceCandidate(cand))
+              .then(() => checkPeerConnected(pcRef.current))
+              .catch(() => {
+                enqueueCandidate();
+              });
+          } else {
+            enqueueCandidate();
           }
         } catch {
           // ignore
@@ -1605,9 +1622,28 @@ export function RtcCallModal({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [isDesktopStandalone, popupPortalContainer]);
 
+  // 响应 Tauri 独立通话窗系统关闭请求（Alt+F4 / 系统 ×）：先发 HANGUP/REJECT 并释放设备，再通知销毁窗口
+  useEffect(() => {
+    if (!isDesktopStandalone) return;
+    const onForceHangup = () => {
+      if (statusRef.current !== 'idle') {
+        const endSig = statusRef.current === 'ringing-in' ? 'REJECT' : 'HANGUP';
+        teardownCall(true, endSig, '通话已结束');
+      } else {
+        onStandaloneCloseRef.current?.();
+      }
+    };
+    window.addEventListener('pulseim:rtc-window-force-hangup', onForceHangup);
+    return () => window.removeEventListener('pulseim:rtc-window-force-hangup', onForceHangup);
+  }, [isDesktopStandalone, teardownCall]);
+
   // 主页面关闭/刷新时同步关闭 Web 独立通话弹窗
   useEffect(() => {
     const onMainBeforeUnload = () => {
+      if (statusRef.current !== 'idle') {
+        const endSig = statusRef.current === 'ringing-in' ? 'REJECT' : 'HANGUP';
+        teardownCall(true, endSig, '页面关闭');
+      }
       if (popupWinRef.current && !popupWinRef.current.closed) {
         dockingBackRef.current = true;
         try {
@@ -1619,7 +1655,7 @@ export function RtcCallModal({
     };
     window.addEventListener('beforeunload', onMainBeforeUnload);
     return () => window.removeEventListener('beforeunload', onMainBeforeUnload);
-  }, []);
+  }, [teardownCall]);
 
   // 窗口缩放时自动把悬浮窗约束在可见视口内
   useEffect(() => {
@@ -1836,6 +1872,9 @@ export function RtcCallModal({
       } catch (err: any) {
         if (pendingPopup && !pendingPopup.closed) {
           try { pendingPopup.close(); } catch { /* ignore */ }
+        }
+        if (callIdRef.current !== offerSig.callId) {
+          return;
         }
         pushToastRef.current(formatMediaError(err, offerSig.mediaType === 'VIDEO'), 'error');
         teardownCall(true, 'REJECT', '接听失败，请稍后重试');

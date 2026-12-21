@@ -138,13 +138,42 @@ public class FileStorageService {
         }
     }
 
-    public FileUploadVO checkInstantUpload(String sha256) {
-        if (sha256 == null || sha256.length() != 64) {
+    public FileUploadVO checkInstantUpload(Long uploaderId, String sha256) {
+        if (uploaderId == null || sha256 == null || sha256.length() != 64) {
             return null;
         }
         ImFileObject existing = fileObjectMapper.selectOne(new LambdaQueryWrapper<ImFileObject>()
-                .eq(ImFileObject::getSha256, sha256.toLowerCase()));
+                .eq(ImFileObject::getSha256, sha256.toLowerCase())
+                .eq(ImFileObject::getUploaderId, uploaderId)
+                .last("LIMIT 1"));
         return existing == null ? null : toVO(existing, true);
+    }
+
+    /**
+     * 校验消息 extra 中引用的本地 /uploads/{dateDir}/{fileName} 路径确实存在且归属合法上传记录，
+     * 防止客户端伪造任意本地路径借由消息重签接口绕过附件签名与跨用户隔离。
+     */
+    public boolean isValidLocalUploadPathForSender(Long senderId, String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return true;
+        }
+        String trimmed = rawUrl.trim();
+        int qIdx = trimmed.indexOf('?');
+        String clean = qIdx >= 0 ? trimmed.substring(0, qIdx) : trimmed;
+        if (!clean.startsWith("/uploads/")) {
+            return true;
+        }
+        if (!clean.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+            return false;
+        }
+        String relKey = clean.substring("/uploads/".length());
+        // 缩略图（thumb_xxx.jpg）可能对应原图记录中的 thumbnailUrl，允许按 objectKey / url / thumbnailUrl 匹配
+        Long matched = fileObjectMapper.selectCount(new LambdaQueryWrapper<ImFileObject>()
+                .eq(senderId != null, ImFileObject::getUploaderId, senderId)
+                .and(w -> w.eq(ImFileObject::getObjectKey, relKey)
+                        .or().eq(ImFileObject::getUrl, clean)
+                        .or().eq(ImFileObject::getThumbnailUrl, clean)));
+        return matched != null && matched > 0;
     }
 
     public FileUploadVO upload(Long uploaderId, MultipartFile file) {
@@ -190,7 +219,7 @@ public class FileStorageService {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的文件类型（已拦截高危扩展名）: " + (ext.isEmpty() ? "未知" : ext));
         }
 
-        FileUploadVO instant = checkInstantUpload(sha256);
+        FileUploadVO instant = checkInstantUpload(uploaderId, sha256);
         if (instant != null) {
             instant.setFileName(originalName);
             Map<String, Object> res = new LinkedHashMap<>();

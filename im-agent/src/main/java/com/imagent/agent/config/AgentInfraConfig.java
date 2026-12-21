@@ -69,6 +69,21 @@ public class AgentInfraConfig {
     }
 
     @Bean
+    public Queue agentResumeQueue() {
+        return QueueBuilder.durable(MqConstants.AGENT_RESUME_QUEUE)
+                .deadLetterExchange(MqConstants.AGENT_DLX_EXCHANGE)
+                .deadLetterRoutingKey(MqConstants.AGENT_TASK_DLQ_ROUTING_KEY)
+                .build();
+    }
+
+    @Bean
+    public Binding agentResumeBinding() {
+        return BindingBuilder.bind(agentResumeQueue())
+                .to(agentExchange())
+                .with(MqConstants.AGENT_RESUME_ROUTING_KEY);
+    }
+
+    @Bean
     public FanoutExchange agentControlExchange() {
         return new FanoutExchange(MqConstants.AGENT_CTRL_EXCHANGE, true, false);
     }

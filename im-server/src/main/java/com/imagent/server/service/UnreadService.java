@@ -110,7 +110,12 @@ public class UnreadService {
         if (readSeq == null || readSeq < 0) {
             return false;
         }
-        memberMapper.advanceLastReadSeq(conversationId, userId, readSeq);
+        // 钳制客户端上报的 readSeq 不超过会话真实 current_seq，彻底杜绝已读水位线投毒
+        ImConversation conv = conversationMapper.selectById(conversationId);
+        long currentSeq = (conv != null && conv.getCurrentSeq() != null) ? conv.getCurrentSeq() : readSeq;
+        long clampedReadSeq = Math.min(readSeq, currentSeq);
+
+        memberMapper.advanceLastReadSeq(conversationId, userId, clampedReadSeq);
 
         // 1. 维护会话级已读水位 Hash（单调前进，零写放大支撑已读进度圈）
         String readSeqKey = RedisKeys.conversationReadSeqHash(conversationId);
@@ -123,18 +128,16 @@ public class UnreadService {
             } catch (NumberFormatException ignored) {
             }
         }
-        boolean advanced = readSeq > prevSeq;
+        boolean advanced = clampedReadSeq > prevSeq;
         if (advanced || prevObj == null) {
-            redisTemplate.opsForHash().put(readSeqKey, userField, String.valueOf(Math.max(prevSeq, readSeq)));
+            redisTemplate.opsForHash().put(readSeqKey, userField, String.valueOf(Math.max(prevSeq, clampedReadSeq)));
             redisTemplate.expire(readSeqKey, UNREAD_TTL);
         }
 
         // 2. 更新/清零个人未读数
         String key = RedisKeys.userUnreadHash(userId);
         String convField = String.valueOf(conversationId);
-        ImConversation conv = conversationMapper.selectById(conversationId);
-        long currentSeq = (conv != null && conv.getCurrentSeq() != null) ? conv.getCurrentSeq() : readSeq;
-        long remaining = Math.max(0L, currentSeq - readSeq);
+        long remaining = Math.max(0L, currentSeq - clampedReadSeq);
         if (remaining == 0L) {
             redisTemplate.opsForHash().delete(key, convField);
         } else {
@@ -148,7 +151,7 @@ public class UnreadService {
         if (atObj != null) {
             try {
                 long atSeq = Long.parseLong(String.valueOf(atObj));
-                if (readSeq >= atSeq) {
+                if (clampedReadSeq >= atSeq) {
                     redisTemplate.opsForHash().delete(mentionKey, convField);
                 }
             } catch (NumberFormatException ignored) {
@@ -156,8 +159,8 @@ public class UnreadService {
             }
         }
 
-        log.debug("推进已读水位: userId={}, convId={}, readSeq={}, advanced={}, remainingUnread={}",
-                userId, conversationId, readSeq, advanced, remaining);
+        log.debug("推进已读水位: userId={}, convId={}, readSeq={}, clamped={}, advanced={}, remainingUnread={}",
+                userId, conversationId, readSeq, clampedReadSeq, advanced, remaining);
         return advanced;
     }
 

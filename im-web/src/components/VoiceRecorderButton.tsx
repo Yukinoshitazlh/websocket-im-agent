@@ -88,8 +88,12 @@ export function VoiceRecorderButton({
     }
   }, [recording]);
 
+  const unmountedRef = useRef(false);
+
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       cancelledRef.current = true;
       if (prevRecordingRef.current) {
         prevRecordingRef.current = false;
@@ -107,6 +111,11 @@ export function VoiceRecorderButton({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (unmountedRef.current) {
+        // 组件在等待权限/设备期间已卸载，立即释放麦克风硬件轨防泄漏
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const mimeType = pickAudioMimeType();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
 

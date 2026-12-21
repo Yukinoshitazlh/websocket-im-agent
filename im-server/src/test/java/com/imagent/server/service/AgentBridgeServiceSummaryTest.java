@@ -94,6 +94,7 @@ class AgentBridgeServiceSummaryTest {
         String prompt = eventCaptor.getValue().getUserPrompt();
         assertTrue(prompt.contains("今晚十点准时发版"), "Summary prompt should contain decrypted plaintext");
         assertFalse(prompt.contains("ENC1:"), "Summary prompt must not leak ENC1 ciphertext");
+        assertFalse(prompt.contains("ENC2:"), "Summary prompt must not leak ENC2 ciphertext");
         assertTrue(prompt.contains("[端到端加密消息，AI 不可见]"), "Summary prompt should mask E2EE messages");
         assertFalse(prompt.contains("E2EE_CIPHERTEXT_BLOB"), "Summary prompt must not leak raw E2EE ciphertext");
     }

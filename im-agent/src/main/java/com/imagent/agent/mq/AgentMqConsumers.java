@@ -37,16 +37,30 @@ public class AgentMqConsumers {
         workerExecutor.execute(() -> agentOrchestrator.executeTask(event));
     }
 
+    @RabbitListener(queues = MqConstants.AGENT_RESUME_QUEUE)
+    public void onAgentResume(AgentControlEvent event) {
+        if (event == null || event.getTaskId() == null || event.getControlType() == null) {
+            return;
+        }
+        if ("RESUME_APPROVED".equals(event.getControlType()) || "RESUME_REJECTED".equals(event.getControlType())) {
+            log.info("收到审批恢复任务: taskId={}, approvalId={}, type={}",
+                    event.getTaskId(), event.getApprovalId(), event.getControlType());
+            workerExecutor.execute(() -> agentOrchestrator.resumeAfterApproval(event));
+        }
+    }
+
     @RabbitListener(queues = "#{agentCtrlQueue.name}")
     public void onAgentControl(AgentControlEvent event) {
         if (event == null || event.getTaskId() == null || event.getControlType() == null) {
             return;
         }
-        switch (event.getControlType()) {
-            case "CANCEL" -> activeTaskRegistry.cancel(event.getTaskId());
-            case "RESUME_APPROVED", "RESUME_REJECTED" ->
-                    workerExecutor.execute(() -> agentOrchestrator.resumeAfterApproval(event));
-            default -> log.warn("未知 Agent 控制信号: {}", event.getControlType());
+        if ("CANCEL".equals(event.getControlType())) {
+            activeTaskRegistry.cancel(event.getTaskId());
+        } else if ("RESUME_APPROVED".equals(event.getControlType()) || "RESUME_REJECTED".equals(event.getControlType())) {
+            // 兼容滚动升级期间旧版 im-server 仍向 Fanout 发送恢复信号（下游已由 SQL CAS 兜底单次执行）
+            workerExecutor.execute(() -> agentOrchestrator.resumeAfterApproval(event));
+        } else {
+            log.warn("未知 Agent 控制信号: {}", event.getControlType());
         }
     }
 

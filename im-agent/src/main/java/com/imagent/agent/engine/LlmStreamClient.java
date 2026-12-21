@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.imagent.agent.config.AgentProperties;
 import com.imagent.agent.tool.CreateGroupReminderTool;
+import com.imagent.common.security.OutboundUrlGuard;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.ParameterizedTypeReference;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -22,7 +24,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,6 +43,9 @@ import java.util.function.Consumer;
 public class LlmStreamClient {
 
     private static final DateTimeFormatter REMIND_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final String SSE_END_MARKER = "\0__PULSEIM_SSE_END__";
+    private static final int MAX_STREAM_TEXT_CHARS = 65536;
+    private static final int MAX_TOOL_ARGS_CHARS = 16384;
 
     private final WebClient llmWebClient;
     private final AgentProperties properties;
@@ -97,13 +104,19 @@ public class LlmStreamClient {
                                                      String model,
                                                      Consumer<String> onDelta) {
         long startNs = System.nanoTime();
+        // 强制校验出网地址防 SSRF 与 DNS Rebinding（尤其针对用户自定义 BYOK Base URL）
+        boolean isCustomByok = !baseUrl.equals(properties.getLlmBaseUrl());
+        if (isCustomByok) {
+            OutboundUrlGuard.validateExternalBaseUrl(baseUrl, false, true);
+        }
+
         StringBuilder textBuf = new StringBuilder();
         StringBuilder toolArgsBuf = new StringBuilder();
         AtomicReference<String> toolCallIdRef = new AtomicReference<>();
         AtomicReference<String> toolNameRef = new AtomicReference<>();
         AtomicReference<Integer> ttftRef = new AtomicReference<>();
         AtomicReference<Throwable> errorRef = new AtomicReference<>();
-        CountDownLatch doneLatch = new CountDownLatch(1);
+        BlockingQueue<String> chunkQueue = new LinkedBlockingQueue<>(2048);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
@@ -113,10 +126,12 @@ public class LlmStreamClient {
             body.put("tools", buildOpenAiToolsSpec(tools));
         }
 
-        String endpoint = baseUrl.replaceAll("/+$", "") + "/chat/completions";
+        URI endpointUri = URI.create(baseUrl.replaceAll("/+$", "") + "/chat/completions");
 
+        // Netty NIO 线程仅将 SSE 原始数据入队，所有解析、Redis/DB/MQ 推送全部在当前虚拟工作线程顺序执行：
+        // 1. 绝不阻塞 Reactor Netty EventLoop；2. 消除 StringBuilder 跨线程数据竞争。
         Disposable disposable = llmWebClient.post()
-                .uri(endpoint)
+                .uri(endpointUri)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
@@ -124,47 +139,88 @@ public class LlmStreamClient {
                 .retrieve()
                 .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
                 .timeout(Duration.ofSeconds(properties.getStepTimeoutSeconds()))
-                .doFinally(signalType -> doneLatch.countDown())
+                .doFinally(signalType -> chunkQueue.offer(SSE_END_MARKER))
                 .subscribe(
                         sse -> {
                             String data = sse.data();
-                            if (data == null || data.isBlank() || "[DONE]".equals(data.trim())) {
+                            if (data == null || data.isBlank()) {
                                 return;
                             }
-                            if (activeTaskRegistry.isCancelled(taskId)) {
-                                activeTaskRegistry.cancel(taskId);
-                                doneLatch.countDown();
+                            if ("[DONE]".equals(data.trim())) {
+                                chunkQueue.offer(SSE_END_MARKER);
                                 return;
                             }
-                            parseSseChunk(data, startNs, ttftRef, textBuf, toolCallIdRef, toolNameRef, toolArgsBuf, onDelta);
+                            if (!chunkQueue.offer(data)) {
+                                log.warn("SSE 接收队列饱和，丢弃过载分片: taskId={}", taskId);
+                            }
                         },
                         err -> {
-                            errorRef.set(err);
-                            doneLatch.countDown();
+                            errorRef.compareAndSet(null, err);
+                            chunkQueue.offer(SSE_END_MARKER);
                         },
-                        doneLatch::countDown
+                        () -> chunkQueue.offer(SSE_END_MARKER)
                 );
 
         Disposable cancelHandle = disposableOf(() -> {
             if (!disposable.isDisposed()) {
                 disposable.dispose();
             }
-            doneLatch.countDown();
+            chunkQueue.offer(SSE_END_MARKER);
         });
         activeTaskRegistry.attachStream(taskId, cancelHandle);
 
+        // 区分单块空闲超时（stepTimeoutSeconds）与整轮总上限（至少 180s），避免正常长回答在 35s 被强行腰斩
+        long idleTimeoutSec = Math.max(10L, properties.getStepTimeoutSeconds());
+        long totalDeadlineNs = startNs + TimeUnit.SECONDS.toNanos(Math.max(180L, idleTimeoutSec * 6L));
+        boolean interrupted = false;
+
         try {
-            boolean finished = doneLatch.await(properties.getStepTimeoutSeconds() + 5L, TimeUnit.SECONDS);
-            if (!finished) {
-                cancelHandle.dispose();
-                throw new RuntimeException("大模型流式响应超时");
+            while (true) {
+                if (activeTaskRegistry.isCancelled(taskId)) {
+                    cancelHandle.dispose();
+                    break;
+                }
+                long remainingNs = totalDeadlineNs - System.nanoTime();
+                if (remainingNs <= 0L) {
+                    cancelHandle.dispose();
+                    throw new RuntimeException("大模型流式响应总耗时超限");
+                }
+                long waitMs = Math.min(TimeUnit.SECONDS.toMillis(idleTimeoutSec), TimeUnit.NANOSECONDS.toMillis(remainingNs) + 1L);
+                String data = chunkQueue.poll(waitMs, TimeUnit.MILLISECONDS);
+                if (data == null) {
+                    cancelHandle.dispose();
+                    throw new RuntimeException("大模型流式响应超时");
+                }
+                if (SSE_END_MARKER.equals(data)) {
+                    break;
+                }
+                if (activeTaskRegistry.isCancelled(taskId)) {
+                    cancelHandle.dispose();
+                    break;
+                }
+                parseSseChunk(data, startNs, ttftRef, textBuf, toolCallIdRef, toolNameRef, toolArgsBuf, errorRef, onDelta);
+                if (errorRef.get() != null) {
+                    cancelHandle.dispose();
+                    break;
+                }
+                if (textBuf.length() >= MAX_STREAM_TEXT_CHARS) {
+                    log.warn("单轮输出超过最大字符上限，已安全截断: taskId={}", taskId);
+                    cancelHandle.dispose();
+                    break;
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            interrupted = true;
             cancelHandle.dispose();
+        } finally {
+            activeTaskRegistry.detachStream(taskId, cancelHandle);
+            if (!disposable.isDisposed()) {
+                disposable.dispose();
+            }
         }
 
-        boolean aborted = activeTaskRegistry.isCancelled(taskId);
+        boolean aborted = interrupted || activeTaskRegistry.isCancelled(taskId);
         if (!aborted && errorRef.get() != null) {
             throw new RuntimeException("调用大模型接口失败: " + errorRef.get().getMessage(), errorRef.get());
         }
@@ -189,9 +245,15 @@ public class LlmStreamClient {
                                AtomicReference<String> toolCallIdRef,
                                AtomicReference<String> toolNameRef,
                                StringBuilder toolArgsBuf,
+                               AtomicReference<Throwable> errorRef,
                                Consumer<String> onDelta) {
         try {
             JsonNode root = objectMapper.readTree(data);
+            if (root.has("error") && !root.get("error").isNull()) {
+                String upstreamMsg = root.path("error").path("message").asText(root.get("error").toString());
+                errorRef.compareAndSet(null, new RuntimeException("上游模型返回错误: " + upstreamMsg));
+                return;
+            }
             JsonNode choices = root.path("choices");
             if (!choices.isArray() || choices.isEmpty()) {
                 return;
@@ -201,22 +263,37 @@ public class LlmStreamClient {
                 String chunk = delta.get("content").asText("");
                 if (!chunk.isEmpty()) {
                     ttftRef.compareAndSet(null, (int) ((System.nanoTime() - startNs) / 1_000_000L));
-                    textBuf.append(chunk);
-                    onDelta.accept(chunk);
+                    int remain = MAX_STREAM_TEXT_CHARS - textBuf.length();
+                    if (remain > 0) {
+                        String safeChunk = chunk.length() > remain ? chunk.substring(0, remain) : chunk;
+                        textBuf.append(safeChunk);
+                        onDelta.accept(safeChunk);
+                    }
                 }
             }
             JsonNode toolCalls = delta.path("tool_calls");
             if (toolCalls.isArray() && !toolCalls.isEmpty()) {
-                JsonNode tc = toolCalls.get(0);
-                if (tc.hasNonNull("id") && toolCallIdRef.get() == null) {
-                    toolCallIdRef.set(tc.get("id").asText());
-                }
-                JsonNode fn = tc.path("function");
-                if (fn.hasNonNull("name") && toolNameRef.get() == null) {
-                    toolNameRef.set(fn.get("name").asText());
-                }
-                if (fn.hasNonNull("arguments")) {
-                    toolArgsBuf.append(fn.get("arguments").asText(""));
+                for (JsonNode tc : toolCalls) {
+                    // 仅累积 index == 0 的首个工具调用，防止模型返回并行多工具调用时参数被拼接损坏 JSON
+                    if (tc.path("index").asInt(0) != 0) {
+                        continue;
+                    }
+                    if (tc.hasNonNull("id") && toolCallIdRef.get() == null) {
+                        String id = tc.get("id").asText("").trim();
+                        if (!id.isEmpty()) {
+                            toolCallIdRef.set(id);
+                        }
+                    }
+                    JsonNode fn = tc.path("function");
+                    if (fn.hasNonNull("name") && toolNameRef.get() == null) {
+                        String name = fn.get("name").asText("").trim();
+                        if (!name.isEmpty()) {
+                            toolNameRef.set(name);
+                        }
+                    }
+                    if (fn.hasNonNull("arguments") && toolArgsBuf.length() < MAX_TOOL_ARGS_CHARS) {
+                        toolArgsBuf.append(fn.get("arguments").asText(""));
+                    }
                 }
             }
         } catch (Exception e) {
@@ -322,27 +399,31 @@ public class LlmStreamClient {
         Disposable cancelHandle = disposableOf(cancelLatch::countDown);
         activeTaskRegistry.attachStream(taskId, cancelHandle);
         int chunkSize = 8;
-        for (int i = 0; i < fullText.length(); i += chunkSize) {
-            if (activeTaskRegistry.isCancelled(taskId)) {
-                aborted = true;
-                break;
-            }
-            String chunk = fullText.substring(i, Math.min(fullText.length(), i + chunkSize));
-            if (ttftMs == null) {
-                ttftMs = (int) ((System.nanoTime() - startNs) / 1_000_000L);
-            }
-            emitted.append(chunk);
-            onDelta.accept(chunk);
-            try {
-                if (cancelLatch.await(55L, TimeUnit.MILLISECONDS)) {
+        try {
+            for (int i = 0; i < fullText.length(); i += chunkSize) {
+                if (activeTaskRegistry.isCancelled(taskId)) {
                     aborted = true;
                     break;
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                aborted = true;
-                break;
+                String chunk = fullText.substring(i, Math.min(fullText.length(), i + chunkSize));
+                if (ttftMs == null) {
+                    ttftMs = (int) ((System.nanoTime() - startNs) / 1_000_000L);
+                }
+                emitted.append(chunk);
+                onDelta.accept(chunk);
+                try {
+                    if (cancelLatch.await(55L, TimeUnit.MILLISECONDS)) {
+                        aborted = true;
+                        break;
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    aborted = true;
+                    break;
+                }
             }
+        } finally {
+            activeTaskRegistry.detachStream(taskId, cancelHandle);
         }
         return LlmTurnResult.builder()
                 .text(emitted.toString())

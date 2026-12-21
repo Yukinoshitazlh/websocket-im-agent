@@ -1,6 +1,7 @@
 package com.imagent.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
@@ -183,13 +184,25 @@ public class DeviceSessionService {
         }
 
         String nextRefresh = generateRandomToken(32);
-        session.setRefreshTokenHash(SecretCryptoUtil.sha256Hex(nextRefresh));
-        session.setLastActiveAt(LocalDateTime.now());
-        session.setExpiresAt(LocalDateTime.now().plusDays(Math.max(1L, securityProperties.getRefreshTokenExpireDays())));
-        if (clientIp != null && !clientIp.isBlank()) {
-            session.setClientIp(clientIp.length() > 60 ? clientIp.substring(0, 60) : clientIp);
+        String nextHash = SecretCryptoUtil.sha256Hex(nextRefresh);
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime nextExpiresAt = now.plusDays(Math.max(1L, securityProperties.getRefreshTokenExpireDays()));
+        String safeIp = (clientIp != null && !clientIp.isBlank())
+                ? (clientIp.length() > 60 ? clientIp.substring(0, 60) : clientIp)
+                : session.getClientIp();
+
+        // 原子 CAS 轮换：仅当 refresh_token_hash 仍匹配且 revoked=0 时更新，防并发重放与双花
+        int updated = sessionMapper.update(null, new LambdaUpdateWrapper<ImUserDeviceSession>()
+                .eq(ImUserDeviceSession::getId, session.getId())
+                .eq(ImUserDeviceSession::getRefreshTokenHash, hash)
+                .eq(ImUserDeviceSession::getRevoked, 0)
+                .set(ImUserDeviceSession::getRefreshTokenHash, nextHash)
+                .set(ImUserDeviceSession::getLastActiveAt, now)
+                .set(ImUserDeviceSession::getExpiresAt, nextExpiresAt)
+                .set(ImUserDeviceSession::getClientIp, safeIp));
+        if (updated != 1) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "登录凭证已被使用或已失效，请重新登录");
         }
-        sessionMapper.updateById(session);
         redisTemplate.delete(RedisKeys.revokedDevice(session.getUserId(), session.getDeviceId()));
 
         return new RotatedSession(

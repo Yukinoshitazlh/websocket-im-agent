@@ -119,6 +119,7 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const emailTimerRef = useRef<number | null>(null);
+  const lastInitProfileIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -127,7 +128,17 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
   }, []);
 
   useEffect(() => {
-    if (!profile) return;
+    if (!profile) {
+      lastInitProfileIdRef.current = null;
+      return;
+    }
+    const targetId = String(profile.id);
+    // 仅在打开弹窗或切换查看不同用户时重置表单，避免后台异步 refreshMyProfile 覆盖用户正在输入的内容
+    if (lastInitProfileIdRef.current === targetId) {
+      return;
+    }
+    lastInitProfileIdRef.current = targetId;
+
     setFormNickname(profile.nickname || '');
     setFormAvatar(profile.avatar || '');
     setFormSignature(profile.signature || '');
@@ -149,7 +160,7 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
     setShowLlmKey(false);
     setFriendRemark('');
 
-    if (currentUser && String(profile.id) === String(currentUser.id)) {
+    if (currentUser && targetId === String(currentUser.id)) {
       void (async () => {
         const cfg = await loadMyLlmConfig();
         if (cfg) {

@@ -1,12 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for PulseIM desktop main and popout chat windows",
-  "windows": ["main", "popout-*", "rtc-call"],
+  "description": "Main window capability for PulseIM desktop",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",
-    "core:webview:allow-create-webview-window",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-minimize",

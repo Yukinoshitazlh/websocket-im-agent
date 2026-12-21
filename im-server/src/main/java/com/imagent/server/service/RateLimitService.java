@@ -134,6 +134,11 @@ public class RateLimitService {
                 redisTemplate.expire(globalKey, Duration.ofHours(25));
             }
             if (globalUsed != null && globalUsed > properties.getAgentGlobalDailyQuota()) {
+                // 全站熔断时回滚刚才扣减的个人日配额，避免误扣用户额度
+                try {
+                    redisTemplate.opsForValue().decrement(dailyKey);
+                } catch (Exception ignored) {
+                }
                 log.warn("触发全站公共 @AI 成本熔断: day={}, globalUsed={}", day, globalUsed);
                 throw new BizException(ErrorCode.AGENT_QUOTA_EXCEEDED,
                         "今日全站公共 AI 额度已触发成本保护熔断，请在个人设置中配置你自己的 API Key（BYOK）继续使用");

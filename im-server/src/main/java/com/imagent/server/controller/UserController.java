@@ -98,6 +98,10 @@ public class UserController {
     public Result<UserProfileVO> profileById(@PathVariable Long userId) {
         Long me = UserContext.getUserId();
         UserProfileVO vo = userService.getProfile(userId);
+        if (!me.equals(userId)) {
+            // 他人公开名片不暴露私密邮箱 PII
+            vo.setEmail("");
+        }
         vo.setOnline(presenceService.isOnlineVisibleTo(userId, me));
         friendService.enrichRelationStatus(me, List.of(vo));
         return Result.ok(vo);
@@ -107,20 +111,16 @@ public class UserController {
     public Result<List<UserProfileVO>> search(@RequestParam(required = false) String keyword) {
         Long me = UserContext.getUserId();
         List<UserProfileVO> list = userService.searchUsers(keyword, me);
+        for (UserProfileVO vo : list) {
+            if (!me.equals(vo.getId())) {
+                vo.setEmail("");
+            }
+        }
         friendService.enrichRelationStatus(me, list);
         return Result.ok(list);
     }
 
     private String extractClientIp(HttpServletRequest request) {
-        String xRealIp = request.getHeader("X-Real-IP");
-        if (xRealIp != null && !xRealIp.isBlank()) {
-            return xRealIp.trim();
-        }
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            int comma = xff.indexOf(',');
-            return (comma > 0 ? xff.substring(0, comma) : xff).trim();
-        }
         return request.getRemoteAddr();
     }
 }
