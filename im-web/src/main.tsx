@@ -7,6 +7,7 @@ import './styles/scheme-a.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { DesktopUpdateHost } from './components/DesktopUpdateHost';
 import { GlobalTextContextMenu } from './components/GlobalTextContextMenu';
 import { LiquidToastHost } from './components/LiquidToastHost';
 import { PopoutWindowApp } from './components/PopoutWindowApp';
@@ -25,7 +26,10 @@ createRoot(document.getElementById('root')!).render(
     ) : popoutConvId ? (
       <PopoutWindowApp convId={popoutConvId} />
     ) : (
-      <App />
+      <>
+        <App />
+        <DesktopUpdateHost />
+      </>
     )}
     <GlobalTextContextMenu />
     <LiquidToastHost />

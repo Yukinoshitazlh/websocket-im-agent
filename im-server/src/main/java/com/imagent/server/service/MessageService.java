@@ -840,6 +840,8 @@ public class MessageService {
 
         String replyToSender = null;
         String replyToContent = null;
+        String replyToMsgType = null;
+        String replyToThumbnailUrl = null;
         Long verifiedReplyToMsgId = null;
         if (payload.getReplyToMsgId() != null) {
             ImMessage target = messageMapper.selectById(payload.getReplyToMsgId());
@@ -849,9 +851,12 @@ public class MessageService {
             verifiedReplyToMsgId = target.getId();
             replyToSender = userService.getNicknameCached(target.getSenderId());
             String targetPlain = decryptFromStorage(target.getMsgType(), target.getContent(), convId);
-            replyToContent = Integer.valueOf(2).equals(target.getStatus())
+            boolean targetRecalled = Integer.valueOf(2).equals(target.getStatus());
+            replyToMsgType = targetRecalled ? null : target.getMsgType();
+            replyToContent = targetRecalled
                     ? "已撤回一条消息"
                     : buildPreview(target.getMsgType(), targetPlain);
+            replyToThumbnailUrl = extractReplyThumbnailUrl(target, targetPlain);
         }
 
         String storedContent = encryptForStorage(msgType, plainContent, convId);
@@ -924,6 +929,8 @@ public class MessageService {
                 .replyToMsgId(savedMessage.getReplyToMsgId())
                 .replyToSender(replyToSender)
                 .replyToContent(replyToContent)
+                .replyToMsgType(replyToMsgType)
+                .replyToThumbnailUrl(replyToThumbnailUrl)
                 .extra(signedExtra)
                 .atUserIds(payload.getAtUserIds())
                 .status(1)
@@ -1192,9 +1199,12 @@ public class MessageService {
                     ? (replyUser != null ? replyUser.getNickname() : "用户" + replied.getSenderId())
                     : null;
             String replyPlain = replied != null ? decryptFromStorage(replied.getMsgType(), replied.getContent(), m.getConversationId()) : null;
+            boolean repliedRecalled = replied != null && Integer.valueOf(2).equals(replied.getStatus());
+            String replyMsgType = (replied != null && !repliedRecalled) ? replied.getMsgType() : null;
             String replyContent = replied != null
-                    ? (Integer.valueOf(2).equals(replied.getStatus()) ? "已撤回一条消息" : buildPreview(replied.getMsgType(), replyPlain))
+                    ? (repliedRecalled ? "已撤回一条消息" : buildPreview(replied.getMsgType(), replyPlain))
                     : null;
+            String replyThumbnailUrl = extractReplyThumbnailUrl(replied, replyPlain);
             ImUser sender = userMap.get(m.getSenderId());
             String plainContent = Integer.valueOf(2).equals(m.getStatus())
                     ? "已撤回一条消息"
@@ -1212,6 +1222,8 @@ public class MessageService {
                     .replyToMsgId(replied != null ? m.getReplyToMsgId() : null)
                     .replyToSender(replySender)
                     .replyToContent(replyContent)
+                    .replyToMsgType(replyMsgType)
+                    .replyToThumbnailUrl(replyThumbnailUrl)
                     .extra(resignExtraLocalUrls(m.getExtra()))
                     .atUserIds(extractAtUserIds(m.getExtra()))
                     .reactions(reactionMap.getOrDefault(m.getId(), Collections.emptyList()))
@@ -1309,6 +1321,51 @@ public class MessageService {
         }
     }
 
+    private String extractReplyThumbnailUrl(ImMessage replied, String replyPlain) {
+        if (replied == null || Integer.valueOf(2).equals(replied.getStatus()) || !"IMAGE".equals(replied.getMsgType())) {
+            return null;
+        }
+        String candidate = null;
+        String extra = replied.getExtra();
+        if (extra != null && !extra.isBlank()) {
+            try {
+                JsonNode node = objectMapper.readTree(extra);
+                if (node.isObject()) {
+                    if (node.hasNonNull("thumbnailUrl") && node.get("thumbnailUrl").isTextual()) {
+                        candidate = node.get("thumbnailUrl").asText().trim();
+                    }
+                    if ((candidate == null || candidate.isBlank()) && node.hasNonNull("url") && node.get("url").isTextual()) {
+                        candidate = node.get("url").asText().trim();
+                    }
+                }
+            } catch (Exception ignored) {
+                // ignore malformed extra json
+            }
+        }
+        if ((candidate == null || candidate.isBlank()) && replyPlain != null && !replyPlain.isBlank()) {
+            candidate = replyPlain.trim();
+        }
+        return resignSingleMediaUrl(candidate);
+    }
+
+    private String resignSingleMediaUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        String u = url.trim();
+        String cleanPath = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
+        if (fileSignService != null && cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+            return fileSignService.signLocalUrl(cleanPath);
+        }
+        if (fileStorageService != null && (u.startsWith("http://") || u.startsWith("https://"))) {
+            String resigned = fileStorageService.resignMinioUrlIfNeeded(u);
+            if (resigned != null && !resigned.isBlank()) {
+                return resigned;
+            }
+        }
+        return u;
+    }
+
     private String resignExtraLocalUrls(String extra) {
         if ((fileSignService == null && fileStorageService == null) || extra == null || extra.isBlank()) {
             return extra;
@@ -1323,16 +1380,10 @@ public class MessageService {
             for (String field : List.of("url", "thumbnailUrl")) {
                 if (obj.hasNonNull(field) && obj.get(field).isTextual()) {
                     String u = obj.get(field).asText().trim();
-                    String cleanPath = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
-                    if (fileSignService != null && cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
-                        obj.put(field, fileSignService.signLocalUrl(cleanPath));
+                    String resigned = resignSingleMediaUrl(u);
+                    if (resigned != null && !resigned.equals(u)) {
+                        obj.put(field, resigned);
                         changed = true;
-                    } else if (fileStorageService != null && (u.startsWith("http://") || u.startsWith("https://"))) {
-                        String resigned = fileStorageService.resignMinioUrlIfNeeded(u);
-                        if (resigned != null && !resigned.equals(u)) {
-                            obj.put(field, resigned);
-                            changed = true;
-                        }
                     }
                 }
             }

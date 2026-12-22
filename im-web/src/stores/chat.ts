@@ -225,12 +225,63 @@ function sortMessages(list: ChatMessage[]): ChatMessage[] {
   });
 }
 
+function extractImageThumbFromMessage(msg?: ChatMessage | null): string | null {
+  if (!msg || msg.status === 2 || msg.msgType !== 'IMAGE') return null;
+  if (msg.extra) {
+    try {
+      const parsed = JSON.parse(msg.extra);
+      const url = (parsed?.thumbnailUrl || parsed?.url || '').trim();
+      if (url) return url;
+    } catch {
+      // ignore invalid extra
+    }
+  }
+  const content = (msg.content || '').trim();
+  return content && content !== '[图片]' ? content : null;
+}
+
+function enrichReplyThumbnails(list: ChatMessage[]): ChatMessage[] {
+  if (!list.length) return list;
+  const byId = new Map<string, ChatMessage>();
+  for (const m of list) {
+    if (m.id) byId.set(String(m.id), m);
+  }
+  let changed = false;
+  const next = list.map((m) => {
+    if (!m.replyToMsgId || m.replyToThumbnailUrl || m.replyToContent === '已撤回一条消息') {
+      return m;
+    }
+    const target = byId.get(String(m.replyToMsgId));
+    const thumb = extractImageThumbFromMessage(target);
+    if (!thumb) return m;
+    changed = true;
+    return {
+      ...m,
+      replyToMsgType: m.replyToMsgType || target?.msgType || 'IMAGE',
+      replyToThumbnailUrl: thumb
+    };
+  });
+  return changed ? next : list;
+}
+
 function mergeMessageIntoList(list: ChatMessage[], msg: ChatMessage): { next: ChatMessage[]; added: boolean } {
+  const preserveReplyThumb = (prev: ChatMessage, incoming: ChatMessage): ChatMessage => {
+    const merged: ChatMessage = { ...prev, ...incoming, localStatus: incoming.localStatus || 'sent' };
+    if (
+      !incoming.replyToThumbnailUrl &&
+      prev.replyToThumbnailUrl &&
+      incoming.replyToContent !== '已撤回一条消息'
+    ) {
+      merged.replyToThumbnailUrl = prev.replyToThumbnailUrl;
+      merged.replyToMsgType = incoming.replyToMsgType || prev.replyToMsgType;
+    }
+    return merged;
+  };
   if (msg.clientMsgId) {
     const idx = list.findIndex((m) => m.clientMsgId === msg.clientMsgId);
     if (idx >= 0) {
       const next = [...list];
-      next[idx] = { ...next[idx], ...msg, localStatus: msg.localStatus || 'sent' };
+      next[idx] = preserveReplyThumb(next[idx], msg);
       return { next: sortMessages(next), added: false };
     }
   }
@@ -238,7 +289,7 @@ function mergeMessageIntoList(list: ChatMessage[], msg: ChatMessage): { next: Ch
     const idx = list.findIndex((m) => m.seq === msg.seq);
     if (idx >= 0) {
       const next = [...list];
-      next[idx] = { ...next[idx], ...msg, localStatus: msg.localStatus || 'sent' };
+      next[idx] = preserveReplyThumb(next[idx], msg);
       return { next: sortMessages(next), added: false };
     }
   }
@@ -567,7 +618,7 @@ export interface ChatStoreState {
   applyRecallForPopout: (convId: string, msgId: string, operatorNickname: string) => void;
   retryOutboxMessage: (clientMsgId: string) => Promise<void>;
   loadDevices: () => Promise<void>;
-  kickDevice: (deviceId: string) => Promise<void>;
+  kickDevice: (deviceId: string, opts?: { silent?: boolean }) => Promise<void>;
   toggleConvE2ee: (convId: string, peerUserId: string) => Promise<void>;
   globalSearch: (keyword: string) => Promise<void>;
   clearGlobalSearch: () => void;
@@ -733,10 +784,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   };
 
   const decryptListIfNeeded = async (list: ChatMessage[]): Promise<ChatMessage[]> => {
-    if (!list.some((m) => m.msgType === 'E2EE_TEXT' && m.status !== 2)) {
-      return list;
-    }
-    return Promise.all(list.map((m) => decryptMessageIfNeeded(m)));
+    const decrypted = list.some((m) => m.msgType === 'E2EE_TEXT' && m.status !== 2)
+      ? await Promise.all(list.map((m) => decryptMessageIfNeeded(m)))
+      : list;
+    return enrichReplyThumbnails(decrypted);
   };
 
   const flushOutbox = async () => {
@@ -791,6 +842,20 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   };
 
   const onChatPush = async (raw: any) => {
+    const replyToId = raw.replyToMsgId ? String(raw.replyToMsgId) : null;
+    let replyToThumb: string | null = raw.replyToThumbnailUrl || null;
+    let replyToType: string | null = raw.replyToMsgType || null;
+    if (replyToId && !replyToThumb && raw.replyToContent !== '已撤回一条消息') {
+      const curState = get();
+      const target =
+        curState.messages.find((m) => m.id === replyToId) ||
+        (curState.popoutMessagesByConv[String(raw.conversationId)] || []).find((m) => m.id === replyToId);
+      const fallbackThumb = extractImageThumbFromMessage(target);
+      if (fallbackThumb) {
+        replyToThumb = fallbackThumb;
+        replyToType = replyToType || target?.msgType || 'IMAGE';
+      }
+    }
     const baseIncoming: ChatMessage = {
       id: String(raw.msgId),
       conversationId: String(raw.conversationId),
@@ -801,9 +866,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       seq: Number(raw.seq),
       msgType: raw.msgType || 'TEXT',
       content: raw.content || '',
-      replyToMsgId: raw.replyToMsgId ? String(raw.replyToMsgId) : null,
+      replyToMsgId: replyToId,
       replyToSender: raw.replyToSender || null,
       replyToContent: raw.replyToContent || null,
+      replyToMsgType: replyToType,
+      replyToThumbnailUrl: replyToThumb,
       extra: raw.extra || null,
       atUserIds: Array.isArray(raw.atUserIds) ? raw.atUserIds.map(String) : [],
       reactions: [],
@@ -951,7 +1018,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         messages: cachedEntry.messages.map((m) =>
           String(m.id) === String(data.msgId)
             ? { ...m, status: 2, content: `${data.operatorNickname || '对方'} 撤回了一条消息` }
-            : m
+            : String(m.replyToMsgId) === String(data.msgId)
+              ? { ...m, replyToContent: '已撤回一条消息', replyToMsgType: null, replyToThumbnailUrl: null }
+              : m
         )
       });
     }
@@ -966,7 +1035,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         messages: s.messages.map((m) =>
           String(m.id) === String(data.msgId)
             ? { ...m, status: 2, content: `${data.operatorNickname || '对方'} 撤回了一条消息` }
-            : m
+            : String(m.replyToMsgId) === String(data.msgId)
+              ? { ...m, replyToContent: '已撤回一条消息', replyToMsgType: null, replyToThumbnailUrl: null }
+              : m
         )
       }));
       if (currentUser) {
@@ -2869,6 +2940,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
                 ? '[视频]'
                 : reply.content.slice(0, 50)
         : null;
+      const replyThumb = extractImageThumbFromMessage(reply);
+      const replyType = reply && reply.status !== 2 ? reply.msgType : null;
 
       // 若当前处于 Tauri 独立子窗（复用主窗 WebSocket），经事件总线转交主窗发送
       const isPopoutChildWindow = isTauriRuntime() && Boolean(getPopoutConversationIdFromUrl());
@@ -2885,6 +2958,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           replyToMsgId: reply?.id || null,
           replyToSender: reply?.senderNickname || null,
           replyToContent: replyPreview,
+          replyToMsgType: replyType,
+          replyToThumbnailUrl: replyThumb,
           extra: options?.extra || null,
           atUserIds: options?.atUserIds || [],
           reactions: [],
@@ -2922,6 +2997,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           replyToMsgId: reply?.id || null,
           replyToSender: reply?.senderNickname || null,
           replyToContent: replyPreview,
+          replyToMsgType: replyType,
+          replyToThumbnailUrl: replyThumb,
           extra: options?.extra || null,
           atUserIds: options?.atUserIds || [],
           reactions: [],
@@ -3313,7 +3390,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           [convId]: (s.popoutMessagesByConv[convId] || []).map((m) =>
             String(m.id) === String(msgId)
               ? { ...m, status: 2, content: `${operatorNickname || '对方'} 撤回了一条消息` }
-              : m
+              : String(m.replyToMsgId) === String(msgId)
+                ? { ...m, replyToContent: '已撤回一条消息', replyToMsgType: null, replyToThumbnailUrl: null }
+                : m
           )
         }
       }));
@@ -3397,12 +3476,14 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
-    kickDevice: async (deviceId) => {
+    kickDevice: async (deviceId, opts) => {
       await apiRequest<void>(`/api/devices/${encodeURIComponent(deviceId)}`, get().token, {
         method: 'DELETE'
       });
-      await get().loadDevices();
-      get().pushToast('已将该设备强制踢下线', 'success');
+      if (!opts?.silent) {
+        await get().loadDevices();
+        get().pushToast('已退出该设备', 'success');
+      }
     },
 
     toggleConvE2ee: async (convId, peerUserId) => {

@@ -287,6 +287,8 @@ export interface ChatMessage {
   replyToMsgId?: string | null;
   replyToSender?: string | null;
   replyToContent?: string | null;
+  replyToMsgType?: string | null;
+  replyToThumbnailUrl?: string | null;
   extra?: string | null;
   atUserIds?: string[];
   reactions?: ReactionGroup[];

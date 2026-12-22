@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownToLine, CheckCircle2, Package, RefreshCw } from 'lucide-react';
+import { ArrowDownToLine, Box, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useChatStore } from '../stores/chat';
 import { formatFileSize } from '../utils/format';
 import type { DesktopUpdateProgress, DesktopUpdateResult } from '../utils/runtime';
@@ -110,7 +110,7 @@ export function UpdateModal({ update, onClose }: UpdateModalProps) {
             ) : stage === 'downloading' ? (
               <ArrowDownToLine size={24} strokeWidth={2.2} />
             ) : (
-              <Package size={25} strokeWidth={2} />
+              <Box size={28} strokeWidth={2} />
             )}
           </div>
           <h2 id="pulseim-update-title" className="update-modal-title">

@@ -29,6 +29,8 @@ public class MessageVO {
     private Long replyToMsgId;
     private String replyToSender;
     private String replyToContent;
+    private String replyToMsgType;
+    private String replyToThumbnailUrl;
     private String extra;
     private List<String> atUserIds;
     private List<ReactionGroupVO> reactions;

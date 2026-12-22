@@ -2203,23 +2203,49 @@ function WorkbenchShell() {
                             {hasComposerExtras ? (
                               <div className="morph-extras-stack">
                                 {replyTarget ? (
-                                  <div className="morph-quote-strip">
-                                    <div className="reply-preview">
-                                      <strong>回复 {replyTarget.senderNickname}：</strong>
-                                      <span>
-                                        {replyTarget.msgType === 'IMAGE' ? '[图片]' : replyTarget.content}
-                                      </span>
-                                    </div>
-                                    <Button
-                                      variant="ghost"
-                                      size="iconSm"
-                                      className="size-6 shrink-0"
-                                      aria-label="取消引用"
-                                      onClick={() => setReplyTarget(null)}
-                                    >
-                                      <X size={13} />
-                                    </Button>
-                                  </div>
+                                  (() => {
+                                    let replyThumb = '';
+                                    if (replyTarget.msgType === 'IMAGE' && replyTarget.status !== 2) {
+                                      if (replyTarget.extra) {
+                                        try {
+                                          const ex = JSON.parse(replyTarget.extra);
+                                          replyThumb = (ex?.thumbnailUrl || ex?.url || '').trim();
+                                        } catch {
+                                          // ignore
+                                        }
+                                      }
+                                      if (!replyThumb && replyTarget.content && replyTarget.content !== '[图片]') {
+                                        replyThumb = replyTarget.content.trim();
+                                      }
+                                    }
+                                    return (
+                                      <div className="morph-quote-strip">
+                                        <div className="reply-preview">
+                                          <strong>回复 {replyTarget.senderNickname}：</strong>
+                                          {replyThumb ? (
+                                            <img
+                                              src={resolveAssetUrl(replyThumb)}
+                                              alt="引用图片"
+                                              className="reply-preview-thumb"
+                                            />
+                                          ) : (
+                                            <span>
+                                              {replyTarget.msgType === 'IMAGE' ? '[图片]' : replyTarget.content}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <Button
+                                          variant="ghost"
+                                          size="iconSm"
+                                          className="size-6 shrink-0"
+                                          aria-label="取消引用"
+                                          onClick={() => setReplyTarget(null)}
+                                        >
+                                          <X size={13} />
+                                        </Button>
+                                      </div>
+                                    );
+                                  })()
                                 ) : null}
 
                                 {pendingFiles.length > 0 ? (

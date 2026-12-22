@@ -45,12 +45,10 @@ import {
   useChatStore
 } from '../stores/chat';
 import {
-  checkDesktopUpdate,
   exportDiagnosticLogs,
-  isTauriRuntime,
-  type DesktopUpdateResult
+  isTauriRuntime
 } from '../utils/runtime';
-import { UpdateModal } from './UpdateModal';
+import { useDesktopUpdateStore } from '../stores/updater';
 import { UserAvatar } from './UserAvatar';
 
 type NavTabKey = 'chats' | 'contacts';
@@ -200,35 +198,17 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const logout = useChatStore((s) => s.logout);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [pendingUpdate, setPendingUpdate] = useState<DesktopUpdateResult | null>(null);
+  const availableUpdate = useDesktopUpdateStore((s) => s.availableUpdate);
+  const checkingUpdate = useDesktopUpdateStore((s) => s.checking);
+  const checkDesktopUpdateNow = useDesktopUpdateStore((s) => s.checkUpdate);
+  const openDesktopUpdateModal = useDesktopUpdateStore((s) => s.openModal);
 
   const handleCheckUpdate = async () => {
-    if (checkingUpdate) return;
-    setCheckingUpdate(true);
-    try {
-      const res = await checkDesktopUpdate();
-      if (!res.available) {
-        const curVer = (res.currentVersion || '').replace(/-web$/, '');
-        pushToast('当前已是最新版本', 'success', {
-          description: curVer ? `脉信 v${curVer} 正在运行` : undefined
-        });
-        return;
-      }
-      setPendingUpdate(res);
-    } catch {
-      pushToast('暂时无法获取更新信息', 'error', {
-        description: '请检查当前网络或稍后再试',
-        action: {
-          label: '重试',
-          onClick: () => {
-            void handleCheckUpdate();
-          }
-        }
-      });
-    } finally {
-      setCheckingUpdate(false);
+    if (availableUpdate?.available) {
+      openDesktopUpdateModal();
+      return;
     }
+    await checkDesktopUpdateNow({ silent: false });
   };
 
   const handleExportLogs = async () => {
@@ -664,6 +644,9 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                 >
                   <span className="nav-dock-ic">
                     <Settings size={19} className="nav-settings-gear" />
+                    {isTauriRuntime() && availableUpdate?.available ? (
+                      <span className="nav-update-dot" aria-label="发现新版本" />
+                    ) : null}
                   </span>
                   <span className="nav-dock-label">设置</span>
                 </button>
@@ -719,7 +702,7 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                       }}
                     >
                       <Laptop size={15} className="text-muted-foreground" />
-                      <span className="flex-1 truncate">登录设备与安全</span>
+                      <span className="flex-1 truncate">登录设备</span>
                       {devices.length > 0 ? (
                         <span className="tabular text-[12px] text-muted-foreground">{devices.length} 台</span>
                       ) : null}
@@ -822,8 +805,15 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                     >
                       <DownloadCloud size={15} className="text-muted-foreground" />
                       <span className="flex-1 truncate">
-                        {checkingUpdate ? '正在检查更新...' : '检查客户端更新'}
+                        {checkingUpdate
+                          ? '正在检查更新...'
+                          : availableUpdate?.available
+                            ? '发现新版本'
+                            : '检查客户端更新'}
                       </span>
+                      {availableUpdate?.available && availableUpdate.version ? (
+                        <span className="nav-update-pill tabular">v{availableUpdate.version}</span>
+                      ) : null}
                       <ChevronRight size={14} className="text-muted-foreground" />
                     </button>
                   ) : null}
@@ -859,7 +849,6 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
           </div>
         </div>
       </div>
-      <UpdateModal update={pendingUpdate} onClose={() => setPendingUpdate(null)} />
     </GlassSurface>
   );
 }

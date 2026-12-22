@@ -32,6 +32,8 @@ public class ChatPushPayload {
     private Long replyToMsgId;
     private String replyToSender;
     private String replyToContent;
+    private String replyToMsgType;
+    private String replyToThumbnailUrl;
     private String extra;
     private List<String> atUserIds;
     private Integer status;

@@ -441,21 +441,6 @@ export const MessageItem = memo(function MessageItem({
       }${message.msgType === 'FILE' ? ' bubble-file' : ''}`}
       title={formatTimeShort(message.createdAt)}
     >
-      {message.replyToContent ? (
-        <button
-          type="button"
-          className="quote-box"
-          title="点击定位到被引用的原消息"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (message.replyToMsgId) onJumpToMsgId(message.replyToMsgId);
-          }}
-        >
-          <span className="quote-author">{message.replyToSender || '引用消息'}</span>
-          <span className="quote-text">{message.replyToContent}</span>
-        </button>
-      ) : null}
-
       {message.msgType === 'FORWARD_BUNDLE' && bundleMeta ? (
         <div
           className="bundle-card"
@@ -777,6 +762,67 @@ export const MessageItem = memo(function MessageItem({
             <span className="hover-time tabular">{formatTimeShort(message.createdAt)}</span>
           ) : null}
         </div>
+
+        {message.replyToContent || message.replyToThumbnailUrl ? (
+          (() => {
+            const thumbSrc =
+              message.replyToThumbnailUrl && message.replyToContent !== '已撤回一条消息'
+                ? resolveAssetUrl(message.replyToThumbnailUrl)
+                : '';
+            const authorLabel = message.replyToSender || '引用消息';
+            if (thumbSrc) {
+              return (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  className="quote-pill is-image"
+                  title="点击定位到被引用的原消息"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (message.replyToMsgId) onJumpToMsgId(message.replyToMsgId);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (message.replyToMsgId) onJumpToMsgId(message.replyToMsgId);
+                    }
+                  }}
+                >
+                  <span className="quote-pill-author">{authorLabel}:</span>
+                  <img
+                    src={thumbSrc}
+                    alt="引用图片"
+                    className="quote-pill-thumb"
+                    loading="lazy"
+                    decoding="async"
+                    title="点击查看大图"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPreviewImage(thumbSrc);
+                    }}
+                  />
+                </div>
+              );
+            }
+            return (
+              <button
+                type="button"
+                className="quote-pill"
+                title="点击定位到被引用的原消息"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (message.replyToMsgId) onJumpToMsgId(message.replyToMsgId);
+                }}
+              >
+                <span className="quote-pill-text">
+                  <span className="quote-pill-author">{authorLabel}:</span>{' '}
+                  <span>{message.replyToContent}</span>
+                </span>
+              </button>
+            );
+          })()
+        ) : null}
 
         {message.msgType === 'AUDIO' && transcriptOpen ? (
           <div

@@ -1,16 +1,17 @@
-import { useEffect, useState } from 'react';
-import { Globe, KeyRound, Laptop, LogOut, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog';
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Globe,
+  Laptop,
+  RefreshCw,
+  Smartphone
+} from 'lucide-react';
+import { GlassDialog, GlassIconButton } from '@ttqtt/liquid-glass-react';
 import { useChatStore } from '../stores/chat';
+import type { DeviceSessionItem } from '../types/im';
 import { getOrCreateDeviceIdentity } from '../utils/runtime';
 
 interface DevicesModalProps {
@@ -21,24 +22,59 @@ interface DevicesModalProps {
 function formatLastActive(ts?: number | null): string {
   if (!ts) return '刚刚';
   const diff = Date.now() - ts;
-  if (diff < 60_000) return '刚刚活跃';
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  if (diff < 86400_000) return `${Math.floor(diff / 3600_000)} 小时前`;
-  return new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
-function PlatformIcon({ platform }: { platform: string }) {
+function formatDateTime(ts?: number | null): string {
+  if (!ts) return '';
+  return new Date(ts).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function formatNetworkLabel(ip?: string | null): string {
+  const raw = (ip || '').trim().replace(/^::ffff:/i, '');
+  if (
+    !raw ||
+    raw === '127.0.0.1' ||
+    raw === '::1' ||
+    raw === '0:0:0:0:0:0:0:1' ||
+    raw.toLowerCase() === 'localhost' ||
+    raw === '本地'
+  ) {
+    return '本机网络';
+  }
+  return raw;
+}
+
+function PlatformIcon({ platform, size = 18 }: { platform: string; size?: number }) {
   const p = (platform || '').toUpperCase();
-  if (p === 'DESKTOP') return <Laptop size={18} />;
-  if (p === 'MOBILE') return <Smartphone size={18} />;
-  return <Globe size={18} />;
+  if (p === 'DESKTOP') return <Laptop size={size} />;
+  if (p === 'MOBILE') return <Smartphone size={size} />;
+  return <Globe size={size} />;
 }
 
-function platformLabel(platform: string): string {
+function platformTypeLabel(platform: string): string {
   const p = (platform || '').toUpperCase();
   if (p === 'DESKTOP') return '桌面客户端';
   if (p === 'MOBILE') return '移动端';
   return 'Web 浏览器';
+}
+
+function formatDeviceTitle(device: DeviceSessionItem): string {
+  return (device.deviceName || '').trim() || `PulseIM ${platformTypeLabel(device.platform)}`;
 }
 
 export function DevicesModal({ open, onClose }: DevicesModalProps) {
@@ -51,15 +87,56 @@ export function DevicesModal({ open, onClose }: DevicesModalProps) {
 
   const [loading, setLoading] = useState(false);
   const [kickingId, setKickingId] = useState<string | null>(null);
-  const currentDevId = getOrCreateDeviceIdentity().deviceId;
+  const [kickingAll, setKickingAll] = useState(false);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const currentIdentity = useMemo(() => getOrCreateDeviceIdentity(), []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSelectedDeviceId(null);
+      setCopiedCode(false);
+      return;
+    }
     setLoading(true);
     void loadDevices().finally(() => setLoading(false));
   }, [open, loadDevices]);
 
+  const { currentDevice, otherDevices } = useMemo(() => {
+    let curr: DeviceSessionItem | null = null;
+    const others: DeviceSessionItem[] = [];
+    for (const d of devices) {
+      if (!curr && (d.current || d.deviceId === currentIdentity.deviceId)) {
+        curr = d;
+      } else {
+        others.push(d);
+      }
+    }
+    others.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return (b.lastActiveAt || 0) - (a.lastActiveAt || 0);
+    });
+    return { currentDevice: curr, otherDevices: others };
+  }, [devices, currentIdentity.deviceId]);
+
+  const selectedDevice = useMemo(() => {
+    if (!selectedDeviceId) return null;
+    if (currentDevice && currentDevice.deviceId === selectedDeviceId) {
+      return { device: currentDevice, isCurrent: true };
+    }
+    const found = otherDevices.find((d) => d.deviceId === selectedDeviceId);
+    return found ? { device: found, isCurrent: false } : null;
+  }, [selectedDeviceId, currentDevice, otherDevices]);
+
+  useEffect(() => {
+    if (selectedDeviceId && !selectedDevice && !loading) {
+      setSelectedDeviceId(null);
+    }
+  }, [selectedDeviceId, selectedDevice, loading]);
+
   const handleRefresh = async () => {
+    if (loading) return;
     setLoading(true);
     try {
       await loadDevices();
@@ -68,142 +145,341 @@ export function DevicesModal({ open, onClose }: DevicesModalProps) {
     }
   };
 
-  const handleKick = async (deviceId: string, deviceName: string) => {
+  const handleKick = async (device: DeviceSessionItem) => {
+    const title = formatDeviceTitle(device);
     const ok = await requestConfirm({
-      title: '强制踢下线确认',
-      message: `确定要将设备「${deviceName || deviceId}」强制下线吗？该设备的访问令牌与长连接将立即失效。`,
-      confirmLabel: '强制下线',
+      title: '退出该设备',
+      message: `确定要退出「${title}」吗？退出后该设备需要重新登录。`,
+      confirmLabel: '退出登录',
       destructive: true
     });
     if (!ok) return;
-    setKickingId(deviceId);
+    setKickingId(device.deviceId);
     try {
-      await kickDevice(deviceId);
+      await kickDevice(device.deviceId);
+      if (selectedDeviceId === device.deviceId) {
+        setSelectedDeviceId(null);
+      }
     } catch (e: any) {
-      pushToast(e?.message || '移出设备失败', 'error');
+      pushToast(e?.message || '退出设备失败', 'error');
     } finally {
       setKickingId(null);
     }
   };
 
+  const handleKickAll = async () => {
+    if (otherDevices.length === 0 || kickingAll) return;
+    const ok = await requestConfirm({
+      title: '退出所有其他设备',
+      message: `确定要退出其余 ${otherDevices.length} 台设备吗？当前设备将保持登录状态。`,
+      confirmLabel: '全部退出',
+      destructive: true
+    });
+    if (!ok) return;
+    setKickingAll(true);
+    try {
+      const results = await Promise.allSettled(
+        otherDevices.map((d) => kickDevice(d.deviceId, { silent: true }))
+      );
+      await loadDevices();
+      const failedCount = results.filter((r) => r.status === 'rejected').length;
+      if (failedCount === 0) {
+        pushToast('已退出所有其他设备', 'success');
+      } else {
+        pushToast(`部分设备退出失败（${failedCount} 台），请稍后重试`, 'error');
+      }
+    } finally {
+      setKickingAll(false);
+    }
+  };
+
+  const handleCopyFingerprint = async () => {
+    if (!myE2eeFingerprint) return;
+    try {
+      await navigator.clipboard.writeText(myE2eeFingerprint);
+      setCopiedCode(true);
+      pushToast('已复制本机安全码', 'success');
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      pushToast('复制失败，请手动选中复制', 'error');
+    }
+  };
+
   return (
-    <Dialog
+    <GlassDialog
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
+      title={selectedDevice ? '设备详情' : '登录设备'}
+      description=""
+      className="devices-glass-dialog"
     >
-      <DialogContent className="max-w-[540px]">
-        <DialogHeader>
-          <DialogTitle>登录设备与安全会话</DialogTitle>
-          <DialogDescription>
-            支持桌面端、Web 端与移动端同时在线；同平台新登录将自动替换旧终端。
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="tabular text-[12px] font-semibold text-muted-foreground">
-              当前活跃终端：{devices.length} 台
-            </span>
-            <Button variant="outline" size="sm" loading={loading} onClick={() => void handleRefresh()}>
-              <RefreshCw size={13} />
-              <span>刷新列表</span>
-            </Button>
+      {selectedDevice ? (
+        <div key={selectedDevice.device.deviceId} className="device-view-enter device-detail-view">
+          <div className="device-detail-nav">
+            <button
+              type="button"
+              className="device-back-btn"
+              onClick={() => setSelectedDeviceId(null)}
+            >
+              <ChevronLeft size={16} />
+              <span>返回</span>
+            </button>
           </div>
 
-          <div className="flex max-h-[280px] flex-col gap-2 overflow-y-auto pr-0.5">
-            {devices.length === 0 ? (
-              <div className="py-6 text-center text-[14px] text-muted-foreground">
-                {loading ? '正在加载已登录设备...' : '暂无活跃设备记录'}
-              </div>
-            ) : (
-              devices.map((d) => {
-                const isCurrent = d.current || d.deviceId === currentDevId;
-                return (
-                  <div
-                    key={d.deviceId}
-                    className={`flex items-center gap-3 rounded-[14px] border p-3 ${
-                      isCurrent
-                        ? 'border-primary/35 bg-brand-subtle/40'
-                        : 'border-sh-border bg-secondary/40'
-                    }`}
-                  >
-                    <div className="relative flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-sh-border bg-background text-foreground">
-                      <PlatformIcon platform={d.platform} />
-                      <span
-                        className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-card ${
-                          d.online ? 'bg-[#16a34a]' : 'bg-muted-foreground/50'
-                        }`}
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-[14px] font-semibold text-foreground">
-                          {d.deviceName || platformLabel(d.platform)}
-                        </span>
-                        <Badge variant="default">{platformLabel(d.platform)}</Badge>
-                        {isCurrent ? <Badge variant="primary">当前设备</Badge> : null}
-                      </div>
-                      <div className="tabular mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
-                        <span>{d.online ? '实时在线' : '离线 / 待机'}</span>
-                        <span>·</span>
-                        <span>IP: {d.clientIp || '本地'}</span>
-                        <span>·</span>
-                        <span>{formatLastActive(d.lastActiveAt)}</span>
-                      </div>
-                    </div>
-                    {!isCurrent ? (
-                      <Button
-                        variant="destructiveGhost"
-                        size="sm"
-                        loading={kickingId === d.deviceId}
-                        onClick={() => void handleKick(d.deviceId, d.deviceName)}
-                        aria-label={`踢下线 ${d.deviceName}`}
-                      >
-                        <LogOut size={13} />
-                        <span>踢下线</span>
-                      </Button>
-                    ) : null}
-                  </div>
-                );
-              })
-            )}
+          <div className="device-detail-hero">
+            <div className={`device-icon-tile is-detail ${selectedDevice.isCurrent ? 'is-current' : ''}`}>
+              <PlatformIcon platform={selectedDevice.device.platform} size={24} />
+              <span
+                className={`device-status-dot ${selectedDevice.device.online ? 'is-online' : 'is-offline'}`}
+                aria-hidden="true"
+              />
+            </div>
+            <div className="device-detail-name">{formatDeviceTitle(selectedDevice.device)}</div>
+            <div
+              className={`device-detail-state ${selectedDevice.device.online ? 'device-state-online' : ''}`}
+            >
+              {selectedDevice.isCurrent
+                ? selectedDevice.device.online
+                  ? '当前在线'
+                  : '当前设备'
+                : selectedDevice.device.online
+                  ? '在线'
+                  : '离线'}
+            </div>
           </div>
 
-          {myE2eeFingerprint ? (
-            <div className="flex items-start gap-2.5 rounded-[14px] border border-sh-border bg-secondary/50 p-3">
-              <KeyRound size={15} className="mt-0.5 shrink-0 text-primary" />
-              <div className="min-w-0">
-                <div className="text-[12px] font-semibold text-foreground">
-                  本机端到端公钥安全指纹（ECDH P-256）
+          <div className="device-group-box">
+            <div className="device-kv-row">
+              <span className="device-kv-label">类型</span>
+              <span className="device-kv-val">{platformTypeLabel(selectedDevice.device.platform)}</span>
+            </div>
+            <div className="device-kv-divider" />
+            <div className="device-kv-row">
+              <span className="device-kv-label">网络</span>
+              <span className="device-kv-val tabular">
+                {formatNetworkLabel(selectedDevice.device.clientIp)}
+              </span>
+            </div>
+            <div className="device-kv-divider" />
+            <div className="device-kv-row">
+              <span className="device-kv-label">活跃</span>
+              <span className="device-kv-val tabular">
+                {selectedDevice.isCurrent && selectedDevice.device.online
+                  ? '正在使用'
+                  : formatLastActive(selectedDevice.device.lastActiveAt)}
+              </span>
+            </div>
+            {selectedDevice.device.createdAt ? (
+              <>
+                <div className="device-kv-divider" />
+                <div className="device-kv-row">
+                  <span className="device-kv-label">登录时间</span>
+                  <span className="device-kv-val tabular">
+                    {formatDateTime(selectedDevice.device.createdAt)}
+                  </span>
                 </div>
-                <code className="mt-0.5 block break-all font-mono text-[12px] text-muted-foreground">
-                  {myE2eeFingerprint}
-                </code>
-              </div>
+              </>
+            ) : null}
+            {selectedDevice.isCurrent && myE2eeFingerprint ? (
+              <>
+                <div className="device-kv-divider" />
+                <div className="device-kv-row">
+                  <span className="device-kv-label">安全码</span>
+                  <span className="device-kv-code-wrap">
+                    <code className="device-kv-code">{myE2eeFingerprint}</code>
+                    <button
+                      type="button"
+                      className="device-copy-btn"
+                      aria-label="复制安全码"
+                      title="复制安全码"
+                      onClick={() => void handleCopyFingerprint()}
+                    >
+                      {copiedCode ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  </span>
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          {!selectedDevice.isCurrent ? (
+            <div className="device-group-box">
+              <button
+                type="button"
+                className="device-danger-row-btn"
+                disabled={kickingId === selectedDevice.device.deviceId || kickingAll}
+                onClick={() => void handleKick(selectedDevice.device)}
+              >
+                {kickingId === selectedDevice.device.deviceId ? '正在退出...' : '退出此设备'}
+              </button>
             </div>
           ) : null}
+        </div>
+      ) : (
+        <div className="device-view-enter device-list-view">
+          {/* 本机 */}
+          <div className="device-section">
+            <div className="device-section-head">
+              <span className="device-section-label">本机</span>
+              <GlassIconButton
+                aria-label="刷新"
+                title="刷新"
+                variant="glass"
+                controlSize="small"
+                refraction={14}
+                className="floating-crystal-pill device-refresh-btn"
+                disabled={loading}
+                onClick={() => void handleRefresh()}
+              >
+                <RefreshCw size={13} className={loading ? 'animate-spin' : undefined} />
+              </GlassIconButton>
+            </div>
 
-          <div className="flex items-start gap-2.5 rounded-[14px] border border-sh-border bg-brand-subtle/45 p-3">
-            <ShieldCheck size={16} className="mt-0.5 shrink-0 text-brand-subtle-ink" />
-            <div className="min-w-0">
-              <div className="text-[12px] font-semibold text-brand-subtle-ink">
-                双 Token 无感续期 + 混合加密保护
-              </div>
-              <p className="mt-0.5 text-[12px] leading-normal text-foreground/80">
-                所有消息默认落库 AES-256-GCM 静态加密；单聊可随时开启私密端到端加密（私钥永不离开本机）。桌面端刷新凭证受操作系统密钥链保护。
-              </p>
+            <div className="device-group-box">
+              {currentDevice ? (
+                <div className="device-group-row">
+                  <button
+                    type="button"
+                    className="device-row-main"
+                    onClick={() => setSelectedDeviceId(currentDevice.deviceId)}
+                  >
+                    <div className="device-icon-tile is-current">
+                      <PlatformIcon platform={currentDevice.platform} size={19} />
+                      <span
+                        className={`device-status-dot ${currentDevice.online ? 'is-online' : 'is-offline'}`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="device-meta-col">
+                      <span className="device-name-text">{formatDeviceTitle(currentDevice)}</span>
+                      <span className="device-sub-row tabular">
+                        <span className={currentDevice.online ? 'device-state-online' : undefined}>
+                          {currentDevice.online ? '在线' : '连接中'}
+                        </span>
+                        <span className="device-dot-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span>{formatNetworkLabel(currentDevice.clientIp)}</span>
+                      </span>
+                    </div>
+                    <span className="device-current-pill">当前使用</span>
+                    <ChevronRight size={15} className="device-chevron" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <div className="device-group-row">
+                  <div className="device-row-static">
+                    <div className="device-icon-tile is-current">
+                      <PlatformIcon platform={currentIdentity.platform} size={19} />
+                    </div>
+                    <div className="device-meta-col">
+                      <span className="device-name-text">
+                        {currentIdentity.deviceName || '当前设备'}
+                      </span>
+                      <span className="device-sub-row">
+                        <span>{loading ? '同步中...' : '本机网络'}</span>
+                      </span>
+                    </div>
+                    <span className="device-current-pill">当前使用</span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        </div>
 
-        <DialogFooter>
-          <Button variant="default" onClick={onClose}>
-            完成
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          {/* 其他设备 */}
+          <div className="device-section">
+            <div className="device-section-head">
+              <span className="device-section-label">其他设备</span>
+            </div>
+
+            <div className="device-group-box">
+              {otherDevices.length === 0 ? (
+                <div className="device-empty-row">
+                  {loading ? '正在加载...' : '暂无其他设备'}
+                </div>
+              ) : (
+                <div className="device-other-scroll">
+                  {otherDevices.map((d, idx) => {
+                    const title = formatDeviceTitle(d);
+                    const isKicking = kickingId === d.deviceId;
+                    return (
+                      <div key={d.deviceId}>
+                        {idx > 0 ? <div className="device-group-divider" /> : null}
+                        <div className="device-group-row">
+                          <button
+                            type="button"
+                            className="device-row-main"
+                            onClick={() => setSelectedDeviceId(d.deviceId)}
+                          >
+                            <div className="device-icon-tile">
+                              <PlatformIcon platform={d.platform} size={17} />
+                              <span
+                                className={`device-status-dot ${d.online ? 'is-online' : 'is-offline'}`}
+                                aria-hidden="true"
+                              />
+                            </div>
+                            <div className="device-meta-col">
+                              <span className="device-name-text">{title}</span>
+                              <span className="device-sub-row tabular">
+                                {d.online ? (
+                                  <span className="device-state-online">在线</span>
+                                ) : (
+                                  <span>{formatLastActive(d.lastActiveAt)}</span>
+                                )}
+                                <span className="device-dot-sep" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span>{formatNetworkLabel(d.clientIp)}</span>
+                              </span>
+                            </div>
+                          </button>
+
+                          <div className="device-row-trailing">
+                            <button
+                              type="button"
+                              className="device-row-kick"
+                              disabled={isKicking || kickingAll}
+                              aria-label={`退出 ${title}`}
+                              onClick={() => void handleKick(d)}
+                            >
+                              {isKicking ? '退出中' : '退出'}
+                            </button>
+                            <button
+                              type="button"
+                              className="device-row-chevron-hit"
+                              aria-label={`查看 ${title} 详情`}
+                              onClick={() => setSelectedDeviceId(d.deviceId)}
+                            >
+                              <ChevronRight size={15} className="device-chevron" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 独立红字操作行（多台其他设备时显示） */}
+          {otherDevices.length > 1 ? (
+            <div className="device-group-box">
+              <button
+                type="button"
+                className="device-danger-row-btn"
+                disabled={kickingAll || Boolean(kickingId)}
+                onClick={() => void handleKickAll()}
+              >
+                {kickingAll ? '正在退出...' : '退出所有其他设备'}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </GlassDialog>
   );
 }
