@@ -74,6 +74,7 @@ import {
   persistAuthToken,
   persistAuthUserRaw,
   persistSecureRefreshToken,
+  readLastLoginProfile,
   readStoredToken,
   readStoredUserRaw,
   resolveApiUrl,
@@ -1809,7 +1810,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         account: opts?.account || data.user.email || data.user.username || '',
         nickname: data.user.nickname || data.user.username || '用户',
         username: data.user.username || '',
-        avatar: data.user.avatar ?? null
+        avatar: data.user.avatar ?? null,
+        rememberSession: true
       });
     }
     set({
@@ -2473,6 +2475,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     logout: (reason) => {
       const prevToken = get().token;
+      const prevUser = get().currentUser;
+      const isForcedLogout = Boolean(reason && reason.trim());
+      if (!isForcedLogout && prevUser) {
+        const existingProfile = readLastLoginProfile();
+        if (!existingProfile || existingProfile.username === prevUser.username) {
+          saveLastLoginProfile({
+            account: existingProfile?.account || prevUser.email || prevUser.username || '',
+            nickname: prevUser.nickname || prevUser.username || '用户',
+            username: prevUser.username || '',
+            avatar: prevUser.avatar ?? null,
+            rememberSession: existingProfile?.rememberSession !== false
+          });
+        }
+      }
+      const keepRefreshForQuickEnter =
+        !isForcedLogout && readLastLoginProfile()?.rememberSession !== false;
       // 登出前尽力解绑当前浏览器的 Web Push 订阅，防止同机换号后仍收到上一个账号的离线推送
       if (prevToken && !isTauriRuntime() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         void navigator.serviceWorker.getRegistration().then(async (reg) => {
@@ -2516,7 +2534,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         currentSocket.onmessage = null;
         currentSocket.close();
       }
-      clearStoredAuthSession();
+      clearStoredAuthSession({ keepRefreshToken: keepRefreshForQuickEnter });
       clearE2eeRuntimeCaches();
       void syncDesktopUnreadCount(0);
       memoryThreadCache.clear();

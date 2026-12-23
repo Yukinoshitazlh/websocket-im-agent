@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Check,
   ChevronLeft,
   Eye,
   EyeOff,
@@ -883,9 +884,13 @@ export function AuthView() {
                     <label className="auth-remember-check">
                       <input
                         type="checkbox"
+                        className="auth-check-native"
                         checked={rememberSession}
                         onChange={(e) => setRememberSession(e.target.checked)}
                       />
+                      <span className={`auth-check-box${rememberSession ? ' is-checked' : ''}`} aria-hidden="true">
+                        <Check size={11} strokeWidth={2.8} />
+                      </span>
                       <span>记住登录状态</span>
                     </label>
                     <button

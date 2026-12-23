@@ -1572,7 +1572,7 @@
 
 /* Keep focus-visible accessible everywhere (DESIGN.md §7.6), excluding chat composer & sidebar search input */
 button:focus-visible,
-input:not(.sidebar-search-input):focus-visible,
+input:not(.sidebar-search-input):not(.auth-field-input):not(.auth-check-native):focus-visible,
 textarea:not(.morph-textarea):not(.popout-textarea):focus-visible,
 a:focus-visible {
   outline: 2px solid var(--color-focus-ring);

@@ -15,6 +15,7 @@ export interface LastLoginProfile {
   nickname: string;
   username: string;
   avatar?: string | null;
+  rememberSession?: boolean;
 }
 
 export function readLastLoginProfile(): LastLoginProfile | null {
@@ -28,7 +29,8 @@ export function readLastLoginProfile(): LastLoginProfile | null {
       account: String(parsed.account),
       nickname: String(parsed.nickname || parsed.username || parsed.account),
       username: String(parsed.username || parsed.account),
-      avatar: parsed.avatar ?? null
+      avatar: parsed.avatar ?? null,
+      rememberSession: parsed.rememberSession !== false
     };
   } catch {
     return null;
@@ -375,21 +377,26 @@ export function persistAuthUserRaw(rawJson: string, remember = true): void {
   }
 }
 
-export function clearStoredAuthSession(): void {
+export function clearStoredAuthSession(opts?: { keepRefreshToken?: boolean }): void {
+  const keepRefresh = Boolean(opts?.keepRefreshToken);
   try {
     window.localStorage.removeItem(AUTH_TOKEN_KEY);
     window.localStorage.removeItem(AUTH_USER_KEY);
-    window.localStorage.removeItem(AUTH_REFRESH_KEY);
     window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
     window.sessionStorage.removeItem(AUTH_USER_KEY);
-    window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+    if (!keepRefresh) {
+      window.localStorage.removeItem(AUTH_REFRESH_KEY);
+      window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+    }
     if (!isTauriRuntime()) {
       window.sessionStorage.removeItem('im_ws_url');
     }
   } catch {
     // ignore storage errors
   }
-  void clearSecureRefreshToken();
+  if (!keepRefresh) {
+    void clearSecureRefreshToken();
+  }
 }
 
 export async function focusDesktopWindow(): Promise<void> {
