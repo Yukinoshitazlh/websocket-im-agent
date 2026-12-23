@@ -79,6 +79,7 @@ import {
   openDesktopChatPopout,
   openDesktopRtcWindow,
   resolveAssetUrl,
+  setDesktopMainWindowMode,
   syncDesktopUnreadCount
 } from './utils/runtime';
 import { AuthView } from './components/AuthView';
@@ -227,6 +228,7 @@ function WorkbenchShell() {
   const viewingProfile = useChatStore((s) => s.viewingProfile);
   const showPresenceModal = useChatStore((s) => s.showPresenceModal);
   const readDetailMsg = useChatStore((s) => s.readDetailMsg);
+  const popoutMembersByConv = useChatStore((s) => s.popoutMembersByConv);
   const viewingBundle = useChatStore((s) => s.viewingBundle);
   const lightboxUrl = useChatStore((s) => s.lightboxUrl);
   const confirmDialog = useChatStore((s) => s.confirmDialog);
@@ -394,6 +396,23 @@ function WorkbenchShell() {
     }
   }, [navTab]);
 
+  const isDesktop = isTauriRuntime();
+  const isLoggedIn = Boolean(token && currentUser);
+  const prevLoggedInRef = useRef<boolean | null>(null);
+  useLayoutEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('is-auth-transparent-window', isDesktop && !isLoggedIn);
+    }
+    if (!isDesktop) return;
+    if (prevLoggedInRef.current === isLoggedIn) return;
+    prevLoggedInRef.current = isLoggedIn;
+    if (isLoggedIn) {
+      void setDesktopMainWindowMode('workbench', { width: 1240, height: 820, recenter: true });
+    } else {
+      void setDesktopMainWindowMode('auth', { width: 368, height: 508, recenter: true });
+    }
+  }, [isDesktop, isLoggedIn]);
+
   useEffect(() => {
     if (!token) {
       setFloatingWindows([]);
@@ -436,7 +455,7 @@ function WorkbenchShell() {
     setInspectorVisible(false);
     const timer = window.setTimeout(() => {
       setInspectorMounted(false);
-    }, 460);
+    }, 340);
     return () => window.clearTimeout(timer);
   }, [showInspector]);
 
@@ -848,7 +867,7 @@ function WorkbenchShell() {
     };
   }, [activeConvId]);
 
-  // 零 React 重渲染的直写式高度跟踪：驱动顶/底穿底柔化遮罩、消息留白与悬浮未读球 1:1 跟手避让
+  // 零 React 重渲染的直写式高度跟踪：脏检查防抖写样，驱动顶/底渐变遮罩、消息留白与悬浮未读球 1:1 避让
   const syncChromeGeometry = useCallback((keepPinned = false) => {
     const topEl = topOverlayRef.current;
     const dockEl = dockLayerRef.current;
@@ -859,19 +878,27 @@ function WorkbenchShell() {
     topHeightRef.current = nextTop;
     dockHeightRef.current = nextDock;
 
+    const nextPadTop = `${nextTop + 14}px`;
+    const nextPadBottom = `${nextDock + 40}px`;
     const scrollEl = msgListRef.current;
     if (scrollEl) {
-      scrollEl.style.paddingTop = `${nextTop + 14}px`;
-      scrollEl.style.paddingBottom = `${nextDock + 40}px`;
+      if (scrollEl.style.paddingTop !== nextPadTop) {
+        scrollEl.style.paddingTop = nextPadTop;
+      }
+      if (scrollEl.style.paddingBottom !== nextPadBottom) {
+        scrollEl.style.paddingBottom = nextPadBottom;
+      }
       if (keepPinned && atBottomRef.current && (nextDock > prevDock || nextTop !== prevTop)) {
         scrollEl.scrollTop = scrollEl.scrollHeight;
       }
     }
-    if (bottomVeilRef.current) {
-      bottomVeilRef.current.style.height = `${nextDock + 64}px`;
+    const nextVeilHeight = `${nextDock + 64}px`;
+    if (bottomVeilRef.current && bottomVeilRef.current.style.height !== nextVeilHeight) {
+      bottomVeilRef.current.style.height = nextVeilHeight;
     }
-    if (jumpOrbWrapRef.current) {
-      jumpOrbWrapRef.current.style.transform = `translate3d(0, -${nextDock + 28}px, 0)`;
+    const nextOrbTransform = `translate3d(0, -${nextDock + 28}px, 0)`;
+    if (jumpOrbWrapRef.current && jumpOrbWrapRef.current.style.transform !== nextOrbTransform) {
+      jumpOrbWrapRef.current.style.transform = nextOrbTransform;
     }
   }, []);
 
@@ -909,11 +936,11 @@ function WorkbenchShell() {
         reduceMotion
           ? [{ opacity: 0 }, { opacity: 1 }]
           : [
-              { opacity: 0, transform: 'translate3d(0, 12px, 0)' },
+              { opacity: 0, transform: 'translate3d(0, 8px, 0)' },
               { opacity: 1, transform: 'translate3d(0, 0, 0)' }
             ],
         {
-          duration: reduceMotion ? 150 : 260,
+          duration: reduceMotion ? 140 : 280,
           easing: reduceMotion ? 'ease-out' : 'cubic-bezier(0.22, 1, 0.36, 1)',
           fill: 'none'
         }
@@ -1464,7 +1491,6 @@ function WorkbenchShell() {
     (activeConversation!.unreadCount > 0 ||
       (activeConversation!.currentSeq || 0) > (activeConversation!.lastReadSeq || 0));
 
-  const isDesktop = isTauriRuntime();
   const isE2eeActive = Boolean(
     activeConversation?.type === 1 &&
       activeConversation.peerUserId &&
@@ -1477,22 +1503,22 @@ function WorkbenchShell() {
 
   return (
     <>
-      {/* 保留动态流体背景，让 Liquid Glass 折射出柔美环境光 */}
-      <div className="liquid-bg" aria-hidden="true">
-        <div className="blob b1" />
-        <div className="blob b2" />
-        <div className="blob b3" />
-        <div className="blob b4" />
-        <div className="grain" />
-      </div>
-
-      {/* 桌面客户端无边框标题栏（顶部全局搜索已收口至侧栏统一搜索框） */}
-      <DesktopTitlebar loggedIn={Boolean(token && currentUser)} />
+      {/* 已登录工作台保持流体背景与桌面顶栏；未登录态使用紧凑高透原生登录窗（零外框、零双顶栏） */}
+      {isLoggedIn ? (
+        <>
+          <div className="liquid-bg" aria-hidden="true">
+            <div className="blob b1" />
+            <div className="blob b2" />
+            <div className="blob b3" />
+            <div className="blob b4" />
+            <div className="grain" />
+          </div>
+          <DesktopTitlebar loggedIn />
+        </>
+      ) : null}
 
       {!token || !currentUser ? (
-        <div className={isDesktop ? 'desktop-auth-offset' : undefined}>
-          <AuthView />
-        </div>
+        <AuthView />
       ) : (
         <div
           className={`workbench${navTab === 'chats' && Boolean(activeConvId) ? ' mobile-in-chat' : ''}${
@@ -2586,7 +2612,15 @@ function WorkbenchShell() {
         {showPresenceModal ? <PresenceModal open={showPresenceModal} onClose={() => setShowPresenceModal(false)} /> : null}
         {showDevicesModal ? <DevicesModal open={showDevicesModal} onClose={() => setShowDevicesModal(false)} /> : null}
         {readDetailMsg ? (
-          <ReadDetailModal message={readDetailMsg} members={activeMembers} onClose={() => setReadDetailMsg(null)} />
+          <ReadDetailModal
+            message={readDetailMsg}
+            members={
+              readDetailMsg.conversationId === activeConvId
+                ? activeMembers
+                : popoutMembersByConv[readDetailMsg.conversationId] || activeMembers
+            }
+            onClose={() => setReadDetailMsg(null)}
+          />
         ) : null}
         {showForwardModal ? <ForwardModal open={showForwardModal} onClose={() => setShowForwardModal(false)} /> : null}
         {viewingBundle ? <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} /> : null}
@@ -2650,8 +2684,7 @@ export default function App() {
   return (
     <GlassProvider
       theme={theme}
-      renderer="auto"
-      enableSvgAuto
+      renderer="css"
       quality="balanced"
       platform="auto"
       strings={ZH_GLASS_STRINGS}

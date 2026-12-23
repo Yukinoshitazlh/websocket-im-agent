@@ -7,7 +7,51 @@ const CUSTOM_WS_URL_STORAGE_KEY = 'pulseim_ws_url';
 const AUTH_TOKEN_KEY = 'im_token';
 const AUTH_REFRESH_KEY = 'im_refresh_token';
 const AUTH_USER_KEY = 'im_user';
+const LAST_LOGIN_PROFILE_KEY = 'pulseim_last_login_profile';
 const DEVICE_ID_KEY = 'pulseim_device_id';
+
+export interface LastLoginProfile {
+  account: string;
+  nickname: string;
+  username: string;
+  avatar?: string | null;
+}
+
+export function readLastLoginProfile(): LastLoginProfile | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(LAST_LOGIN_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastLoginProfile> | null;
+    if (!parsed || !parsed.account) return null;
+    return {
+      account: String(parsed.account),
+      nickname: String(parsed.nickname || parsed.username || parsed.account),
+      username: String(parsed.username || parsed.account),
+      avatar: parsed.avatar ?? null
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastLoginProfile(profile: LastLoginProfile): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LAST_LOGIN_PROFILE_KEY, JSON.stringify(profile));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearLastLoginProfile(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(LAST_LOGIN_PROFILE_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 export const DEFAULT_DESKTOP_SERVER_URL = 'http://127.0.0.1:8080';
 
@@ -222,7 +266,10 @@ function getAuthStorage(): Storage | null {
 
 export function readStoredToken(): string {
   try {
-    return getAuthStorage()?.getItem(AUTH_TOKEN_KEY) || '';
+    return (
+      getAuthStorage()?.getItem(AUTH_TOKEN_KEY) ||
+      (typeof window !== 'undefined' ? window.sessionStorage.getItem(AUTH_TOKEN_KEY) || '' : '')
+    );
   } catch {
     return '';
   }
@@ -293,22 +340,35 @@ export async function clearSecureRefreshToken(): Promise<void> {
 
 export function readStoredUserRaw(): string | null {
   try {
-    return getAuthStorage()?.getItem(AUTH_USER_KEY) || null;
+    return (
+      getAuthStorage()?.getItem(AUTH_USER_KEY) ||
+      (typeof window !== 'undefined' ? window.sessionStorage.getItem(AUTH_USER_KEY) : null)
+    );
   } catch {
     return null;
   }
 }
 
-export function persistAuthToken(token: string): void {
+export function persistAuthToken(token: string, remember = true): void {
   try {
+    if (!remember && typeof window !== 'undefined') {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+      return;
+    }
     getAuthStorage()?.setItem(AUTH_TOKEN_KEY, token);
   } catch {
     // ignore storage errors
   }
 }
 
-export function persistAuthUserRaw(rawJson: string): void {
+export function persistAuthUserRaw(rawJson: string, remember = true): void {
   try {
+    if (!remember && typeof window !== 'undefined') {
+      window.localStorage.removeItem(AUTH_USER_KEY);
+      window.sessionStorage.setItem(AUTH_USER_KEY, rawJson);
+      return;
+    }
     getAuthStorage()?.setItem(AUTH_USER_KEY, rawJson);
   } catch {
     // ignore storage errors
@@ -317,14 +377,13 @@ export function persistAuthUserRaw(rawJson: string): void {
 
 export function clearStoredAuthSession(): void {
   try {
-    if (isTauriRuntime()) {
-      window.localStorage.removeItem(AUTH_TOKEN_KEY);
-      window.localStorage.removeItem(AUTH_USER_KEY);
-      window.localStorage.removeItem(AUTH_REFRESH_KEY);
-    } else {
-      window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
-      window.sessionStorage.removeItem(AUTH_USER_KEY);
-      window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+    window.localStorage.removeItem(AUTH_TOKEN_KEY);
+    window.localStorage.removeItem(AUTH_USER_KEY);
+    window.localStorage.removeItem(AUTH_REFRESH_KEY);
+    window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    window.sessionStorage.removeItem(AUTH_USER_KEY);
+    window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+    if (!isTauriRuntime()) {
       window.sessionStorage.removeItem('im_ws_url');
     }
   } catch {
@@ -480,6 +539,53 @@ export async function startDesktopWindowDragging(): Promise<void> {
   try {
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     await getCurrentWindow().startDragging();
+  } catch {
+    // ignore
+  }
+}
+
+export async function setDesktopMainWindowMode(
+  mode: 'auth' | 'workbench',
+  opts?: { width?: number; height?: number; recenter?: boolean }
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { Effect, EffectState, getCurrentWindow, LogicalSize } = await import('@tauri-apps/api/window');
+    const win = getCurrentWindow();
+    if (mode === 'auth') {
+      const w = Math.max(340, Math.min(520, Math.round(opts?.width ?? 368)));
+      const h = Math.max(440, Math.min(760, Math.round(opts?.height ?? 508)));
+      try {
+        if (await win.isMaximized()) {
+          await win.unmaximize();
+        }
+      } catch {
+        // ignore
+      }
+      await win.setMinSize(new LogicalSize(340, 440)).catch(() => {});
+      await win.setResizable(false).catch(() => {});
+      await win.setSize(new LogicalSize(w, h)).catch(() => {});
+      await win
+        .setEffects({
+          effects: [Effect.Acrylic, Effect.Mica, Effect.UnderWindowBackground],
+          state: EffectState.Active,
+          radius: 20
+        })
+        .catch(() => {});
+      if (opts?.recenter !== false) {
+        await win.center().catch(() => {});
+      }
+    } else {
+      const w = Math.max(920, Math.min(2400, Math.round(opts?.width ?? 1240)));
+      const h = Math.max(620, Math.min(1600, Math.round(opts?.height ?? 820)));
+      await win.clearEffects().catch(() => {});
+      await win.setResizable(true).catch(() => {});
+      await win.setMinSize(new LogicalSize(920, 620)).catch(() => {});
+      await win.setSize(new LogicalSize(w, h)).catch(() => {});
+      if (opts?.recenter !== false) {
+        await win.center().catch(() => {});
+      }
+    }
   } catch {
     // ignore
   }
@@ -657,12 +763,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.2.1-web';
+  if (!isTauriRuntime()) return '4.2.2-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.2.1';
+    return '4.2.2';
   }
 }
 

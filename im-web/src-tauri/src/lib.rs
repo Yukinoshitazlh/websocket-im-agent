@@ -11,9 +11,9 @@ use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 const TRAY_ID: &str = "pulseim-tray";
 const KEYRING_SERVICE: &str = "com.pulseim.desktop";
 
-/// Windows WebView2 全局统一启动参数（仅保留基础 UI 精简项，绝不禁用 SmartScreen 或全局自动授予音视频权限）
+/// Windows WebView2 全局统一启动参数（裁剪多余 Edge 后台特性降低常驻内存，保留硬件加速与 SmartScreen）
 #[cfg(target_os = "windows")]
-const WINDOWS_WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI";
+const WINDOWS_WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msEdgeSidebarV2,Translate,OptimizationHints --disable-background-networking --disable-component-update --disable-sync";
 
 #[cfg(target_os = "windows")]
 fn is_pulseim_trusted_origin(origin_key: &str) -> bool {

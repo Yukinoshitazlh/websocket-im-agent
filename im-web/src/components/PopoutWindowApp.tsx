@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   BackdropToneProvider,
@@ -7,6 +7,7 @@ import {
   type GlassStrings
 } from '@ttqtt/liquid-glass-react';
 import { useChatStore } from '../stores/chat';
+import type { ConversationMember } from '../types/im';
 import {
   closeDesktopWindow,
   minimizeDesktopWindow,
@@ -16,6 +17,12 @@ import {
   toggleMaximizeDesktopWindow
 } from '../utils/runtime';
 import { PopoutChatPane } from './PopoutChatPane';
+
+const ReadDetailModal = lazy(() =>
+  import('./ReadDetailModal').then((m) => ({ default: m.ReadDetailModal }))
+);
+
+const EMPTY_MEMBERS: ConversationMember[] = [];
 
 const ZH_STRINGS: Partial<GlassStrings> = {
   close: '关闭',
@@ -28,6 +35,9 @@ function PopoutWindowShell({ convId }: { convId: string }) {
   const [maximized, setMaximized] = useState(false);
   const lightboxUrl = useChatStore((s) => s.lightboxUrl);
   const setLightboxUrl = useChatStore((s) => s.setLightboxUrl);
+  const readDetailMsg = useChatStore((s) => s.readDetailMsg);
+  const setReadDetailMsg = useChatStore((s) => s.setReadDetailMsg);
+  const popoutMembers = useChatStore((s) => s.popoutMembersByConv[convId] || EMPTY_MEMBERS);
 
   const handleTogglePin = async () => {
     const next = !pinned;
@@ -54,6 +64,16 @@ function PopoutWindowShell({ convId }: { convId: string }) {
         onHeaderPointerDown={() => void startDesktopWindowDragging()}
       />
 
+      {readDetailMsg ? (
+        <Suspense fallback={null}>
+          <ReadDetailModal
+            message={readDetailMsg}
+            members={popoutMembers}
+            onClose={() => setReadDetailMsg(null)}
+          />
+        </Suspense>
+      ) : null}
+
       {lightboxUrl ? (
         <div className="lightbox" onClick={() => setLightboxUrl(null)}>
           <span className="lightbox-close" onClick={(e) => e.stopPropagation()}>
@@ -78,8 +98,7 @@ export function PopoutWindowApp({ convId }: { convId: string }) {
   return (
     <GlassProvider
       theme={theme}
-      renderer="auto"
-      enableSvgAuto
+      renderer="css"
       quality="balanced"
       platform="auto"
       strings={ZH_STRINGS}

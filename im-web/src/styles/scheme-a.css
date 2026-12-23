@@ -51,10 +51,54 @@
   border: 1px solid var(--color-border);
 }
 
-/* 3. Workbench Spacing */
+/* 3. Workbench Spacing + Native Desktop Chrome Feel (prevent accidental text selection + refined thin scrollbars) */
 .workbench {
   padding: 10px;
   gap: 10px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.workbench .msg-scroll,
+.workbench .text-body,
+.workbench .md-body,
+.workbench .voice-transcript-text,
+.workbench input,
+.workbench textarea,
+.workbench code,
+.workbench pre {
+  user-select: text;
+  -webkit-user-select: text;
+}
+/* Refined native desktop scrollbars (6px subtle thumb, zero heavy Windows chrome) */
+.workbench ::-webkit-scrollbar,
+.lg-dialog ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.workbench ::-webkit-scrollbar-track,
+.lg-dialog ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.workbench ::-webkit-scrollbar-thumb,
+.lg-dialog ::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.24);
+  border-radius: 999px;
+}
+.workbench ::-webkit-scrollbar-thumb:hover,
+.lg-dialog ::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.44);
+}
+[data-lg-theme='dark'] .workbench ::-webkit-scrollbar-thumb,
+:root[data-theme='dark'] .workbench ::-webkit-scrollbar-thumb,
+[data-lg-theme='dark'] .lg-dialog ::-webkit-scrollbar-thumb,
+:root[data-theme='dark'] .lg-dialog ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+}
+[data-lg-theme='dark'] .workbench ::-webkit-scrollbar-thumb:hover,
+:root[data-theme='dark'] .workbench ::-webkit-scrollbar-thumb:hover,
+[data-lg-theme='dark'] .lg-dialog ::-webkit-scrollbar-thumb:hover,
+:root[data-theme='dark'] .lg-dialog ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
 }
 
 /* 4. NavRail — clean matte rail; ONLY active tab lens stays crystal Liquid Glass */
@@ -185,10 +229,8 @@
   gap: 12px;
   border: 1px solid transparent;
   transition:
-    background 0.16s var(--ease-out),
-    border-color 0.16s var(--ease-out),
-    box-shadow 0.2s var(--ease-out),
-    transform 0.2s var(--ease-out);
+    background var(--duration-micro) var(--ease-standard),
+    border-color var(--duration-micro) var(--ease-standard);
 }
 .conv-item:hover {
   background: color-mix(in srgb, var(--color-action) 6%, transparent);
@@ -294,19 +336,19 @@
 .chat-header {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.86) 0%,
-    rgba(255, 255, 255, 0.68) 100%
+    rgba(255, 255, 255, 0.90) 0%,
+    rgba(255, 255, 255, 0.78) 100%
   );
-  -webkit-backdrop-filter: blur(24px) saturate(200%);
-  backdrop-filter: blur(24px) saturate(200%);
-  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 38%, transparent);
+  -webkit-backdrop-filter: blur(var(--blur-surface)) saturate(175%);
+  backdrop-filter: blur(var(--blur-surface)) saturate(175%);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 42%, transparent);
 }
 [data-lg-theme='dark'] .chat-header,
 :root[data-theme='dark'] .chat-header {
   background: linear-gradient(
     180deg,
-    rgba(22, 27, 37, 0.88) 0%,
-    rgba(19, 23, 32, 0.72) 100%
+    rgba(22, 27, 37, 0.90) 0%,
+    rgba(19, 23, 32, 0.80) 100%
   );
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
@@ -323,61 +365,42 @@
   color: var(--color-success-subtle-ink);
 }
 
-/* Translucent Frosted Pin Banner (blends seamlessly into top scroll-under stack) */
+/* Translucent Frosted Pin Banner (lightweight single-pass blur ≤16px) */
 .pin-banner {
-  background: rgba(246, 250, 254, 0.72);
-  -webkit-backdrop-filter: blur(20px) saturate(190%);
-  backdrop-filter: blur(20px) saturate(190%);
+  background: rgba(246, 250, 254, 0.82);
+  -webkit-backdrop-filter: blur(14px) saturate(165%);
+  backdrop-filter: blur(14px) saturate(165%);
   border-bottom: 1px solid color-mix(in srgb, var(--color-border) 38%, transparent);
   font-size: var(--text-xs);
   padding: 7px 18px;
 }
 [data-lg-theme='dark'] .pin-banner,
 :root[data-theme='dark'] .pin-banner {
-  background: rgba(23, 28, 43, 0.70);
+  background: rgba(23, 28, 43, 0.82);
 }
 
-/* Top 2-Stage Progressive Soft Blur + Gradient Fade Skirt (Apple scroll-edge frost) */
+/* Top Soft Gradient Fade Skirt (pure gradient without stacked masked backdrop-filter — zero scroll jank & GPU VRAM savings) */
 .chat-top-veil {
   position: relative;
-  height: 42px;
+  height: 30px;
   pointer-events: none;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.72) 0%,
-    rgba(255, 255, 255, 0.28) 48%,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(255, 255, 255, 0.28) 52%,
     rgba(255, 255, 255, 0) 100%
   );
 }
 .chat-top-veil::before,
 .chat-top-veil::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  pointer-events: none;
-}
-.chat-top-veil::before {
-  height: 22px;
-  -webkit-backdrop-filter: blur(14px) saturate(180%);
-  backdrop-filter: blur(14px) saturate(180%);
-  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.5) 55%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.5) 55%, transparent 100%);
-}
-.chat-top-veil::after {
-  height: 100%;
-  -webkit-backdrop-filter: blur(6px) saturate(155%);
-  backdrop-filter: blur(6px) saturate(155%);
-  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.35) 52%, transparent 100%);
-  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.35) 52%, transparent 100%);
+  display: none;
 }
 [data-lg-theme='dark'] .chat-top-veil,
 :root[data-theme='dark'] .chat-top-veil {
   background: linear-gradient(
     180deg,
-    rgba(19, 23, 32, 0.78) 0%,
-    rgba(19, 23, 32, 0.30) 48%,
+    rgba(19, 23, 32, 0.82) 0%,
+    rgba(19, 23, 32, 0.30) 52%,
     rgba(19, 23, 32, 0) 100%
   );
 }
@@ -530,52 +553,33 @@
   background: rgba(255, 255, 255, 0.06);
 }
 
-/* Bottom 2-Stage Progressive Scroll-Under Soft Veil (1:1 synced imperatively with morph composer) */
+/* Bottom Smooth Gradient Fade Skirt (no stacked masked backdrop-filter — silky 120fps scrolling) */
 .chat-bottom-veil {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 112px;
+  height: 104px;
   pointer-events: none;
   z-index: 15;
   background: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0) 0%,
-    rgba(248, 251, 255, 0.54) 56%,
-    rgba(248, 251, 255, 0.90) 100%
+    rgba(248, 251, 255, 0.66) 52%,
+    rgba(248, 251, 255, 0.94) 100%
   );
 }
 .chat-bottom-veil::before,
 .chat-bottom-veil::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  pointer-events: none;
-}
-.chat-bottom-veil::before {
-  height: 66%;
-  -webkit-backdrop-filter: blur(14px) saturate(180%);
-  backdrop-filter: blur(14px) saturate(180%);
-  -webkit-mask-image: linear-gradient(0deg, #000 0%, #000 42%, transparent 100%);
-  mask-image: linear-gradient(0deg, #000 0%, #000 42%, transparent 100%);
-}
-.chat-bottom-veil::after {
-  height: 100%;
-  -webkit-backdrop-filter: blur(6px) saturate(155%);
-  backdrop-filter: blur(6px) saturate(155%);
-  -webkit-mask-image: linear-gradient(0deg, #000 0%, rgba(0, 0, 0, 0.45) 56%, transparent 100%);
-  mask-image: linear-gradient(0deg, #000 0%, rgba(0, 0, 0, 0.45) 56%, transparent 100%);
+  display: none;
 }
 [data-lg-theme='dark'] .chat-bottom-veil,
 :root[data-theme='dark'] .chat-bottom-veil {
   background: linear-gradient(
     180deg,
     rgba(19, 23, 32, 0) 0%,
-    rgba(19, 23, 32, 0.58) 56%,
-    rgba(19, 23, 32, 0.94) 100%
+    rgba(19, 23, 32, 0.68) 52%,
+    rgba(19, 23, 32, 0.96) 100%
   );
 }
 
@@ -664,12 +668,12 @@
   color: var(--color-text-secondary);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.84) 0%,
-    rgba(246, 250, 255, 0.62) 56%,
-    rgba(255, 255, 255, 0.76) 100%
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(246, 250, 255, 0.72) 56%,
+    rgba(255, 255, 255, 0.84) 100%
   );
-  -webkit-backdrop-filter: blur(24px) saturate(210%) brightness(1.03);
-  backdrop-filter: blur(24px) saturate(210%) brightness(1.03);
+  -webkit-backdrop-filter: blur(var(--blur-surface)) saturate(175%);
+  backdrop-filter: blur(var(--blur-surface)) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     0 0 0 0.75px rgba(23, 28, 43, 0.075),
@@ -678,12 +682,11 @@
     0 10px 26px -4px rgba(15, 23, 42, 0.10),
     0 3px 8px -2px rgba(15, 23, 42, 0.05);
   transition:
-    transform 440ms var(--morph-spring-orb),
-    background 220ms var(--ease-out),
-    border-color 220ms var(--ease-out),
-    color 180ms var(--ease-out),
-    box-shadow 240ms var(--ease-out),
-    opacity 180ms var(--ease-out);
+    transform 340ms var(--morph-spring-orb),
+    background var(--duration-micro) var(--ease-standard),
+    border-color var(--duration-micro) var(--ease-standard),
+    color var(--duration-micro) var(--ease-standard),
+    opacity var(--duration-micro) var(--ease-standard);
 }
 /* Convex glass droplet upper specular meniscus sheen */
 .morph-glass-orb::before {
@@ -723,9 +726,9 @@
     0 4px 10px -2px rgba(15, 23, 42, 0.06);
 }
 .morph-glass-orb:active:not(:disabled) {
-  transform: scale(0.93);
-  transition-duration: 90ms;
-  transition-timing-function: ease-out;
+  transform: scale(0.95);
+  transition-duration: var(--duration-press);
+  transition-timing-function: var(--ease-standard);
 }
 .morph-glass-orb:disabled {
   opacity: 0.62;
@@ -740,8 +743,8 @@
     rgba(38, 46, 64, 0.84) 0%,
     rgba(25, 30, 43, 0.82) 100%
   );
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(var(--blur-surface)) saturate(160%);
+  backdrop-filter: blur(var(--blur-surface)) saturate(160%);
   border-color: rgba(255, 255, 255, 0.10);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
@@ -853,8 +856,8 @@
     rgba(255, 246, 248, 0.90) 0%,
     rgba(255, 235, 240, 0.78) 100%
   );
-  -webkit-backdrop-filter: blur(22px) saturate(190%);
-  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(170%);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(170%);
   border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
     0 0 0 0.75px rgba(193, 23, 23, 0.14),
@@ -874,30 +877,30 @@
     0 12px 30px rgba(0, 0, 0, 0.48);
 }
 
-/* Liquid Fusion Collapse: orbs glide cleanly inward behind the expanding glass card (faster exit fade, zero clip) */
+/* Liquid Fusion Collapse: calm exit fade + synchronized glide */
 .morph-composer-root[data-expanded='true'] .morph-left-orb-slot {
   width: 0;
   margin-right: 0;
   opacity: 0;
-  transform: translate3d(26px, 0, 0) scale(0.74);
+  transform: translate3d(22px, 0, 0) scale(0.8);
   pointer-events: none;
   transition:
-    width 440ms var(--morph-spring-layout),
-    margin 440ms var(--morph-spring-layout),
-    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms cubic-bezier(0.4, 0, 1, 1);
+    width 360ms var(--ease-emphasize),
+    margin 360ms var(--ease-emphasize),
+    transform 320ms var(--ease-standard),
+    opacity 210ms var(--ease-standard);
 }
 .morph-composer-root[data-expanded='true'] .morph-right-orb-slot {
   width: 0;
   margin-left: 0;
   opacity: 0;
-  transform: translate3d(-26px, 0, 0) scale(0.74);
+  transform: translate3d(-22px, 0, 0) scale(0.8);
   pointer-events: none;
   transition:
-    width 440ms var(--morph-spring-layout),
-    margin 440ms var(--morph-spring-layout),
-    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms cubic-bezier(0.4, 0, 1, 1);
+    width 360ms var(--ease-emphasize),
+    margin 360ms var(--ease-emphasize),
+    transform 320ms var(--ease-standard),
+    opacity 210ms var(--ease-standard);
 }
 
 /* Center Optical Liquid Glass Shell
@@ -929,10 +932,10 @@
     box-shadow 260ms var(--ease-out),
     transform 440ms var(--morph-spring-layout) !important;
 }
-/* Harmonized frosted backdrop & pearlescent glaze (matches side orbs 1:1) */
+/* Harmonized frosted backdrop & pearlescent glaze (≤16px GPU-friendly blur) */
 .lg-root[data-material='clear'][data-backdrop-tone].morph-center-glass.crystal-glass-shell > .lg-decoration .lg-backdrop {
-  -webkit-backdrop-filter: blur(24px) saturate(210%) brightness(1.03) !important;
-  backdrop-filter: blur(24px) saturate(210%) brightness(1.03) !important;
+  -webkit-backdrop-filter: blur(var(--blur-surface)) saturate(175%) !important;
+  backdrop-filter: blur(var(--blur-surface)) saturate(175%) !important;
 }
 .lg-root[data-material='clear'][data-backdrop-tone].morph-center-glass.crystal-glass-shell > .lg-decoration .lg-tint {
   background: linear-gradient(
@@ -979,8 +982,8 @@
 }
 [data-lg-theme='dark'].lg-root[data-material='clear'][data-backdrop-tone].morph-center-glass.crystal-glass-shell > .lg-decoration .lg-backdrop,
 :root[data-theme='dark'] .lg-root[data-material='clear'][data-backdrop-tone].morph-center-glass.crystal-glass-shell > .lg-decoration .lg-backdrop {
-  -webkit-backdrop-filter: blur(22px) saturate(165%) !important;
-  backdrop-filter: blur(22px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(var(--blur-surface)) saturate(155%) !important;
+  backdrop-filter: blur(var(--blur-surface)) saturate(155%) !important;
 }
 [data-lg-theme='dark'].lg-root[data-material='clear'][data-backdrop-tone].morph-center-glass.crystal-glass-shell > .lg-decoration .lg-tint,
 :root[data-theme='dark'] .lg-root[data-material='clear'][data-backdrop-tone].morph-center-glass.crystal-glass-shell > .lg-decoration .lg-tint {
@@ -1020,9 +1023,8 @@
   width: 100%;
   display: flex;
   flex-direction: column;
-  padding: 8px 8px 8px 18px;
+  padding: 8px 10px 8px 16px;
   cursor: text;
-  transition: padding 440ms var(--morph-spring-layout);
 }
 .morph-composer-root[data-expanded='true'] .morph-center-inner {
   padding: 12px 14px 11px 16px;
@@ -1147,8 +1149,8 @@
   transform: scale(1.06);
 }
 .morph-micro-btn:active {
-  transform: scale(0.93);
-  transition-duration: 80ms;
+  transform: scale(0.95);
+  transition-duration: var(--duration-press);
 }
 .morph-micro-ai {
   height: 30px;
@@ -1172,19 +1174,19 @@
   filter: brightness(0.97);
 }
 .morph-micro-ai:active {
-  transform: scale(0.95);
-  transition-duration: 80ms;
+  transform: scale(0.96);
+  transition-duration: var(--duration-press);
 }
 
 /* Smooth CSS Grid 0fr → 1fr Expanded Inner Toolbar (dedicated clip wrapper guarantees 0.0px when collapsed) */
 .morph-expanded-bar-wrap {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 420ms var(--morph-spring-layout);
+  transition: grid-template-rows 340ms var(--ease-emphasize);
 }
 .morph-composer-root[data-expanded='true'] .morph-expanded-bar-wrap {
   grid-template-rows: 1fr;
-  transition: grid-template-rows 440ms var(--morph-spring-layout);
+  transition: grid-template-rows 360ms var(--ease-emphasize);
 }
 .morph-expanded-bar-clip {
   overflow: hidden;
@@ -1205,16 +1207,16 @@
   transform: translate3d(0, 6px, 0);
   pointer-events: none;
   transition:
-    opacity 140ms cubic-bezier(0.4, 0, 1, 1),
-    transform 220ms var(--ease-out);
+    opacity 190ms var(--ease-standard),
+    transform 240ms var(--ease-standard);
 }
 .morph-composer-root[data-expanded='true'] .morph-expanded-bar {
   opacity: 1;
   transform: translate3d(0, 0, 0);
   pointer-events: auto;
   transition:
-    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1) 55ms,
-    transform 440ms var(--morph-spring-orb) 35ms;
+    opacity 260ms var(--ease-standard) 45ms,
+    transform 340ms var(--ease-emphasize) 30ms;
 }
 
 .morph-expanded-tools {
@@ -1244,8 +1246,8 @@
   color: var(--color-text);
 }
 .morph-expanded-tool:active {
-  transform: scale(0.95);
-  transition-duration: 80ms;
+  transform: scale(0.96);
+  transition-duration: var(--duration-press);
 }
 .morph-expanded-tool.is-ai {
   background: var(--color-ai-subtle);
@@ -1288,8 +1290,8 @@
     0 8px 22px rgba(47, 91, 255, 0.42);
 }
 .morph-send-cta:active:not(:disabled) {
-  transform: scale(0.95);
-  transition-duration: 85ms;
+  transform: scale(0.96);
+  transition-duration: var(--duration-press);
 }
 .morph-send-cta:disabled {
   opacity: 0.45;
@@ -1483,14 +1485,32 @@
     0 18px 42px rgba(0, 0, 0, 0.56) !important;
 }
 
-/* 8. InspectorDrawer — Detached Floating Card + Open/Close & Push/Pop Motion + Clean shadcn Hierarchy */
+/* 8. InspectorDrawer — Pure GPU Slide-Over Floating Card (ZERO chat-stage layout reflow!) */
 .inspector-drawer-shell {
-  margin-left: -10px;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  width: 324px;
+  height: auto;
+  margin-left: 0;
+  z-index: 30;
   border-radius: var(--radius-xl);
+  overflow: hidden;
+  opacity: 0;
+  transform: translate3d(calc(100% + 20px), 0, 0);
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    transform var(--duration-drawer) var(--ease-emphasize),
+    opacity 240ms var(--ease-standard);
 }
 .inspector-drawer-shell.is-open {
   width: 324px;
   margin-left: 0;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
 }
 .inspector-pane {
   width: 324px;
@@ -1594,8 +1614,15 @@ a:focus-visible {
     right: 13px;
   }
   .inspector-drawer-shell {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(324px, 100vw);
     margin-left: 0;
     border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+  }
+  .inspector-drawer-shell.is-open {
+    width: min(324px, 100vw);
   }
 }
 
@@ -1635,8 +1662,8 @@ a:focus-visible {
   border-radius: 18px;
   pointer-events: none;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(244, 248, 255, 0.84) 100%);
-  -webkit-backdrop-filter: blur(22px) saturate(200%);
-  backdrop-filter: blur(22px) saturate(200%);
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(175%);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.96);
   box-shadow:
     0 0 0 0.75px rgba(23, 28, 43, 0.08),
@@ -1765,11 +1792,11 @@ a:focus-visible {
 @keyframes popout-win-in {
   from {
     opacity: 0;
-    filter: blur(2px);
+    transform: translate3d(0, 8px, 0) scale(0.975);
   }
   to {
     opacity: 1;
-    filter: none;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -1995,8 +2022,8 @@ a:focus-visible {
     rgba(246, 250, 255, 0.66) 56%,
     rgba(255, 255, 255, 0.78) 100%
   );
-  -webkit-backdrop-filter: blur(22px) saturate(200%);
-  backdrop-filter: blur(22px) saturate(200%);
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(175%);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.94);
   box-shadow:
     0 0 0 0.75px rgba(23, 28, 43, 0.08),
@@ -2098,8 +2125,8 @@ a:focus-visible {
   padding: 4px 6px 4px 6px;
   border-radius: var(--radius-full);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(244, 248, 255, 0.80) 100%);
-  -webkit-backdrop-filter: blur(22px) saturate(200%);
-  backdrop-filter: blur(22px) saturate(200%);
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(175%);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(175%);
   border: 1px solid rgba(255, 255, 255, 0.95);
   box-shadow:
     0 0 0 0.75px rgba(23, 28, 43, 0.08),
@@ -2486,7 +2513,7 @@ a:focus-visible {
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.04),
     0 6px 16px -6px rgba(15, 23, 42, 0.08) !important;
-  transition: transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out), border-color 160ms var(--ease-out);
+  transition: transform var(--duration-micro) var(--ease-standard), border-color var(--duration-micro) var(--ease-standard);
 }
 
 .bubble.bubble-file:hover {
@@ -2710,7 +2737,7 @@ a:focus-visible {
   align-self: flex-start;
   user-select: text;
   -webkit-user-select: text;
-  animation: pop-in 180ms var(--ease-out) both;
+  animation: pop-in 240ms var(--ease-standard) both;
 }
 
 .voice-transcript-card.is-mine {
@@ -2884,8 +2911,8 @@ a:focus-visible {
 
 [data-lg-theme='dark'] .lg-root.floating-crystal-pill.pearl-dock-surface > .lg-decoration .lg-backdrop,
 :root[data-theme='dark'] .lg-root.floating-crystal-pill.pearl-dock-surface > .lg-decoration .lg-backdrop {
-  -webkit-backdrop-filter: blur(22px) saturate(160%) !important;
-  backdrop-filter: blur(22px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(var(--blur-surface)) saturate(155%) !important;
+  backdrop-filter: blur(var(--blur-surface)) saturate(155%) !important;
 }
 
 [data-lg-theme='dark'] .lg-root.floating-crystal-pill.pearl-dock-surface > .lg-decoration .lg-tint,

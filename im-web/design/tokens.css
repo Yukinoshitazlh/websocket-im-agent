@@ -136,6 +136,18 @@
   --z-popover: 50;
   --z-toast: 60;
 
+  /* motion & optical budget (desktop software cadence + GPU ≤20px blur cap) */
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-emphasize: cubic-bezier(0.2, 0.88, 0.24, 1);
+  --ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
+  --duration-press: 130ms;
+  --duration-micro: 180ms;
+  --duration-popover: 220ms;
+  --duration-panel: 280ms;
+  --duration-drawer: 320ms;
+  --blur-surface: 16px;
+  --blur-overlay: 18px;
+
   /* semantic */
   --color-canvas: #eff4fb;
   --color-surface: #eff4fb;

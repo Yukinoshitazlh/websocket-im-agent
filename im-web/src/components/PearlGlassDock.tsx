@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   type MouseEvent as ReactMouseEvent,
@@ -9,11 +10,9 @@ import {
 import {
   elementAt,
   GlassSurface,
-  useFusion,
   useGlassPolicy,
   usePull
 } from '@ttqtt/liquid-glass-react';
-import { useChatStore } from '../stores/chat';
 
 export interface PearlGlassDockProps {
   children: ReactNode;
@@ -84,21 +83,18 @@ export function PearlGlassDock({
   className = '',
   trackClassName = '',
   axis = 'x',
-  refraction = 24,
-  lensRefraction = 32,
-  chroma = false,
   draggable = true,
   hoverFollow = true,
   syncKey,
   onCommitDrag,
   'aria-label': ariaLabel
 }: PearlGlassDockProps) {
-  const theme = useChatStore((s) => s.theme);
-  const isDark = theme === 'dark';
   const policy = useGlassPolicy();
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lensRef = useRef<HTMLDivElement | null>(null);
   const lensBodyRef = useRef<HTMLSpanElement | null>(null);
+  const lightRafRef = useRef<number>(0);
+  const pendingPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   const hoveredItemRef = useRef<HTMLElement | null>(null);
   const prevTargetRef = useRef<HTMLElement | null>(null);
@@ -112,10 +108,23 @@ export function PearlGlassDock({
   const onCommitDragRef = useRef(onCommitDrag);
   onCommitDragRef.current = onCommitDrag;
 
-  const fusionLayer = useFusion(trackRef, {
-    itemSelector: '[data-dock-item]',
-    lensSelector: '.lg-selection-lens'
-  });
+  const scheduleLightSync = useCallback((clientX: number, clientY: number) => {
+    pendingPointerRef.current = { x: clientX, y: clientY };
+    if (lightRafRef.current) return;
+    lightRafRef.current = requestAnimationFrame(() => {
+      lightRafRef.current = 0;
+      const pt = pendingPointerRef.current;
+      if (pt) {
+        syncLensLight(lensRef.current, pt.x, pt.y);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (lightRafRef.current) cancelAnimationFrame(lightRafRef.current);
+    };
+  }, []);
 
   const placeLens = useCallback(
     (instant = false, allowDropletStretch = false) => {
@@ -235,12 +244,12 @@ export function PearlGlassDock({
             hoveredItemRef.current = item;
             placeLens(!lensShown, false);
           }
-          syncLensLight(lensRef.current, ev.clientX, ev.clientY);
+          scheduleLightSync(ev.clientX, ev.clientY);
         }
       },
       onMove: (ev) => {
         draggedRef.current = true;
-        syncLensLight(lensRef.current, ev.clientX, ev.clientY);
+        scheduleLightSync(ev.clientX, ev.clientY);
         const hit = elementAt(ev, '[data-dock-item]') as HTMLElement | null;
         if (hit && trackRef.current?.contains(hit)) {
           lastDragItemRef.current = hit;
@@ -309,7 +318,7 @@ export function PearlGlassDock({
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    syncLensLight(lensRef.current, e.clientX, e.clientY);
+    scheduleLightSync(e.clientX, e.clientY);
   };
 
   const handlePointerLeave = () => {
@@ -334,9 +343,9 @@ export function PearlGlassDock({
       size="large"
       material="clear"
       radius="pill"
-      renderer={isDark ? 'css' : 'auto'}
-      refraction={isDark ? 0 : refraction}
-      chroma={isDark ? false : chroma}
+      renderer="css"
+      refraction={0}
+      chroma={false}
       className={`floating-crystal-pill crystal-glass-shell pearl-dock-surface ${className}`.trim()}
     >
       <div
@@ -350,14 +359,13 @@ export function PearlGlassDock({
         onPointerLeave={handlePointerLeave}
         onClickCapture={handleClickCapture}
       >
-        {fusionLayer}
         <GlassSurface
           ref={lensRef}
           material="clear"
           size="small"
           radius="pill"
-          renderer={isDark ? 'css' : 'auto'}
-          refraction={isDark ? 0 : lensRefraction}
+          renderer="css"
+          refraction={0}
           chroma={false}
           aria-hidden="true"
           className="lg-selection-lens pearl-dock-lens liquid-crystal-lens"

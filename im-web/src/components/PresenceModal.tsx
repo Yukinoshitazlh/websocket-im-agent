@@ -11,7 +11,6 @@ import {
   GroupBox,
   SearchField,
   Text,
-  useFusion,
   useGlassPolicy,
   usePull
 } from '@ttqtt/liquid-glass-react';
@@ -144,12 +143,7 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
     };
   }, [mode, open]);
 
-  // 复用组件库原生液态水滴融合（useFusion）与按住白光透镜拖拽划选（usePull）
-  const fusionLayer = useFusion(trackRef, {
-    itemSelector: '.presence-dock-tab',
-    lensSelector: '.lg-selection-lens'
-  });
-
+  // 保留按住白光透镜拖拽划选（usePull），移除常驻 SVG 黏连离屏滤镜以保持 60fps 流畅
   usePull(
     trackRef,
     {
@@ -248,8 +242,8 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
       description="自由掌控谁能看到你在线与已读"
     >
       <div className="dialog-stack">
-        {/* 保留创意信号雷达视窗（珍珠液态玻璃 + 动态扫描光束） */}
-        <GlassSurface size="large" radius={22} refraction={18} className={`radar-stage mode-${mode.toLowerCase()}`}>
+        {/* 保留创意信号雷达视窗（CSS 磨砂玻璃 + 动态扫描光束） */}
+        <GlassSurface size="large" radius={22} renderer="css" refraction={0} className={`radar-stage mode-${mode.toLowerCase()}`}>
           <div className="radar-rings" aria-hidden="true">
             <span className="radar-sweep-beam" />
             <span className="ring r1" />
@@ -280,12 +274,13 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
           </Text>
         </GlassSurface>
 
-        {/* NavRail 同款：一体式通透液态玻璃模式胶囊（支持点击弹簧滑移 + 按住拖拽折射放大划选） */}
+        {/* NavRail 同款：一体式通透玻璃模式胶囊（支持点击弹簧滑移 + 按住拖拽划选） */}
         <GlassSurface
           size="large"
           material="clear"
           radius="pill"
-          refraction={24}
+          renderer="css"
+          refraction={0}
           className="floating-crystal-pill crystal-glass-shell presence-dock-surface"
         >
           <div
@@ -294,13 +289,13 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
             role="radiogroup"
             aria-label="在线状态可见模式"
           >
-            {fusionLayer}
             <GlassSurface
               ref={lensRef}
               material="clear"
               size="small"
               radius="pill"
-              refraction={32}
+              renderer="css"
+              refraction={0}
               chroma={false}
               aria-hidden="true"
               className={`lg-selection-lens presence-dock-lens liquid-crystal-lens tone-${mode.toLowerCase()}`}

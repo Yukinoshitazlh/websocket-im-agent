@@ -88,6 +88,7 @@ export function PopoutChatPane({
   const setLightboxUrl = useChatStore((s) => s.setLightboxUrl);
   const setViewingBundle = useChatStore((s) => s.setViewingBundle);
   const setReadDetailMsg = useChatStore((s) => s.setReadDetailMsg);
+  const ackPopoutRead = useChatStore((s) => s.ackPopoutRead);
   const pushToast = useChatStore((s) => s.pushToast);
 
   const conv = useMemo(
@@ -108,12 +109,40 @@ export function PopoutChatPane({
   const hydratedRef = useRef(false);
   const prevLenRef = useRef(0);
   const dragDepthRef = useRef(0);
+  const lastAckedSeqRef = useRef(0);
 
   useEffect(() => {
     hydratedRef.current = false;
     prevLenRef.current = 0;
+    lastAckedSeqRef.current = 0;
     void loadPopoutThread(convId);
   }, [convId, loadPopoutThread]);
+
+  const maxLoadedSeq = useMemo(
+    () => messages.reduce((max, m) => (m.seq > max ? m.seq : max), 0),
+    [messages]
+  );
+
+  const reportReadIfVisible = useCallback(() => {
+    if (!convId || maxLoadedSeq <= 0 || maxLoadedSeq <= lastAckedSeqRef.current) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    lastAckedSeqRef.current = maxLoadedSeq;
+    ackPopoutRead(convId, maxLoadedSeq);
+  }, [convId, maxLoadedSeq, ackPopoutRead]);
+
+  useEffect(() => {
+    reportReadIfVisible();
+  }, [reportReadIfVisible]);
+
+  useEffect(() => {
+    const handleFocusOrVisible = () => reportReadIfVisible();
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [reportReadIfVisible]);
 
   const hasRecallableOwnMessage = useMemo(() => {
     if (!currentUser) return false;

@@ -42,7 +42,14 @@ export function UserAvatar({
       {isAi ? (
         <Sparkles size={size === 'xs' ? 12 : size === 'sm' ? 14 : 18} />
       ) : resolvedSrc && !imgFailed ? (
-        <img src={resolvedSrc} alt={name} className="u-avatar-img" onError={() => setImgFailed(true)} />
+        <img
+          src={resolvedSrc}
+          alt={name}
+          loading="lazy"
+          decoding="async"
+          className="u-avatar-img"
+          onError={() => setImgFailed(true)}
+        />
       ) : isGroup ? (
         <Users size={size === 'sm' ? 14 : 16} />
       ) : (

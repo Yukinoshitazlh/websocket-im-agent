@@ -1,41 +1,47 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  ArrowRight,
+  AlertCircle,
   ChevronLeft,
   Eye,
   EyeOff,
   Globe,
+  Info,
   KeyRound,
+  Loader2,
   Lock,
   Mail,
+  Minus,
+  Monitor,
   Moon,
   RefreshCw,
   Server,
+  Settings,
   ShieldCheck,
   Smile,
   Sun,
   Ticket,
-  User
+  User,
+  UserRound,
+  X
 } from 'lucide-react';
-import {
-  Banner,
-  Divider,
-  GlassButton,
-  GlassIconButton,
-  GlassSegmentedControl,
-  GlassSurface,
-  Text,
-  TextField,
-  Tooltip
-} from '@ttqtt/liquid-glass-react';
+import { Tooltip } from '@ttqtt/liquid-glass-react';
 import { useChatStore } from '../stores/chat';
-import { isTauriRuntime } from '../utils/runtime';
+import {
+  closeDesktopWindow,
+  isTauriRuntime,
+  minimizeDesktopWindow,
+  readLastLoginProfile,
+  setDesktopMainWindowMode,
+  startDesktopWindowDragging,
+  type LastLoginProfile
+} from '../utils/runtime';
 import { BrandLogo } from './BrandLogo';
-import { PearlGlassDock } from './PearlGlassDock';
+import { UserAvatar } from './UserAvatar';
 
-type AuthMode = 'login' | 'register' | 'reset';
+type AuthViewMode = 'quick' | 'login' | 'register' | 'reset' | 'server';
 
 export function AuthView() {
+  const isDesktop = isTauriRuntime();
   const theme = useChatStore((s) => s.theme);
   const serverBaseUrl = useChatStore((s) => s.serverBaseUrl);
   const customWsUrl = useChatStore((s) => s.customWsUrl);
@@ -49,15 +55,21 @@ export function AuthView() {
   const sendPasswordResetCode = useChatStore((s) => s.sendPasswordResetCode);
   const resetPasswordByEmail = useChatStore((s) => s.resetPasswordByEmail);
   const login = useChatStore((s) => s.login);
+  const quickResumeLastAccount = useChatStore((s) => s.quickResumeLastAccount);
   const register = useChatStore((s) => s.register);
 
-  const [mode, setMode] = useState<AuthMode>('login');
-  const [navDir, setNavDir] = useState<'none' | 'push' | 'pop' | 'switch'>('none');
-  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [lastProfile] = useState<LastLoginProfile | null>(() => readLastLoginProfile());
+  const [view, setView] = useState<AuthViewMode>(() => (readLastLoginProfile() ? 'quick' : 'login'));
+  const [returnView, setReturnView] = useState<'quick' | 'login'>(() =>
+    readLastLoginProfile() ? 'quick' : 'login'
+  );
+
   const [serverInput, setServerInput] = useState(serverBaseUrl);
   const [wsInput, setWsInput] = useState(customWsUrl);
   const [savingServer, setSavingServer] = useState(false);
-  const [account, setAccount] = useState('');
+
+  const [account, setAccount] = useState(() => readLastLoginProfile()?.account || '');
+  const [rememberSession, setRememberSession] = useState(true);
   const [email, setEmail] = useState('');
   const [emailCode, setEmailCode] = useState('');
   const [username, setUsername] = useState('');
@@ -78,6 +90,9 @@ export function AuthView() {
   const [infoMsg, setInfoMsg] = useState('');
 
   const cooldownTimerRef = useRef<number | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const accountInputRef = useRef<HTMLInputElement | null>(null);
+  const lastWinHeightRef = useRef<number>(508);
 
   const refreshCaptcha = useCallback(async () => {
     if (!useChatStore.getState().authConfig.requireCaptcha) {
@@ -107,20 +122,76 @@ export function AuthView() {
     };
   }, [loadAuthConfig, refreshCaptcha]);
 
-  const switchMode = (next: AuthMode) => {
-    if (next === mode) return;
-    if (next === 'reset') setNavDir('push');
-    else if (mode === 'reset') setNavDir('pop');
-    else setNavDir('switch');
-    setMode(next);
+  // 桌面端根据当前子页内容动态调整紧凑窗高度（不重新居中，保留用户拖拽后的屏幕位置）
+  useEffect(() => {
+    if (!isDesktop) return;
+    const hasBanner = Boolean(authNotice || errorMsg || infoMsg);
+    let targetHeight = 508;
+    if (view === 'quick') {
+      targetHeight = hasBanner ? 548 : 508;
+    } else if (view === 'login') {
+      targetHeight = (authConfig.requireCaptcha ? 526 : 476) + (hasBanner ? 48 : 0);
+    } else if (view === 'server') {
+      targetHeight = 468 + (hasBanner ? 44 : 0);
+    } else if (view === 'reset') {
+      targetHeight = 616 + (hasBanner ? 44 : 0);
+    } else if (view === 'register') {
+      targetHeight = (authConfig.inviteCodeRequired ? 672 : 632) + (hasBanner ? 38 : 0);
+    }
+    if (targetHeight !== lastWinHeightRef.current) {
+      lastWinHeightRef.current = targetHeight;
+      void setDesktopMainWindowMode('auth', { width: 368, height: targetHeight, recenter: false });
+    }
+  }, [isDesktop, view, authNotice, errorMsg, infoMsg, authConfig.requireCaptcha, authConfig.inviteCodeRequired]);
+
+  const switchView = (
+    next: AuthViewMode,
+    opts?: { prefillAccount?: string; focusField?: 'account' | 'password' }
+  ) => {
+    if (view === 'quick' || view === 'login') {
+      setReturnView(view);
+    }
+    setView(next);
     setErrorMsg('');
     setInfoMsg('');
-    setPassword('');
-    setConfirmPassword('');
-    setEmailCode('');
-    setShowPwd(false);
-    setShowConfirmPwd(false);
-    refreshCaptcha();
+    if (next === 'server') {
+      setServerInput(serverBaseUrl);
+      setWsInput(customWsUrl);
+      return;
+    }
+    if (next === 'login' && opts?.prefillAccount !== undefined) {
+      setAccount(opts.prefillAccount);
+    }
+    if (next !== 'quick') {
+      setPassword('');
+      setConfirmPassword('');
+      setEmailCode('');
+      setShowPwd(false);
+      setShowConfirmPwd(false);
+      void refreshCaptcha();
+    }
+    if (opts?.focusField) {
+      requestAnimationFrame(() => {
+        if (opts.focusField === 'password') {
+          passwordInputRef.current?.focus();
+        } else {
+          accountInputRef.current?.focus();
+        }
+      });
+    }
+  };
+
+  const handleBackFromSubView = () => {
+    const dest = lastProfile && returnView === 'quick' ? 'quick' : 'login';
+    switchView(dest);
+  };
+
+  const handleToggleServerView = () => {
+    if (view === 'server') {
+      handleBackFromSubView();
+    } else {
+      switchView('server');
+    }
   };
 
   const startCooldown = (seconds: number) => {
@@ -140,6 +211,30 @@ export function AuthView() {
     }, 1000);
   };
 
+  const handleQuickEnter = async () => {
+    if (loading || !lastProfile) return;
+    setErrorMsg('');
+    setInfoMsg('');
+    setLoading(true);
+    try {
+      const resumed = await quickResumeLastAccount();
+      if (!resumed) {
+        switchView('login', {
+          prefillAccount: lastProfile.account,
+          focusField: 'password'
+        });
+        setInfoMsg('请输入密码验证以继续登录');
+      }
+    } catch {
+      switchView('login', {
+        prefillAccount: lastProfile.account,
+        focusField: 'password'
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSendEmailCode = async () => {
     setErrorMsg('');
     setInfoMsg('');
@@ -155,7 +250,7 @@ export function AuthView() {
     setSendingCode(true);
     try {
       const res =
-        mode === 'reset'
+        view === 'reset'
           ? await sendPasswordResetCode(trimmedEmail, captchaId, captchaCode.trim())
           : await sendEmailCode(trimmedEmail, captchaId, captchaCode.trim());
       startCooldown(res.cooldownSeconds || 60);
@@ -164,17 +259,17 @@ export function AuthView() {
       } else {
         setInfoMsg('验证码已发送至你的邮箱，10 分钟内有效');
       }
-      refreshCaptcha();
+      void refreshCaptcha();
     } catch (e: any) {
       setErrorMsg(e.message || '发送验证码失败');
-      refreshCaptcha();
+      void refreshCaptcha();
     } finally {
       setSendingCode(false);
     }
   };
 
-  const fillQuick = (user: string) => {
-    setMode('login');
+  const fillQuickDemo = (user: string) => {
+    setView('login');
     setAccount(user);
     setPassword('123456');
     setErrorMsg('');
@@ -187,7 +282,7 @@ export function AuthView() {
     setInfoMsg('');
     setLoading(true);
     try {
-      if (mode === 'login') {
+      if (view === 'login') {
         if (!account.trim() || !password.trim()) {
           setErrorMsg('请输入邮箱或用户名和密码');
           return;
@@ -200,9 +295,10 @@ export function AuthView() {
           account: account.trim(),
           password,
           captchaId,
-          captchaCode: captchaCode.trim()
+          captchaCode: captchaCode.trim(),
+          rememberSession
         });
-      } else if (mode === 'reset') {
+      } else if (view === 'reset') {
         if (!email.trim() || !email.includes('@')) {
           setErrorMsg('请输入绑定的邮箱地址');
           return;
@@ -225,10 +321,9 @@ export function AuthView() {
           newPassword: password
         });
         const resetEmail = email.trim();
-        switchMode('login');
-        setAccount(resetEmail);
+        switchView('login', { prefillAccount: resetEmail, focusField: 'password' });
         setInfoMsg('密码已重置成功，请使用新密码登录');
-      } else {
+      } else if (view === 'register') {
         if (!email.trim() || !email.includes('@')) {
           setErrorMsg('请输入有效的邮箱地址');
           return;
@@ -257,40 +352,44 @@ export function AuthView() {
           nickname: nickname.trim() || undefined,
           captchaId: captchaId || undefined,
           captchaCode: captchaCode.trim() || undefined,
-          inviteCode: inviteCode.trim() || undefined
+          inviteCode: inviteCode.trim() || undefined,
+          rememberSession
         });
       }
     } catch (err: any) {
       setErrorMsg(err.message || '操作失败');
-      refreshCaptcha();
+      void refreshCaptcha();
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSaveServer = async () => {
+  const handleSaveServer = async (e?: FormEvent) => {
+    e?.preventDefault();
     setErrorMsg('');
     setInfoMsg('');
     setSavingServer(true);
     try {
       await updateServerEndpoints(serverInput, wsInput);
-      setShowServerConfig(false);
+      handleBackFromSubView();
       await refreshCaptcha();
       setInfoMsg('服务器地址已更新并同步认证策略');
-    } catch (e: any) {
-      setErrorMsg(e?.message || '连接服务器失败，请检查地址是否正确');
+    } catch (err: any) {
+      setErrorMsg(err?.message || '连接服务器失败，请检查地址是否正确');
     } finally {
       setSavingServer(false);
     }
   };
 
   const handleResetServer = async () => {
+    setErrorMsg('');
+    setInfoMsg('');
     setServerInput('');
     setWsInput('');
     setSavingServer(true);
     try {
       await updateServerEndpoints('', '');
-      setShowServerConfig(false);
+      handleBackFromSubView();
       await refreshCaptcha();
       setInfoMsg('已恢复默认服务器配置');
     } finally {
@@ -298,363 +397,587 @@ export function AuthView() {
     }
   };
 
-  const serverDisplayLabel = serverBaseUrl
-    ? serverBaseUrl.replace(/^https?:\/\//i, '')
-    : '当前同源站点';
+  const serverTooltipLabel = serverBaseUrl
+    ? `服务器设置 · ${serverBaseUrl.replace(/^https?:\/\//i, '')}`
+    : '服务器设置 · 当前同源站点';
+
+  const isSubView = view === 'register' || view === 'reset' || view === 'server';
+  const showCornerFold = !isSubView && Boolean(lastProfile);
 
   return (
-    <div className="auth-shell">
-      <div className="theme-corner">
-        <Tooltip content="配置服务器地址">
-          <GlassIconButton
-            aria-label="配置服务器地址"
-            variant="glass"
-            refraction={18}
-            chroma
-            className="floating-crystal-pill"
-            onClick={() => {
-              setServerInput(serverBaseUrl);
-              setWsInput(customWsUrl);
-              setShowServerConfig((v) => !v);
-            }}
-          >
-            <Server size={16} />
-          </GlassIconButton>
-        </Tooltip>
-        <Tooltip content={theme === 'light' ? '切换深色模式' : '切换浅色模式'}>
-          <GlassIconButton
-            aria-label={theme === 'light' ? '切换深色模式' : '切换浅色模式'}
-            variant="glass"
-            refraction={18}
-            chroma
-            className="floating-crystal-pill"
-            onClick={toggleTheme}
-          >
-            {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-          </GlassIconButton>
-        </Tooltip>
-      </div>
-
-      <GlassSurface size="large" radius={30} refraction={22} className="auth-card">
-        <header className="auth-header">
-          <div className="brand-logo-wrap">
-            <BrandLogo size={56} />
-          </div>
-          <h1 className="brand-name">
-            脉信<span className="brand-en">PulseIM</span>
-          </h1>
-          <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
-            {mode === 'login'
-              ? '欢迎回来，安全登录工作台'
-              : mode === 'register'
-                ? '使用邮箱创建你的账号'
-                : '通过绑定邮箱重置登录密码'}
-          </Text>
-          {isTauriRuntime() || serverBaseUrl ? (
+    <div className={`auth-shell${isDesktop ? ' is-desktop-window' : ''}`}>
+      <div className="auth-glass-window">
+        {/* 左上纯净液态磨砂斜切折角（无常驻文字标签，仅悬停提示，点击无缝切换快捷登录 / 账号密码登录） */}
+        {showCornerFold ? (
+          <Tooltip content={view === 'quick' ? '账号密码登录' : '返回快捷登录'}>
             <button
               type="button"
-              className="server-endpoint-pill"
-              title="点击切换后端服务器地址"
-              onClick={() => {
-                setServerInput(serverBaseUrl);
-                setWsInput(customWsUrl);
-                setShowServerConfig((v) => !v);
-              }}
+              className="auth-fold-trigger"
+              aria-label={view === 'quick' ? '切换为账号密码登录' : '返回上次账号快捷登录'}
+              onClick={() =>
+                view === 'quick'
+                  ? switchView('login', {
+                      prefillAccount: lastProfile?.account || '',
+                      focusField: 'password'
+                    })
+                  : switchView('quick')
+              }
             >
-              <Globe size={12} />
-              <span>{serverDisplayLabel}</span>
+              <span className="auth-fold-triangle" aria-hidden="true" />
+              {view === 'quick' ? <Monitor size={15} /> : <UserRound size={15} />}
             </button>
-          ) : null}
-        </header>
-
-        {showServerConfig ? (
-          <div className="server-config-panel">
-            <Text variant="caption1" emphasized style={{ margin: 0 }}>
-              服务器连接配置（支持自托管 / 云端域名）
-            </Text>
-            <TextField
-              label="后端服务地址"
-              labelHidden
-              placeholder="例如 https://chat.example.com 或 http://127.0.0.1:8080"
-              value={serverInput}
-              onChange={(e) => setServerInput(e.target.value)}
-              leading={<Globe size={14} />}
-            />
-            <TextField
-              label="自定义 WebSocket 地址（可选）"
-              labelHidden
-              placeholder="留空自动推导，如 wss://chat.example.com/ws"
-              value={wsInput}
-              onChange={(e) => setWsInput(e.target.value)}
-              leading={<Server size={14} />}
-            />
-            <div className="server-config-actions">
-              <GlassButton variant="plain" controlSize="small" onClick={() => void handleResetServer()}>
-                恢复默认
-              </GlassButton>
-              <GlassButton
-                variant="glassProminent"
-                controlSize="small"
-                loading={savingServer}
-                onClick={() => void handleSaveServer()}
-              >
-                保存并连接
-              </GlassButton>
-            </div>
-          </div>
+          </Tooltip>
         ) : null}
 
-        {authNotice ? <Banner title="会话提示" message={authNotice} tone="warning" /> : null}
-
-        {mode !== 'reset' ? (
-          <GlassSegmentedControl
-            className="segmented-full"
-            aria-label="认证模式切换"
-            value={mode}
-            onValueChange={(v) => switchMode(v as AuthMode)}
-            items={[
-              { value: 'login', label: '登录' },
-              { value: 'register', label: '邮箱注册' }
-            ]}
-          />
-        ) : (
-          <div className="reset-bar">
-            <GlassButton
-              variant="plain"
-              controlSize="small"
-              className="ios-back-btn"
-              icon={<ChevronLeft size={16} />}
-              onClick={() => switchMode('login')}
+        {/* 极简可拖拽内嵌顶栏（主态左上角完全留白；子页显示液态玻璃返回按钮；右上配齐 ⚙ ☾ | — ×） */}
+        <header
+          className="auth-topbar"
+          data-tauri-drag-region={isDesktop ? true : undefined}
+          onPointerDown={(e) => {
+            if (!isDesktop || e.button !== 0) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('button, input, a')) return;
+            void startDesktopWindowDragging();
+          }}
+        >
+          {isSubView ? (
+            <button
+              type="button"
+              className="auth-back-pill"
+              onClick={handleBackFromSubView}
             >
-              登录
-            </GlassButton>
-            <Text variant="subhead" emphasized style={{ margin: 0, textAlign: 'center' }}>
-              找回密码
-            </Text>
-            <span aria-hidden="true" />
-          </div>
-        )}
-
-        <form key={mode} className={`auth-form auth-stage-${navDir}`} onSubmit={handleSubmit}>
-          {mode === 'login' ? (
-            <TextField
-              label="邮箱或用户名"
-              labelHidden
-              placeholder="邮箱或用户名"
-              autoComplete="username"
-              value={account}
-              onChange={(e) => setAccount(e.target.value)}
-              leading={<User size={15} />}
-            />
+              <ChevronLeft size={14} />
+              <span>返回</span>
+            </button>
           ) : (
-            <TextField
-              label="邮箱地址"
-              labelHidden
-              type="email"
-              placeholder={mode === 'reset' ? '输入账号绑定的邮箱地址' : '邮箱地址'}
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              leading={<Mail size={15} />}
-            />
+            <span aria-hidden="true" />
           )}
 
-          {authConfig.requireCaptcha ? (
-            <div className="auth-row">
-              <div className="flex-1">
-                <TextField
-                  label="图形验证码"
-                  labelHidden
-                  placeholder="图形验证码"
-                  maxLength={6}
-                  autoComplete="off"
-                  value={captchaCode}
-                  onChange={(e) => setCaptchaCode(e.target.value)}
-                  leading={<ShieldCheck size={15} />}
-                />
-              </div>
+          <div className="auth-topbar-controls">
+            <Tooltip content={serverTooltipLabel}>
               <button
                 type="button"
-                className="captcha-box"
-                title="点击刷新验证码"
-                onClick={refreshCaptcha}
+                className={`auth-tool-btn${view === 'server' ? ' is-active' : ''}`}
+                aria-label="服务器设置"
+                onClick={handleToggleServerView}
               >
-                {captchaSvg ? <img src={captchaSvg} alt="图形验证码" /> : <RefreshCw size={15} />}
+                <Settings size={13.5} />
               </button>
-            </div>
-          ) : null}
+            </Tooltip>
 
-          {mode === 'reset' || (mode === 'register' && authConfig.requireEmailCode) ? (
-            <div className="auth-row">
-              <div className="flex-1">
-                <TextField
-                  label="6 位邮箱验证码"
-                  labelHidden
-                  placeholder="6 位邮箱验证码"
-                  maxLength={6}
-                  autoComplete="one-time-code"
-                  value={emailCode}
-                  onChange={(e) => setEmailCode(e.target.value)}
-                  leading={<KeyRound size={15} />}
-                />
-              </div>
-              <GlassButton
-                variant="glass"
-                refraction={16}
-                className="floating-crystal-pill"
-                disabled={sendingCode || cooldown > 0}
-                loading={sendingCode}
-                onClick={handleSendEmailCode}
+            <Tooltip content={theme === 'light' ? '切换深色模式' : '切换浅色模式'}>
+              <button
+                type="button"
+                className="auth-tool-btn"
+                aria-label={theme === 'light' ? '切换深色模式' : '切换浅色模式'}
+                onClick={toggleTheme}
               >
-                {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
-              </GlassButton>
-            </div>
-          ) : null}
+                {theme === 'light' ? <Moon size={13.5} /> : <Sun size={14} />}
+              </button>
+            </Tooltip>
 
-          <TextField
-            label="密码"
-            labelHidden
-            type={showPwd ? 'text' : 'password'}
-            placeholder={
-              mode === 'login'
-                ? '密码'
-                : mode === 'reset'
-                  ? '新密码（至少 8 位，含字母与数字）'
-                  : '密码（至少 8 位，含字母与数字）'
-            }
-            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            leading={<Lock size={15} />}
-            trailing={
-              <GlassIconButton
-                aria-label={showPwd ? '隐藏密码' : '显示密码'}
-                variant="plain"
-                controlSize="small"
-                onClick={() => setShowPwd((v) => !v)}
-              >
-                {showPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-              </GlassIconButton>
-            }
-          />
-
-          {mode === 'reset' ? (
-            <TextField
-              label="确认新密码"
-              labelHidden
-              type={showConfirmPwd ? 'text' : 'password'}
-              placeholder="再次确认新密码"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              leading={<Lock size={15} />}
-              trailing={
-                <GlassIconButton
-                  aria-label={showConfirmPwd ? '隐藏密码' : '显示密码'}
-                  variant="plain"
-                  controlSize="small"
-                  onClick={() => setShowConfirmPwd((v) => !v)}
-                >
-                  {showConfirmPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-                </GlassIconButton>
-              }
-            />
-          ) : null}
-
-          {mode === 'register' ? (
-            <div className="auth-row">
-              <div className="flex-1">
-                <TextField
-                  label="昵称（可选）"
-                  labelHidden
-                  placeholder="昵称（可选）"
-                  value={nickname}
-                  onChange={(e) => setNickname(e.target.value)}
-                  leading={<Smile size={15} />}
-                />
-              </div>
-              <div className="flex-1">
-                <TextField
-                  label="用户名（可选）"
-                  labelHidden
-                  placeholder="用户名（可选）"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  leading={<User size={15} />}
-                />
-              </div>
-            </div>
-          ) : null}
-
-          {mode === 'register' && authConfig.inviteCodeRequired ? (
-            <TextField
-              label="内测邀请码"
-              labelHidden
-              placeholder="内测邀请码"
-              autoComplete="off"
-              value={inviteCode}
-              onChange={(e) => setInviteCode(e.target.value)}
-              leading={<Ticket size={15} />}
-            />
-          ) : null}
-
-          {mode === 'login' ? (
-            <div className="forgot-row">
-              <GlassButton variant="plain" controlSize="small" onClick={() => switchMode('reset')}>
-                忘记密码？
-              </GlassButton>
-            </div>
-          ) : null}
-
-          {infoMsg ? <Banner title="提示" message={infoMsg} tone="info" /> : null}
-          {errorMsg ? <Banner title="校验失败" message={errorMsg} tone="error" /> : null}
-
-          <GlassButton
-            type="submit"
-            variant="glassProminent"
-            refraction={18}
-            chroma
-            controlSize="large"
-            loading={loading}
-            trailingIcon={!loading ? <ArrowRight size={15} /> : undefined}
-            style={{ width: '100%', marginTop: 4 }}
-          >
-            {mode === 'login' ? '登录' : mode === 'register' ? '创建账号' : '确认重置密码'}
-          </GlassButton>
-        </form>
-
-        {!isTauriRuntime() && mode === 'login' && authConfig.allowDemoQuickLogin ? (
-          <>
-            <Divider />
-            <footer className="quick-row">
-              <Text variant="caption1" tone="secondary" style={{ margin: 0 }}>
-                本地快捷体验
-              </Text>
-              <PearlGlassDock
-                refraction={22}
-                lensRefraction={30}
-                className="quick-dock-pill"
-                syncKey={account}
-                aria-label="本地快捷体验账号"
-              >
-                {(['alice', 'bob', 'charlie'] as const).map((u) => (
+            {isDesktop ? (
+              <>
+                <span className="auth-ctrl-sep" aria-hidden="true" />
+                <Tooltip content="最小化">
                   <button
-                    key={u}
                     type="button"
-                    data-dock-item
-                    data-active={account === u ? 'true' : undefined}
-                    data-default-lens={u === 'alice' && !account ? 'true' : undefined}
-                    className="pearl-dock-item"
-                    onClick={() => fillQuick(u)}
+                    className="auth-tool-btn"
+                    aria-label="最小化窗口"
+                    onClick={() => void minimizeDesktopWindow()}
                   >
-                    {u[0].toUpperCase() + u.slice(1)}
+                    <Minus size={13.5} />
                   </button>
-                ))}
-              </PearlGlassDock>
-            </footer>
-          </>
-        ) : null}
-      </GlassSurface>
+                </Tooltip>
+                <Tooltip content="关闭">
+                  <button
+                    type="button"
+                    className="auth-tool-btn is-close"
+                    aria-label="关闭窗口"
+                    onClick={() => void closeDesktopWindow()}
+                  >
+                    <X size={13.5} />
+                  </button>
+                </Tooltip>
+              </>
+            ) : null}
+          </div>
+        </header>
+
+        {/* 主内容区 */}
+        <div className="auth-window-body">
+          {authNotice ? (
+            <div className="auth-glass-banner is-warning" role="status">
+              <AlertCircle size={14} />
+              <span>{authNotice}</span>
+            </div>
+          ) : null}
+
+          {/* 视图 1：上次登录账号头像一键进入（图三式极简卡片） */}
+          {view === 'quick' && lastProfile ? (
+            <div key="quick" className="auth-pane-enter auth-quick-pane">
+              <div className="auth-avatar-crystal">
+                <UserAvatar
+                  name={lastProfile.nickname}
+                  seed={lastProfile.username}
+                  src={lastProfile.avatar}
+                  size="xl"
+                />
+              </div>
+
+              <h1 className="auth-main-title auth-quick-name">{lastProfile.nickname}</h1>
+
+              {infoMsg ? (
+                <div className="auth-glass-banner is-info" role="status">
+                  <Info size={14} />
+                  <span>{infoMsg}</span>
+                </div>
+              ) : null}
+              {errorMsg ? (
+                <div className="auth-glass-banner is-error" role="alert">
+                  <AlertCircle size={14} />
+                  <span>{errorMsg}</span>
+                </div>
+              ) : null}
+
+              <div className="auth-quick-cta">
+                <button
+                  type="button"
+                  className="auth-platinum-btn"
+                  disabled={loading}
+                  onClick={() => void handleQuickEnter()}
+                >
+                  {loading ? <Loader2 size={16} className="auth-spin" /> : null}
+                  <span>{loading ? '正在进入…' : '进入脉信'}</span>
+                </button>
+              </div>
+
+              <footer className="auth-footer-links">
+                <button
+                  type="button"
+                  className="auth-text-link"
+                  onClick={() => switchView('login', { prefillAccount: '', focusField: 'account' })}
+                >
+                  切换账号
+                </button>
+                <span className="auth-footer-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="auth-text-link"
+                  onClick={() => switchView('register')}
+                >
+                  注册账号
+                </button>
+              </footer>
+            </div>
+          ) : null}
+
+          {/* 视图 2：服务器配置独立子页（点右上角 ⚙ 进入） */}
+          {view === 'server' ? (
+            <form key="server" className="auth-pane-enter auth-sub-pane" onSubmit={(e) => void handleSaveServer(e)}>
+              <div className="auth-sub-header">
+                <h1 className="auth-main-title">服务器设置</h1>
+                <p className="auth-sub-desc">支持自托管与云端服务地址</p>
+              </div>
+
+              <div className="auth-form-fields">
+                <label className="auth-crystal-field">
+                  <span className="auth-field-ic">
+                    <Globe size={15} />
+                  </span>
+                  <input
+                    type="text"
+                    className="auth-field-input"
+                    aria-label="后端服务地址"
+                    placeholder="例如 https://chat.example.com 或 http://127.0.0.1:8080"
+                    value={serverInput}
+                    onChange={(e) => setServerInput(e.target.value)}
+                  />
+                </label>
+
+                <label className="auth-crystal-field">
+                  <span className="auth-field-ic">
+                    <Server size={15} />
+                  </span>
+                  <input
+                    type="text"
+                    className="auth-field-input"
+                    aria-label="自定义 WebSocket 地址（可选）"
+                    placeholder="自定义 WebSocket（留空自动推导）"
+                    value={wsInput}
+                    onChange={(e) => setWsInput(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              {errorMsg ? (
+                <div className="auth-glass-banner is-error" role="alert">
+                  <AlertCircle size={14} />
+                  <span>{errorMsg}</span>
+                </div>
+              ) : null}
+
+              <div className="auth-server-actions">
+                <button
+                  type="button"
+                  className="auth-crystal-sec-btn"
+                  disabled={savingServer}
+                  onClick={() => void handleResetServer()}
+                >
+                  恢复默认
+                </button>
+                <button
+                  type="submit"
+                  className="auth-platinum-btn"
+                  disabled={savingServer}
+                >
+                  {savingServer ? <Loader2 size={15} className="auth-spin" /> : null}
+                  <span>{savingServer ? '连接中…' : '保存并连接'}</span>
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          {/* 视图 3/4/5：账号密码登录 / 邮箱注册 / 找回密码 */}
+          {view === 'login' || view === 'register' || view === 'reset' ? (
+            <form key={view} className="auth-pane-enter auth-form-pane" onSubmit={(e) => void handleSubmit(e)}>
+              {view === 'login' ? (
+                <div className="auth-login-hero">
+                  <div className="auth-brand-orb">
+                    <BrandLogo size={54} />
+                  </div>
+                  <h1 className="auth-main-title">脉信</h1>
+                </div>
+              ) : (
+                <div className="auth-sub-header">
+                  <h1 className="auth-main-title">{view === 'register' ? '邮箱注册' : '找回密码'}</h1>
+                  <p className="auth-sub-desc">
+                    {view === 'register' ? '使用邮箱创建你的账号' : '通过绑定邮箱验证并重置密码'}
+                  </p>
+                </div>
+              )}
+
+              <div className="auth-form-fields">
+                {view === 'login' ? (
+                  <label className="auth-crystal-field">
+                    <span className="auth-field-ic">
+                      <User size={15} />
+                    </span>
+                    <input
+                      ref={accountInputRef}
+                      type="text"
+                      className="auth-field-input"
+                      aria-label="邮箱或用户名"
+                      placeholder="邮箱或用户名"
+                      autoComplete="username"
+                      value={account}
+                      onChange={(e) => setAccount(e.target.value)}
+                    />
+                  </label>
+                ) : (
+                  <label className="auth-crystal-field">
+                    <span className="auth-field-ic">
+                      <Mail size={15} />
+                    </span>
+                    <input
+                      type="email"
+                      className="auth-field-input"
+                      aria-label="邮箱地址"
+                      placeholder={view === 'reset' ? '绑定邮箱地址' : '邮箱地址'}
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                    />
+                  </label>
+                )}
+
+                {/* 登录态：密码紧随账号更符合直觉；注册/找回态：先验证码再邮箱验证码再密码 */}
+                {view === 'login' ? (
+                  <label className="auth-crystal-field">
+                    <span className="auth-field-ic">
+                      <Lock size={15} />
+                    </span>
+                    <input
+                      ref={passwordInputRef}
+                      type={showPwd ? 'text' : 'password'}
+                      className="auth-field-input"
+                      aria-label="密码"
+                      placeholder="密码"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                      onClick={() => setShowPwd((v) => !v)}
+                    >
+                      {showPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </label>
+                ) : null}
+
+                {authConfig.requireCaptcha ? (
+                  <div className="auth-row">
+                    <label className="auth-crystal-field auth-flex-1">
+                      <span className="auth-field-ic">
+                        <ShieldCheck size={15} />
+                      </span>
+                      <input
+                        type="text"
+                        className="auth-field-input"
+                        aria-label="图形验证码"
+                        placeholder="图形验证码"
+                        maxLength={6}
+                        autoComplete="off"
+                        value={captchaCode}
+                        onChange={(e) => setCaptchaCode(e.target.value)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="auth-crystal-captcha"
+                      title="点击刷新验证码"
+                      aria-label="刷新图形验证码"
+                      onClick={() => void refreshCaptcha()}
+                    >
+                      {captchaSvg ? <img src={captchaSvg} alt="图形验证码" /> : <RefreshCw size={15} />}
+                    </button>
+                  </div>
+                ) : null}
+
+                {view === 'reset' || (view === 'register' && authConfig.requireEmailCode) ? (
+                  <div className="auth-row">
+                    <label className="auth-crystal-field auth-flex-1">
+                      <span className="auth-field-ic">
+                        <KeyRound size={15} />
+                      </span>
+                      <input
+                        type="text"
+                        className="auth-field-input"
+                        aria-label="6 位邮箱验证码"
+                        placeholder="6 位邮箱验证码"
+                        maxLength={6}
+                        autoComplete="one-time-code"
+                        value={emailCode}
+                        onChange={(e) => setEmailCode(e.target.value)}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="auth-crystal-sec-btn auth-code-btn"
+                      disabled={sendingCode || cooldown > 0}
+                      onClick={() => void handleSendEmailCode()}
+                    >
+                      {sendingCode ? <Loader2 size={14} className="auth-spin" /> : null}
+                      <span>{cooldown > 0 ? `${cooldown}s` : '获取验证码'}</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                {view !== 'login' ? (
+                  <label className="auth-crystal-field">
+                    <span className="auth-field-ic">
+                      <Lock size={15} />
+                    </span>
+                    <input
+                      type={showPwd ? 'text' : 'password'}
+                      className="auth-field-input"
+                      aria-label={view === 'reset' ? '新密码' : '密码'}
+                      placeholder={
+                        view === 'reset'
+                          ? '新密码（至少 8 位，含字母与数字）'
+                          : '密码（至少 8 位，含字母与数字）'
+                      }
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                      onClick={() => setShowPwd((v) => !v)}
+                    >
+                      {showPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </label>
+                ) : null}
+
+                {view === 'reset' ? (
+                  <label className="auth-crystal-field">
+                    <span className="auth-field-ic">
+                      <Lock size={15} />
+                    </span>
+                    <input
+                      type={showConfirmPwd ? 'text' : 'password'}
+                      className="auth-field-input"
+                      aria-label="确认新密码"
+                      placeholder="再次确认新密码"
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      aria-label={showConfirmPwd ? '隐藏密码' : '显示密码'}
+                      onClick={() => setShowConfirmPwd((v) => !v)}
+                    >
+                      {showConfirmPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </label>
+                ) : null}
+
+                {view === 'register' ? (
+                  <div className="auth-row">
+                    <label className="auth-crystal-field auth-flex-1">
+                      <span className="auth-field-ic">
+                        <Smile size={15} />
+                      </span>
+                      <input
+                        type="text"
+                        className="auth-field-input"
+                        aria-label="昵称（可选）"
+                        placeholder="昵称（可选）"
+                        value={nickname}
+                        onChange={(e) => setNickname(e.target.value)}
+                      />
+                    </label>
+                    <label className="auth-crystal-field auth-flex-1">
+                      <span className="auth-field-ic">
+                        <User size={15} />
+                      </span>
+                      <input
+                        type="text"
+                        className="auth-field-input"
+                        aria-label="用户名（可选）"
+                        placeholder="用户名（可选）"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                ) : null}
+
+                {view === 'register' && authConfig.inviteCodeRequired ? (
+                  <label className="auth-crystal-field">
+                    <span className="auth-field-ic">
+                      <Ticket size={15} />
+                    </span>
+                    <input
+                      type="text"
+                      className="auth-field-input"
+                      aria-label="内测邀请码"
+                      placeholder="内测邀请码"
+                      autoComplete="off"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                    />
+                  </label>
+                ) : null}
+
+                {view === 'login' ? (
+                  <div className="auth-meta-row">
+                    <label className="auth-remember-check">
+                      <input
+                        type="checkbox"
+                        checked={rememberSession}
+                        onChange={(e) => setRememberSession(e.target.checked)}
+                      />
+                      <span>记住登录状态</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="auth-text-link is-compact"
+                      onClick={() => switchView('reset')}
+                    >
+                      忘记密码
+                    </button>
+                  </div>
+                ) : null}
+
+                {infoMsg ? (
+                  <div className="auth-glass-banner is-info" role="status">
+                    <Info size={14} />
+                    <span>{infoMsg}</span>
+                  </div>
+                ) : null}
+                {errorMsg ? (
+                  <div className="auth-glass-banner is-error" role="alert">
+                    <AlertCircle size={14} />
+                    <span>{errorMsg}</span>
+                  </div>
+                ) : null}
+
+                <button
+                  type="submit"
+                  className="auth-platinum-btn auth-submit-btn"
+                  disabled={loading}
+                >
+                  {loading ? <Loader2 size={16} className="auth-spin" /> : null}
+                  <span>
+                    {loading
+                      ? view === 'login'
+                        ? '登录中…'
+                        : view === 'register'
+                          ? '正在创建…'
+                          : '正在重置…'
+                      : view === 'login'
+                        ? '登录'
+                        : view === 'register'
+                          ? '创建账号'
+                          : '重置密码'}
+                  </span>
+                </button>
+              </div>
+
+              {view === 'login' ? (
+                <footer className="auth-footer-links">
+                  <button
+                    type="button"
+                    className="auth-text-link"
+                    onClick={() => switchView('register')}
+                  >
+                    邮箱注册
+                  </button>
+                  {lastProfile ? (
+                    <>
+                      <span className="auth-footer-sep" aria-hidden="true" />
+                      <button
+                        type="button"
+                        className="auth-text-link"
+                        onClick={() => switchView('quick')}
+                      >
+                        快速登录
+                      </button>
+                    </>
+                  ) : null}
+                </footer>
+              ) : null}
+
+              {!isDesktop && view === 'login' && authConfig.allowDemoQuickLogin ? (
+                <div className="auth-demo-row" aria-label="本地快捷体验账号">
+                  <span className="auth-demo-label">快捷体验</span>
+                  <div className="auth-demo-pills">
+                    {(['alice', 'bob', 'charlie'] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        className={`auth-demo-pill${account === u ? ' is-active' : ''}`}
+                        onClick={() => fillQuickDemo(u)}
+                      >
+                        {u[0].toUpperCase() + u.slice(1)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </form>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

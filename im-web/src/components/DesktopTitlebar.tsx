@@ -13,7 +13,7 @@ interface DesktopTitlebarProps {
 }
 
 export function DesktopTitlebar(_props: DesktopTitlebarProps) {
-  const [version, setVersion] = useState('4.2.1');
+  const [version, setVersion] = useState('4.2.2');
 
   useEffect(() => {
     if (!isTauriRuntime()) return;

@@ -370,15 +370,32 @@
 | `--z-popover` | `50` | 右键菜单、Dropdown、@提及浮层、Tooltip | 3–4 级（高于弹窗内容） |
 | `--z-toast` | `60` | 全局通知 Toast、断线重连强提示 | 顶层 |
 
-### 7.6 焦点态、动效与断点 `[扩展规范]`
+### 7.6 焦点态、动效节奏、材质性能与原生软件铁律 `[扩展规范]`
 
 1. **键盘焦点态（修复现有 `:focus-visible` 被隐藏问题）**：
    - **禁止**对 `:focus-visible` 写 `outline: none; box-shadow: none;`。
    - 若要避免鼠标点击出现蓝框，应只抑制 `:focus:not(:focus-visible)`；键盘 Tab 导航时统一保留 `outline: 2px solid var(--color-focus-ring); outline-offset: 2px;`（与 `--lg-focus-width` / `--lg-focus-offset` 完全一致，且与背景对比度 ≥ 3:1）。
-2. **动效时长与减动效尊重**：
-   - 微交互过渡（hover / 状态切换）：`150–200ms`；面板进出：`200–300ms`（进用 `ease-out`，退更快）。
-   - 所有循环动画（流体背景 `.blob`、流式边框、呼吸动画）必须继续遵守 `@media (prefers-reduced-motion: reduce)`。
-3. **响应式断点**：
+2. **软件级 5 档动效节奏表（禁止 `<110ms` 抽搐闪变，禁止 `transition: all`）**：
+   - 所有交互与进出场必须使用 `tokens.css` 中定义的命名时长与缓动，严禁手写 `80ms / 85ms / 90ms` 瞬闪或线性硬切：
+     | Token | 时长 | 曲线 | 适用场景 |
+     | :--- | :---: | :--- | :--- |
+     | `--duration-press` | **`130ms`** | `--ease-standard` | 按钮/列表行按压回弹（`scale(0.97–0.98)`） |
+     | `--duration-micro` | **`180ms`** | `--ease-standard` | 悬停底色、图标颜色、Switch 切换、微控件状态变化 |
+     | `--duration-popover` | **`220ms`** | `--ease-standard` | Popover、右键菜单、下拉菜单、Tooltip（**必须设置触发原点 `transform-origin`**） |
+     | `--duration-panel` | **`280ms`** | `--ease-emphasize` | 弹窗（Dialog/AlertDialog/UpdateModal）、会话切换、视图钻取 |
+     | `--duration-drawer` | **`320ms`** | `--ease-emphasize` | 右侧详情抽屉与侧滑面板 |
+   - **合成属性红线**：进出场与侧滑抽屉**只允许动画 `transform` 与 `opacity`**，严禁动画 `width / height / padding / margin / top / left` 触发布局重排，严禁对列表项/悬停态做 `box-shadow` 动画，严禁进场使用 `filter: blur()`。
+   - 所有循环动画（流体背景、流式边框、呼吸动画）必须遵守 `@media (prefers-reduced-motion: reduce)`。
+3. **GPU 显存与内存预算红线（保持 60/120fps 且控制常驻内存）**：
+   - **85% 哑光实体表面 + 15% 焦点轻玻璃**：主画布、侧边栏、右侧抽屉、消息气泡一律采用高对比哑光实体表面；仅顶部悬浮栏、浮动输入条、模态弹窗保留轻量化 CSS 毛玻璃。
+   - **模糊半径上限 ≤ `18px`**：常规浮层使用 `--blur-surface: 16px`，模态与提示胶囊使用 `--blur-overlay: 18px`，禁止 `30px–42px` 超大高斯卷积核，禁止在消息滚动流上方叠放多层带 `mask-image` 的实时 `backdrop-filter`。
+   - **禁用常驻 SVG 置换滤镜**：桌面端默认以 `GlassProvider renderer="css"` 渲染毛玻璃，避免 `feDisplacementMap` 离屏画布长期占用数十 MB GPU 显存。
+   - **长列表与后台内存治理**：消息流强制 `content-visibility: auto`，头像与图片启用 `loading="lazy" decoding="async"`；窗口最小化/隐藏至托盘或后台闲置超过 60 秒时自动裁剪非活跃会话内存缓存。
+4. **原生桌面软件交互质感**：
+   - **界面框架防误选**：窗口标题栏、导航栏、侧边栏、顶栏、按钮与菜单统一 `user-select: none`，仅消息正文、代码块、安全码与输入框保留 `user-select: text`，避免拖拽或双击时整页泛蓝。
+   - **精致纤细滚动条**：全站统一 6px 极简圆角滚动条，静止时极低存在感、悬停平滑显露，替代 Windows 默认粗灰滚动条。
+   - **零技术黑话**：所有面向用户的标题、设备信息、弹窗说明与 Toast 均使用自然语言，不暴露算法缩写、回环 IP（`0:0:0:0:0:0:0:1`）或内部错误栈。
+5. **响应式断点**：
    - 与 `@ttqtt/liquid-glass-react` 统一以 **`768px`** 作为紧凑/常规布局分界点（必要时增补 `1024px / 1280px` 宽屏分界），遵守 **“仅在布局真正破坏时加断点”**（§3.4.2）与 **大元素比小元素收缩更快**（§3.5）。
 
 ---
