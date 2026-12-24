@@ -10,46 +10,40 @@ import {
   KeyRound,
   Mail,
   MessageCircle,
+  Phone,
   RotateCcw,
   Sparkles,
+  User,
   UserCheck,
   UserMinus,
-  UserPlus
+  UserPlus,
+  Video,
+  X
 } from 'lucide-react';
-import {
-  Banner,
-  DisclosureGroup,
-  GlassBadge,
-  GlassButton,
-  GlassDialog,
-  GlassIconButton,
-  GlassSwitch,
-  List,
-  ListRow,
-  ListSection,
-  MaterialView,
-  Text,
-  TextField
-} from '@ttqtt/liquid-glass-react';
+import { Banner, GlassSwitch } from '@ttqtt/liquid-glass-react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { selectPresenceSummaryText, useChatStore } from '../stores/chat';
 import type { UserProfile } from '../types/im';
 import { UserAvatar } from './UserAvatar';
 
 const STATUS_PRESETS = [
-  { emoji: '🟢', text: '在线办公' },
   { emoji: '💻', text: '专注编码中' },
+  { emoji: '🟢', text: '在线办公' },
   { emoji: '📅', text: '正在开会' },
   { emoji: '☕', text: '午休茶歇中' },
   { emoji: '🎧', text: '专注勿扰' },
   { emoji: '🏠', text: '下班啦' }
 ];
 
+type SelfProfileTab = 'profile' | 'ai' | 'email' | 'password';
+
 interface ProfileModalProps {
   profile: UserProfile | null;
   onClose: () => void;
+  onStartCall?: (user: UserProfile, callType: 'AUDIO' | 'VIDEO') => Promise<void>;
 }
 
-export function ProfileModal({ profile, onClose }: ProfileModalProps) {
+export function ProfileModal({ profile, onClose, onStartCall }: ProfileModalProps) {
   const currentUser = useChatStore((s) => s.currentUser);
   const wsState = useChatStore((s) => s.wsState);
   const demoMode = useChatStore((s) => s.demoMode);
@@ -79,6 +73,7 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
 
   const isSelf = Boolean(profile && currentUser && String(profile.id) === String(currentUser.id));
 
+  const [activeTab, setActiveTab] = useState<SelfProfileTab>('profile');
   const [formNickname, setFormNickname] = useState('');
   const [formAvatar, setFormAvatar] = useState('');
   const [formSignature, setFormSignature] = useState('');
@@ -133,12 +128,12 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
       return;
     }
     const targetId = String(profile.id);
-    // 仅在打开弹窗或切换查看不同用户时重置表单，避免后台异步 refreshMyProfile 覆盖用户正在输入的内容
     if (lastInitProfileIdRef.current === targetId) {
       return;
     }
     lastInitProfileIdRef.current = targetId;
 
+    setActiveTab('profile');
     setFormNickname(profile.nickname || '');
     setFormAvatar(profile.avatar || '');
     setFormSignature(profile.signature || '');
@@ -290,8 +285,8 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
       setFormEmail('');
       setEmailVerifyCode('');
       setEmailCurrentPwd('');
-      setEmailDevHint('');
       setShowEmailPwd(false);
+      setEmailDevHint('');
     } catch (err: any) {
       pushToast(err.message || '更新邮箱失败', 'error');
     } finally {
@@ -398,7 +393,7 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
     const ok = await requestConfirm({
       title: `解除与「${profile.nickname}」的好友关系？`,
       message: '解除后将不再互为好友。',
-      confirmLabel: '解除好友',
+      confirmLabel: '删除好友',
       destructive: true
     });
     if (!ok) return;
@@ -454,602 +449,843 @@ export function ProfileModal({ profile, onClose }: ProfileModalProps) {
     }
   };
 
+  const handleCallUser = async (callType: 'AUDIO' | 'VIDEO') => {
+    if (!profile || !onStartCall) return;
+    setRelationBusy(true);
+    try {
+      onClose();
+      await onStartCall(profile, callType);
+    } catch (err: any) {
+      pushToast(err.message || '发起通话失败', 'error');
+    } finally {
+      setRelationBusy(false);
+    }
+  };
+
   const displayName = profile ? (isSelf ? formNickname || profile.nickname : profile.nickname) : '';
-  const displayStatusText = profile ? (isSelf ? formStatusText : profile.statusText) : '';
-  const displayStatusEmoji = profile ? (isSelf ? formStatusEmoji : profile.statusEmoji) : '';
+  const tabTitles: Record<SelfProfileTab, string> = {
+    profile: '个人资料与状态',
+    ai: '个人 AI 模型',
+    email: profile?.email ? '更换绑定邮箱' : '绑定邮箱',
+    password: '修改密码'
+  };
 
   return (
-    <GlassDialog
+    <Dialog
       open={Boolean(profile)}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      title={isSelf ? '个人资料与偏好' : '用户资料名片'}
-      description={profile ? `@${profile.username}` : ''}
     >
-      {profile ? (
-        <div className="dialog-stack">
-          {/* 顶部流光磨砂头图 */}
-          <MaterialView thickness="ultraThin" radius={20} className="profile-banner">
-            <div className="avatar-editor" onClick={triggerAvatarPick}>
-              <UserAvatar
-                name={displayName}
-                seed={profile.username}
-                src={isSelf ? formAvatar : profile.avatar}
-                size="xl"
-                online={isSelf ? wsState === 'connected' : Boolean(profile.online)}
-                isAi={profile.userType === 2}
-                clickable
-              />
-              {isSelf ? (
-                <div className="avatar-mask">
-                  <Camera size={18} />
-                  <span>{uploadingAvatar ? '上传中' : '换头像'}</span>
-                </div>
-              ) : null}
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/*"
-                hidden
-                onChange={(e) => void handleAvatarSelected(e)}
-              />
-            </div>
+      <DialogContent
+        hideClose
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className={isSelf ? 'sc-self-profile-dialog' : 'sc-other-profile-dialog'}
+      >
+        <DialogTitle className="sr-only">{isSelf ? '个人资料与状态' : '用户资料名片'}</DialogTitle>
+        <DialogDescription className="sr-only">
+          {profile ? `@${profile.username}` : '用户资料'}
+        </DialogDescription>
 
-            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <Text variant="title3" emphasized style={{ margin: 0 }}>
-                  {displayName}
-                </Text>
-                {displayStatusText ? (
-                  <GlassBadge tone="accent">
-                    {displayStatusEmoji} {displayStatusText}
-                  </GlassBadge>
-                ) : null}
+        {!profile ? null : isSelf ? (
+          <div className="sc-sp-layout">
+            {/* 左侧导航栏（对齐定稿 design_c_sec6_profile_modal.png） */}
+            <aside className="sc-sp-sidebar">
+              <div
+                className="sc-sp-avatar-wrap"
+                title={uploadingAvatar ? '上传中...' : '点击更换头像'}
+                onClick={triggerAvatarPick}
+              >
+                <UserAvatar
+                  name={displayName}
+                  seed={profile.username}
+                  src={formAvatar}
+                  size="xl"
+                  online={null}
+                  clickable
+                />
+                <span className="sc-sp-cam-badge" aria-hidden="true">
+                  <Camera size={12} />
+                </span>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => void handleAvatarSelected(e)}
+                />
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                <GlassButton
-                  variant="glass"
-                  refraction={16}
-                  className="floating-crystal-pill"
-                  controlSize="small"
-                  icon={<Copy size={12} />}
-                  onClick={() => void copyUsername()}
+              <div className="sc-sp-side-name">{displayName}</div>
+              <button
+                type="button"
+                className="sc-sp-side-handle"
+                title="点击复制账号"
+                onClick={() => void copyUsername()}
+              >
+                @{profile.username}
+              </button>
+
+              {formAvatar ? (
+                <button
+                  type="button"
+                  className="sc-copy-handle-btn"
+                  style={{ marginTop: -10, marginBottom: 10, fontSize: 11 }}
+                  onClick={() => setFormAvatar('')}
                 >
-                  复制账号
-                </GlassButton>
-                {isSelf && formAvatar ? (
-                  <GlassButton
-                    variant="glass"
-                    refraction={16}
-                    className="floating-crystal-pill"
-                    controlSize="small"
-                    icon={<RotateCcw size={12} />}
-                    onClick={() => setFormAvatar('')}
-                  >
-                    恢复默认头像
-                  </GlassButton>
-                ) : null}
-              </div>
-            </div>
-          </MaterialView>
+                  <RotateCcw size={11} />
+                  <span>恢复默认头像</span>
+                </button>
+              ) : null}
 
-          {isSelf ? (
-            <>
-              {/* 我的状态快选 */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text variant="footnote" emphasized tone="secondary" style={{ margin: 0 }}>
-                    我的状态（好友和群成员可见）
-                  </Text>
-                  {formStatusText || formStatusEmoji ? (
-                    <GlassButton
-                      variant="plain"
-                      controlSize="small"
-                      onClick={() => {
-                        setFormStatusEmoji('');
-                        setFormStatusText('');
-                      }}
-                    >
-                      清除状态
-                    </GlassButton>
-                  ) : null}
-                </div>
+              <nav className="sc-sp-nav" aria-label="个人设置分栏">
+                <button
+                  type="button"
+                  className={`sc-sp-nav-btn${activeTab === 'profile' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('profile')}
+                >
+                  <User size={15} />
+                  <span>个人资料与状态</span>
+                </button>
+                <button
+                  type="button"
+                  className={`sc-sp-nav-btn${activeTab === 'ai' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('ai')}
+                >
+                  <Sparkles size={15} />
+                  <span>个人 AI 模型</span>
+                </button>
+                <button
+                  type="button"
+                  className={`sc-sp-nav-btn${activeTab === 'email' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('email')}
+                >
+                  <Mail size={15} />
+                  <span>绑定邮箱</span>
+                </button>
+                <button
+                  type="button"
+                  className={`sc-sp-nav-btn${activeTab === 'password' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('password')}
+                >
+                  <KeyRound size={15} />
+                  <span>修改密码</span>
+                </button>
+              </nav>
 
-                <div className="status-grid">
-                  {STATUS_PRESETS.map((item) => (
-                    <GlassButton
-                      key={item.text}
-                      variant={formStatusText === item.text ? 'tinted' : 'glass'}
-                      refraction={16}
-                      className="floating-crystal-pill"
-                      controlSize="small"
-                      onClick={() => {
-                        setFormStatusEmoji(item.emoji);
-                        setFormStatusText(item.text);
-                      }}
-                    >
-                      {item.emoji} {item.text}
-                    </GlassButton>
-                  ))}
-                </div>
-
-                <div className="auth-row">
-                  <div style={{ width: 64 }}>
-                    <TextField
-                      label="状态图标"
-                      labelHidden
-                      maxLength={4}
-                      placeholder="✨"
-                      value={formStatusEmoji}
-                      onChange={(e) => setFormStatusEmoji(e.target.value)}
-                    />
-                  </div>
-                  <div className="flex-1">
-                    <TextField
-                      label="状态文字"
-                      labelHidden
-                      maxLength={24}
-                      placeholder="自定义今日状态，如：专注编码中..."
-                      value={formStatusText}
-                      onChange={(e) => setFormStatusText(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <List variant="insetGrouped" className="glass-options-list">
-                  <ListSection>
-                    <ListRow
-                      label="在线状态与隐身权限"
-                      value={presenceSummaryText}
-                      leading={presenceSettings.mode !== 'ALL' ? <EyeOff size={15} /> : <Eye size={15} />}
-                      disclosure
-                      onSelect={() => {
-                        onClose();
-                        setShowPresenceModal(true);
-                      }}
-                    />
-                  </ListSection>
-                </List>
-              </div>
-
-              {/* 基本资料 */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <TextField
-                  label="昵称"
-                  maxLength={32}
-                  placeholder="展示在聊天中的昵称"
-                  value={formNickname}
-                  onChange={(e) => setFormNickname(e.target.value)}
+              <button
+                type="button"
+                className="sc-sp-presence-chip"
+                title="点击配置在线隐身权限"
+                onClick={() => {
+                  onClose();
+                  setShowPresenceModal(true);
+                }}
+              >
+                <span
+                  className={`sc-sp-presence-dot${presenceSettings.mode !== 'ALL' ? ' is-stealth' : ''}`}
                 />
-                <TextField
-                  label="个性签名"
-                  maxLength={100}
-                  placeholder="写一句展示在个人名片上的签名..."
-                  value={formSignature}
-                  onChange={(e) => setFormSignature(e.target.value)}
-                />
-                <TextField
-                  multiline
-                  rows={2}
-                  label="个人简介 / 岗位与技术栈"
-                  maxLength={220}
-                  placeholder="例如：Java 后端开发 | Netty / Redis / 分布式 IM 与 AI Agent"
-                  value={formBio}
-                  onChange={(e) => setFormBio(e.target.value)}
-                />
-              </div>
+                <span className="truncate">在线隐身：{presenceSummaryText}</span>
+              </button>
+            </aside>
 
-              {/* 体验偏好开关 */}
-              {authConfig.showDemoMode ? (
-                <List variant="insetGrouped" className="glass-options-list">
-                  <ListSection header="体验偏好">
-                    <ListRow
-                      label="面试演练模式"
-                      secondaryLabel="双网关 / 断网 / 幂等 / AI 观测"
-                      leading={<FlaskConical size={15} />}
-                      accessory={
+            {/* 右侧内容区 */}
+            <div className="sc-sp-main">
+              <header className="sc-sp-head">
+                <h3>{tabTitles[activeTab]}</h3>
+                <button
+                  type="button"
+                  className="sc-modal-close-orb"
+                  aria-label="关闭"
+                  onClick={onClose}
+                >
+                  <X size={15} />
+                </button>
+              </header>
+
+              {activeTab === 'profile' ? (
+                <>
+                  <div className="sc-sp-body">
+                    <div>
+                      <div className="sc-sp-field-label">
+                        <span>当前状态（快捷切换）</span>
+                        {formStatusText || formStatusEmoji ? (
+                          <button
+                            type="button"
+                            className="sc-copy-handle-btn"
+                            onClick={() => {
+                              setFormStatusEmoji('');
+                              setFormStatusText('');
+                            }}
+                          >
+                            清除状态
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="sc-sp-presets">
+                        {STATUS_PRESETS.map((item) => {
+                          const selected = formStatusText === item.text;
+                          return (
+                            <button
+                              key={item.text}
+                              type="button"
+                              className={`sc-sp-preset-pill${selected ? ' is-on' : ''}`}
+                              onClick={() => {
+                                setFormStatusEmoji(item.emoji);
+                                setFormStatusText(item.text);
+                              }}
+                            >
+                              <span>{item.emoji}</span>
+                              <span>{item.text}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="sc-sp-grid-2">
+                      <div>
+                        <label className="sc-sp-field-label" htmlFor="sc-prof-nick">
+                          昵称
+                        </label>
+                        <input
+                          id="sc-prof-nick"
+                          className="sc-sp-input"
+                          maxLength={32}
+                          placeholder="展示在聊天中的昵称"
+                          value={formNickname}
+                          onChange={(e) => setFormNickname(e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label className="sc-sp-field-label" htmlFor="sc-prof-status">
+                          自定义状态文案
+                        </label>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <input
+                            aria-label="状态图标"
+                            className="sc-sp-input"
+                            style={{ width: 52, textAlign: 'center', padding: '9px 4px' }}
+                            maxLength={4}
+                            placeholder="✨"
+                            value={formStatusEmoji}
+                            onChange={(e) => setFormStatusEmoji(e.target.value)}
+                          />
+                          <input
+                            id="sc-prof-status"
+                            className="sc-sp-input"
+                            maxLength={24}
+                            placeholder="如：专注编码中"
+                            value={formStatusText}
+                            onChange={(e) => setFormStatusText(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-prof-sig">
+                        个性签名
+                      </label>
+                      <input
+                        id="sc-prof-sig"
+                        className="sc-sp-input"
+                        maxLength={100}
+                        placeholder="写一句展示在个人名片上的签名..."
+                        value={formSignature}
+                        onChange={(e) => setFormSignature(e.target.value)}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-prof-bio">
+                        个人简介
+                      </label>
+                      <textarea
+                        id="sc-prof-bio"
+                        className="sc-sp-textarea"
+                        rows={3}
+                        maxLength={220}
+                        placeholder="例如：全栈工程师 · 关注即时通信与 AI Agent 协同工作流"
+                        value={formBio}
+                        onChange={(e) => setFormBio(e.target.value)}
+                      />
+                    </div>
+
+                    {authConfig.showDemoMode ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '10px 12px',
+                          borderRadius: 12,
+                          background: 'var(--sc-dcard-bg)',
+                          border: '1px solid var(--sc-dcard-border)'
+                        }}
+                      >
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <FlaskConical size={15} />
+                          <div>
+                            <div style={{ fontSize: 13, fontWeight: 600 }}>面试演练模式</div>
+                            <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>
+                              双网关 / 断网 / 幂等 / AI 观测
+                            </div>
+                          </div>
+                        </div>
                         <GlassSwitch
                           aria-label="面试演练模式"
                           checked={demoMode}
                           onCheckedChange={() => toggleDemoMode()}
                         />
-                      }
-                    />
-                  </ListSection>
-                </List>
-              ) : null}
-
-              {/* 折叠区：绑定/更换邮箱 */}
-              <DisclosureGroup
-                label={
-                  <span className="disclosure-title-wrap">
-                    <span className="disclosure-ic-tile">
-                      <Mail size={15} />
-                    </span>
-                    <span className="disclosure-text-col">
-                      <span className="disclosure-main-title">
-                        {profile.email ? '更换绑定邮箱' : '添加绑定邮箱'}
-                      </span>
-                      <span className="disclosure-sub-title">{profile.email || '未绑定'}</span>
-                    </span>
-                  </span>
-                }
-              >
-                <div className="dialog-stack" style={{ paddingTop: 8 }}>
-                  <TextField
-                    label="邮箱地址"
-                    labelHidden
-                    type="email"
-                    autoComplete="email"
-                    placeholder={profile.email ? '输入要更换的新邮箱地址' : '输入要绑定的邮箱地址'}
-                    value={formEmail}
-                    onChange={(e) => setFormEmail(e.target.value)}
-                  />
-                  {authConfig.requireEmailCode ? (
-                    <div className="auth-row">
-                      <div className="flex-1">
-                        <TextField
-                          label="6 位邮箱验证码"
-                          labelHidden
-                          maxLength={6}
-                          autoComplete="one-time-code"
-                          placeholder="输入 6 位邮箱验证码"
-                          value={emailVerifyCode}
-                          onChange={(e) => setEmailVerifyCode(e.target.value)}
-                        />
                       </div>
-                      <GlassButton
-                        variant="gray"
-                        disabled={sendingEmailCode || emailCooldown > 0}
-                        loading={sendingEmailCode}
-                        onClick={() => void handleSendBindEmailCode()}
-                      >
-                        {emailCooldown > 0 ? `${emailCooldown}s` : '获取验证码'}
-                      </GlassButton>
-                    </div>
-                  ) : null}
-                  {emailDevHint ? <Banner title="开发验证码" message={emailDevHint} tone="info" /> : null}
-                  <TextField
-                    label="当前登录密码"
-                    labelHidden
-                    type={showEmailPwd ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    placeholder="输入当前登录密码验证身份"
-                    value={emailCurrentPwd}
-                    onChange={(e) => setEmailCurrentPwd(e.target.value)}
-                    trailing={
-                      <GlassIconButton
-                        aria-label={showEmailPwd ? '隐藏密码' : '显示密码'}
-                        variant="plain"
-                        controlSize="small"
-                        onClick={() => setShowEmailPwd((v) => !v)}
-                      >
-                        {showEmailPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </GlassIconButton>
-                    }
-                  />
-                  <GlassButton
-                    variant="tinted"
-                    controlSize="small"
-                    loading={savingEmail}
-                    onClick={() => void handleUpdateEmail()}
-                  >
-                    {profile.email ? '确认更换邮箱' : '确认绑定邮箱'}
-                  </GlassButton>
-                </div>
-              </DisclosureGroup>
-
-              {/* 折叠区：自定义 AI 大模型 BYOK */}
-              <DisclosureGroup
-                label={
-                  <span className="disclosure-title-wrap">
-                    <span className="disclosure-ic-tile">
-                      <Sparkles size={15} />
-                    </span>
-                    <span className="disclosure-text-col">
-                      <span className="disclosure-main-title">自定义 AI 大模型（BYOK）</span>
-                      <span className="disclosure-sub-title">
-                        {llmEnabled ? llmModel || '已启用' : '公共额度'}
-                      </span>
-                    </span>
-                  </span>
-                }
-              >
-                <div className="dialog-stack" style={{ paddingTop: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <Text variant="caption1" tone="secondary" style={{ margin: 0 }}>
-                      启用自带 API Key（不受全站公共配额限制）
-                    </Text>
-                    <GlassSwitch
-                      aria-label="启用自带 API Key"
-                      checked={llmEnabled}
-                      onCheckedChange={setLlmEnabled}
-                    />
+                    ) : null}
                   </div>
-                  <TextField
-                    label="Base URL"
-                    labelHidden
-                    placeholder="OpenAI 兼容 Base URL，如 https://api.deepseek.com/v1"
-                    value={llmBaseUrl}
-                    onChange={(e) => setLlmBaseUrl(e.target.value)}
-                  />
-                  <TextField
-                    label="模型名称"
-                    labelHidden
-                    placeholder="模型名称，如 deepseek-chat / gpt-4o-mini"
-                    value={llmModel}
-                    onChange={(e) => setLlmModel(e.target.value)}
-                  />
-                  <TextField
-                    label="API Key"
-                    labelHidden
-                    type={showLlmKey ? 'text' : 'password'}
-                    autoComplete="off"
-                    placeholder={
-                      llmHasKey
-                        ? `已加密保存（${llmKeyMask}），留空则沿用原 Key`
-                        : '输入你的 API Key（AES-256-GCM 加密存储）'
-                    }
-                    value={llmApiKey}
-                    onChange={(e) => setLlmApiKey(e.target.value)}
-                    trailing={
-                      <GlassIconButton
-                        aria-label={showLlmKey ? '隐藏 Key' : '显示 Key'}
-                        variant="plain"
-                        controlSize="small"
-                        onClick={() => setShowLlmKey((v) => !v)}
-                      >
-                        {showLlmKey ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </GlassIconButton>
-                    }
-                  />
-                  <div className="dialog-actions">
+
+                  <footer className="sc-sp-footer">
+                    <button type="button" className="sc-sp-btn-ghost" onClick={onClose}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="sc-sp-btn-primary"
+                      disabled={uploadingAvatar || savingProfile}
+                      onClick={() => void handleSaveProfile()}
+                    >
+                      <Check size={14} />
+                      <span>{savingProfile ? '保存中...' : '保存个人资料'}</span>
+                    </button>
+                  </footer>
+                </>
+              ) : activeTab === 'ai' ? (
+                <>
+                  <div className="sc-sp-body">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: 'var(--sc-dcard-bg)',
+                        border: '1px solid var(--sc-dcard-border)'
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>启用自带 API Key（BYOK）</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>
+                          开启后将优先使用你的个人模型配置，不受公共配额限制
+                        </div>
+                      </div>
+                      <GlassSwitch
+                        aria-label="启用自带 API Key"
+                        checked={llmEnabled}
+                        onCheckedChange={setLlmEnabled}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-llm-url">
+                        OpenAI 兼容 Base URL
+                      </label>
+                      <input
+                        id="sc-llm-url"
+                        className="sc-sp-input"
+                        placeholder="如 https://api.deepseek.com/v1"
+                        value={llmBaseUrl}
+                        onChange={(e) => setLlmBaseUrl(e.target.value)}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-llm-model">
+                        模型名称
+                      </label>
+                      <input
+                        id="sc-llm-model"
+                        className="sc-sp-input"
+                        placeholder="如 deepseek-chat / gpt-4o-mini"
+                        value={llmModel}
+                        onChange={(e) => setLlmModel(e.target.value)}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-llm-key">
+                        API Key（AES-256-GCM 加密存储）
+                      </label>
+                      <div className="sc-sp-pwd-wrap">
+                        <input
+                          id="sc-llm-key"
+                          className="sc-sp-input"
+                          type={showLlmKey ? 'text' : 'password'}
+                          autoComplete="off"
+                          placeholder={
+                            llmHasKey
+                              ? `已加密保存（${llmKeyMask}），留空则沿用原 Key`
+                              : '输入你的 API Key'
+                          }
+                          value={llmApiKey}
+                          onChange={(e) => setLlmApiKey(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="sc-sp-eye-btn"
+                          aria-label={showLlmKey ? '隐藏 Key' : '显示 Key'}
+                          onClick={() => setShowLlmKey((v) => !v)}
+                        >
+                          {showLlmKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <footer className="sc-sp-footer">
                     {llmHasKey ? (
-                      <GlassButton
-                        variant="destructive"
-                        controlSize="small"
+                      <button
+                        type="button"
+                        className="sc-sp-btn-danger"
                         disabled={savingLlm}
                         onClick={() => void handleSaveLlmConfig(true)}
                       >
                         清除 Key
-                      </GlassButton>
+                      </button>
                     ) : null}
-                    <GlassButton
-                      variant="glassProminent"
-                      controlSize="small"
-                      loading={savingLlm}
+                    <button
+                      type="button"
+                      className="sc-sp-btn-primary"
+                      disabled={savingLlm}
                       onClick={() => void handleSaveLlmConfig(false)}
                     >
-                      保存 AI 配置
-                    </GlassButton>
+                      <Check size={14} />
+                      <span>{savingLlm ? '保存中...' : '保存 AI 配置'}</span>
+                    </button>
+                  </footer>
+                </>
+              ) : activeTab === 'email' ? (
+                <>
+                  <div className="sc-sp-body">
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: 'var(--sc-dcard-bg)',
+                        border: '1px solid var(--sc-dcard-border)',
+                        fontSize: 12.5,
+                        color: 'var(--color-text-secondary)'
+                      }}
+                    >
+                      当前绑定邮箱：<strong>{profile.email || '未绑定'}</strong>
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-email-new">
+                        新邮箱地址
+                      </label>
+                      <input
+                        id="sc-email-new"
+                        className="sc-sp-input"
+                        type="email"
+                        autoComplete="email"
+                        placeholder={profile.email ? '输入要更换的新邮箱地址' : '输入要绑定的邮箱地址'}
+                        value={formEmail}
+                        onChange={(e) => setFormEmail(e.target.value)}
+                      />
+                    </div>
+
+                    {authConfig.requireEmailCode ? (
+                      <div>
+                        <label className="sc-sp-field-label" htmlFor="sc-email-code">
+                          邮箱验证码
+                        </label>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <input
+                            id="sc-email-code"
+                            className="sc-sp-input"
+                            maxLength={6}
+                            autoComplete="one-time-code"
+                            placeholder="输入 6 位邮箱验证码"
+                            value={emailVerifyCode}
+                            onChange={(e) => setEmailVerifyCode(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="sc-sp-btn-ghost"
+                            style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                            disabled={sendingEmailCode || emailCooldown > 0}
+                            onClick={() => void handleSendBindEmailCode()}
+                          >
+                            {emailCooldown > 0 ? `${emailCooldown}s` : sendingEmailCode ? '发送中...' : '获取验证码'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {emailDevHint ? <Banner title="开发验证码" message={emailDevHint} tone="info" /> : null}
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-email-pwd">
+                        当前登录密码
+                      </label>
+                      <div className="sc-sp-pwd-wrap">
+                        <input
+                          id="sc-email-pwd"
+                          className="sc-sp-input"
+                          type={showEmailPwd ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          placeholder="输入当前登录密码验证身份"
+                          value={emailCurrentPwd}
+                          onChange={(e) => setEmailCurrentPwd(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="sc-sp-eye-btn"
+                          aria-label={showEmailPwd ? '隐藏密码' : '显示密码'}
+                          onClick={() => setShowEmailPwd((v) => !v)}
+                        >
+                          {showEmailPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </DisclosureGroup>
 
-              {/* 折叠区：修改登录密码 */}
-              <DisclosureGroup
-                label={
-                  <span className="disclosure-title-wrap">
-                    <span className="disclosure-ic-tile">
-                      <KeyRound size={15} />
-                    </span>
-                    <span className="disclosure-text-col">
-                      <span className="disclosure-main-title">修改登录密码</span>
-                      <span className="disclosure-sub-title">修改后其他设备旧会话自动失效</span>
-                    </span>
-                  </span>
-                }
-              >
-                <div className="dialog-stack" style={{ paddingTop: 8 }}>
-                  <TextField
-                    label="原密码"
-                    labelHidden
-                    type={showOldPwd ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    placeholder="输入当前原密码"
-                    value={oldPassword}
-                    onChange={(e) => setOldPassword(e.target.value)}
-                    trailing={
-                      <GlassIconButton
-                        aria-label={showOldPwd ? '隐藏密码' : '显示密码'}
-                        variant="plain"
-                        controlSize="small"
-                        onClick={() => setShowOldPwd((v) => !v)}
-                      >
-                        {showOldPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </GlassIconButton>
-                    }
-                  />
-                  <TextField
-                    label="新密码"
-                    labelHidden
-                    type={showNewPwd ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    placeholder="输入新密码（至少 8 位，含字母与数字）"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    trailing={
-                      <GlassIconButton
-                        aria-label={showNewPwd ? '隐藏密码' : '显示密码'}
-                        variant="plain"
-                        controlSize="small"
-                        onClick={() => setShowNewPwd((v) => !v)}
-                      >
-                        {showNewPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </GlassIconButton>
-                    }
-                  />
-                  <TextField
-                    label="确认新密码"
-                    labelHidden
-                    type={showConfirmPwd ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    placeholder="再次确认新密码"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    trailing={
-                      <GlassIconButton
-                        aria-label={showConfirmPwd ? '隐藏密码' : '显示密码'}
-                        variant="plain"
-                        controlSize="small"
-                        onClick={() => setShowConfirmPwd((v) => !v)}
-                      >
-                        {showConfirmPwd ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </GlassIconButton>
-                    }
-                  />
-                  <GlassButton
-                    variant="tinted"
-                    controlSize="small"
-                    loading={savingPassword}
-                    onClick={() => void handleChangePassword()}
-                  >
-                    确认修改密码
-                  </GlassButton>
-                </div>
-              </DisclosureGroup>
+                  <footer className="sc-sp-footer">
+                    <button type="button" className="sc-sp-btn-ghost" onClick={onClose}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="sc-sp-btn-primary"
+                      disabled={savingEmail}
+                      onClick={() => void handleUpdateEmail()}
+                    >
+                      <Check size={14} />
+                      <span>{savingEmail ? '提交中...' : profile.email ? '确认更换邮箱' : '确认绑定邮箱'}</span>
+                    </button>
+                  </footer>
+                </>
+              ) : (
+                <>
+                  <div className="sc-sp-body">
+                    <div
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: 'var(--sc-dcard-bg)',
+                        border: '1px solid var(--sc-dcard-border)',
+                        fontSize: 12.5,
+                        color: 'var(--color-text-secondary)'
+                      }}
+                    >
+                      修改登录密码后，其他设备的历史会话将自动下线失效。
+                    </div>
 
-              <div className="dialog-actions">
-                <GlassButton variant="glass" refraction={16} className="floating-crystal-pill" onClick={onClose}>
-                  取消
-                </GlassButton>
-                <GlassButton
-                  variant="glassProminent"
-                  refraction={18}
-                  chroma
-                  icon={<Check size={15} />}
-                  disabled={uploadingAvatar}
-                  loading={savingProfile}
-                  onClick={() => void handleSaveProfile()}
-                >
-                  保存个人资料
-                </GlassButton>
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-pwd-old">
+                        当前原密码
+                      </label>
+                      <div className="sc-sp-pwd-wrap">
+                        <input
+                          id="sc-pwd-old"
+                          className="sc-sp-input"
+                          type={showOldPwd ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          placeholder="输入当前原密码"
+                          value={oldPassword}
+                          onChange={(e) => setOldPassword(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="sc-sp-eye-btn"
+                          aria-label={showOldPwd ? '隐藏密码' : '显示密码'}
+                          onClick={() => setShowOldPwd((v) => !v)}
+                        >
+                          {showOldPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-pwd-new">
+                        新密码
+                      </label>
+                      <div className="sc-sp-pwd-wrap">
+                        <input
+                          id="sc-pwd-new"
+                          className="sc-sp-input"
+                          type={showNewPwd ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          placeholder="输入新密码（至少 8 位，含字母与数字）"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="sc-sp-eye-btn"
+                          aria-label={showNewPwd ? '隐藏密码' : '显示密码'}
+                          onClick={() => setShowNewPwd((v) => !v)}
+                        >
+                          {showNewPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="sc-sp-field-label" htmlFor="sc-pwd-confirm">
+                        确认新密码
+                      </label>
+                      <div className="sc-sp-pwd-wrap">
+                        <input
+                          id="sc-pwd-confirm"
+                          className="sc-sp-input"
+                          type={showConfirmPwd ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          placeholder="再次确认新密码"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="sc-sp-eye-btn"
+                          aria-label={showConfirmPwd ? '隐藏密码' : '显示密码'}
+                          onClick={() => setShowConfirmPwd((v) => !v)}
+                        >
+                          {showConfirmPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <footer className="sc-sp-footer">
+                    <button type="button" className="sc-sp-btn-ghost" onClick={onClose}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="sc-sp-btn-primary"
+                      disabled={savingPassword}
+                      onClick={() => void handleChangePassword()}
+                    >
+                      <Check size={14} />
+                      <span>{savingPassword ? '修改中...' : '确认修改密码'}</span>
+                    </button>
+                  </footer>
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* 他人资料名片：极简居中冰川液态玻璃名片（对齐定稿 design_c_v4_contacts.png） */
+          <div className="sc-other-profile-inner">
+            <div className="sc-ps-ambient" aria-hidden="true" />
+            <button
+              type="button"
+              className="sc-modal-close-orb"
+              aria-label="关闭"
+              onClick={onClose}
+            >
+              <X size={15} />
+            </button>
+
+            <div className="sc-ps-hero">
+              <div className="sc-ps-avatar-ring" onClick={triggerAvatarPick}>
+                <UserAvatar
+                  name={profile.nickname}
+                  seed={profile.username}
+                  src={profile.avatar}
+                  online={Boolean(profile.online)}
+                  isAi={profile.userType === 2}
+                  size="xl"
+                  clickable={Boolean(profile.avatar)}
+                />
               </div>
-            </>
-          ) : (
-            <>
-              <List variant="insetGrouped" className="glass-options-list">
-                <ListSection>
-                  <ListRow
-                    label="在线状态"
-                    value={profile.userType === 2 ? 'AI 全天候在线' : profile.online ? '当前在线' : '离线'}
-                  />
-                  <ListRow
-                    label="个性签名"
-                    secondaryLabel={profile.signature || '这个人很低调，还没写个性签名'}
-                  />
-                  <ListRow label="个人简介" secondaryLabel={profile.bio || '暂无简介'} />
-                </ListSection>
-              </List>
 
-              {profile.userType !== 2 ? (
-                !profile.relationStatus || profile.relationStatus === 'NONE' ? (
-                  <div className="dialog-stack">
-                    <TextField
-                      label="好友申请附言"
-                      labelHidden
-                      maxLength={80}
-                      placeholder="附言（可选）：你好，我是..."
-                      value={friendRemark}
-                      onChange={(e) => setFriendRemark(e.target.value)}
-                    />
-                    <div className="dialog-actions spread">
-                      <GlassButton
-                        variant="destructive"
-                        controlSize="small"
-                        icon={<Ban size={13} />}
-                        disabled={relationBusy}
-                        onClick={() => void handleBlockUser()}
-                      >
-                        拉黑
-                      </GlassButton>
-                      <GlassButton
-                        variant="glassProminent"
-                        icon={<UserPlus size={15} />}
-                        loading={relationBusy}
-                        onClick={() => void handleSendFriendReq()}
-                      >
-                        添加好友
-                      </GlassButton>
-                    </div>
-                  </div>
-                ) : profile.relationStatus === 'FRIEND' ? (
-                  <div className="dialog-actions spread">
-                    <div style={{ display: 'inline-flex', gap: 6 }}>
-                      <GlassButton
-                        variant="destructive"
-                        controlSize="small"
-                        icon={<UserMinus size={13} />}
-                        disabled={relationBusy}
-                        onClick={() => void handleDeleteFriend()}
-                      >
-                        删好友
-                      </GlassButton>
-                      <GlassButton
-                        variant="destructive"
-                        controlSize="small"
-                        icon={<Ban size={13} />}
-                        disabled={relationBusy}
-                        onClick={() => void handleBlockUser()}
-                      >
-                        拉黑
-                      </GlassButton>
-                    </div>
-                    <GlassButton
-                      variant="glassProminent"
-                      icon={<MessageCircle size={15} />}
-                      onClick={() => void startDirectChat()}
-                    >
-                      发消息
-                    </GlassButton>
-                  </div>
-                ) : profile.relationStatus === 'PENDING_IN' ? (
-                  <div className="dialog-actions spread">
-                    <GlassButton
-                      variant="destructive"
-                      controlSize="small"
-                      icon={<Ban size={13} />}
-                      disabled={relationBusy}
-                      onClick={() => void handleBlockUser()}
-                    >
-                      拉黑
-                    </GlassButton>
-                    <GlassButton
-                      variant="glassProminent"
-                      icon={<Check size={15} />}
-                      loading={relationBusy}
-                      onClick={() => void handleAcceptFriendReq()}
-                    >
-                      同意好友申请
-                    </GlassButton>
-                  </div>
-                ) : profile.relationStatus === 'PENDING_OUT' ? (
-                  <div className="dialog-actions">
-                    <GlassButton variant="gray" disabled>
-                      已发送好友申请，等待对方通过
-                    </GlassButton>
-                  </div>
-                ) : profile.relationStatus === 'BLOCKED' ? (
-                  <div className="dialog-actions">
-                    <GlassButton
-                      variant="glassProminent"
-                      icon={<UserCheck size={15} />}
-                      loading={relationBusy}
-                      onClick={() => void handleUnblockUser()}
-                    >
-                      解除拉黑
-                    </GlassButton>
-                  </div>
-                ) : profile.relationStatus === 'BLOCKED_BY' ? (
-                  <Banner title="已受限" message="对方已开启拒收，暂无法添加好友或私聊" tone="warning" />
-                ) : null
+              <div className="sc-ps-name-line">
+                <h2>{profile.nickname}</h2>
+                <span className={`presence-pill${profile.online || profile.userType === 2 ? ' online' : ''}`}>
+                  <span className="dot" />
+                  <span>{profile.userType === 2 ? 'AI 在线' : profile.online ? '在线' : '离线'}</span>
+                </span>
+              </div>
+
+              <div className="sc-ps-handle-row">
+                <button
+                  type="button"
+                  className="sc-copy-handle-btn"
+                  title="点击复制账号"
+                  onClick={() => void copyUsername()}
+                >
+                  <span>@{profile.username}</span>
+                  <Copy size={11} />
+                </button>
+                {profile.statusText ? (
+                  <>
+                    <span style={{ opacity: 0.45 }}>·</span>
+                    <span className="sc-ps-status-pill">
+                      {profile.statusEmoji ? `${profile.statusEmoji} ` : ''}
+                      {profile.statusText}
+                    </span>
+                  </>
+                ) : null}
+              </div>
+
+              {profile.signature ? (
+                <p className="sc-ps-signature">“{profile.signature}”</p>
               ) : null}
-            </>
-          )}
-        </div>
-      ) : null}
-    </GlassDialog>
+              {profile.bio && profile.bio !== profile.signature ? (
+                <p className="sc-other-bio-sub">{profile.bio}</p>
+              ) : null}
+            </div>
+
+            <div className="sc-ps-divider" />
+
+            {profile.userType === 2 ? (
+              <button
+                type="button"
+                className="sc-ps-cta-main"
+                onClick={() => void startDirectChat()}
+              >
+                <MessageCircle size={17} />
+                <span>发消息</span>
+              </button>
+            ) : profile.relationStatus === 'FRIEND' ? (
+              <>
+                <button
+                  type="button"
+                  className="sc-ps-cta-main"
+                  disabled={relationBusy}
+                  onClick={() => void startDirectChat()}
+                >
+                  <MessageCircle size={17} />
+                  <span>发消息</span>
+                </button>
+
+                {onStartCall ? (
+                  <div className="sc-ps-actions-sub">
+                    <button
+                      type="button"
+                      className="sc-ps-cta-sub"
+                      disabled={relationBusy}
+                      onClick={() => void handleCallUser('AUDIO')}
+                    >
+                      <Phone size={15} />
+                      <span>语音通话</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sc-ps-cta-sub"
+                      disabled={relationBusy}
+                      onClick={() => void handleCallUser('VIDEO')}
+                    >
+                      <Video size={15} />
+                      <span>视频通话</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                <div className="sc-ps-footer-danger">
+                  <button
+                    type="button"
+                    className="sc-ps-link"
+                    disabled={relationBusy}
+                    onClick={() => void handleBlockUser()}
+                  >
+                    <Ban size={13} />
+                    <span>拉黑用户</span>
+                  </button>
+                  <span className="sc-ps-foot-sep" />
+                  <button
+                    type="button"
+                    className="sc-ps-link is-danger"
+                    disabled={relationBusy}
+                    onClick={() => void handleDeleteFriend()}
+                  >
+                    <UserMinus size={13} />
+                    <span>删除好友</span>
+                  </button>
+                </div>
+              </>
+            ) : !profile.relationStatus || profile.relationStatus === 'NONE' ? (
+              <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+                <input
+                  className="sc-sp-input"
+                  maxLength={80}
+                  placeholder="好友申请附言（可选）：你好，我是..."
+                  value={friendRemark}
+                  onChange={(e) => setFriendRemark(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="sc-ps-cta-main"
+                  style={{ marginBottom: 4 }}
+                  disabled={relationBusy}
+                  onClick={() => void handleSendFriendReq()}
+                >
+                  <UserPlus size={16} />
+                  <span>{relationBusy ? '发送中...' : '添加好友'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="sc-ps-link"
+                  disabled={relationBusy}
+                  onClick={() => void handleBlockUser()}
+                >
+                  <Ban size={13} />
+                  <span>拉黑用户</span>
+                </button>
+              </div>
+            ) : profile.relationStatus === 'PENDING_IN' ? (
+              <>
+                <button
+                  type="button"
+                  className="sc-ps-cta-main"
+                  disabled={relationBusy}
+                  onClick={() => void handleAcceptFriendReq()}
+                >
+                  <Check size={16} />
+                  <span>{relationBusy ? '处理中...' : '同意好友申请'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="sc-ps-link"
+                  disabled={relationBusy}
+                  onClick={() => void handleBlockUser()}
+                >
+                  <Ban size={13} />
+                  <span>拉黑用户</span>
+                </button>
+              </>
+            ) : profile.relationStatus === 'PENDING_OUT' ? (
+              <div
+                style={{
+                  width: '100%',
+                  textAlign: 'center',
+                  padding: '10px 14px',
+                  borderRadius: 12,
+                  background: 'var(--sc-dcard-bg)',
+                  border: '1px solid var(--sc-dcard-border)',
+                  fontSize: 13,
+                  color: 'var(--color-text-muted)'
+                }}
+              >
+                已发送好友申请，等待对方通过
+              </div>
+            ) : profile.relationStatus === 'BLOCKED' ? (
+              <button
+                type="button"
+                className="sc-ps-cta-main"
+                disabled={relationBusy}
+                onClick={() => void handleUnblockUser()}
+              >
+                <UserCheck size={16} />
+                <span>{relationBusy ? '处理中...' : '解除拉黑'}</span>
+              </button>
+            ) : profile.relationStatus === 'BLOCKED_BY' ? (
+              <Banner title="已受限" message="对方已开启拒收，暂无法添加好友或私聊" tone="warning" />
+            ) : null}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,20 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, MessageCircle, UserCheck, UserPlus, Users } from 'lucide-react';
 import {
-  DisclosureGroup,
   GlassBadge,
   GlassButton,
-  GlassIconButton,
   GlassSurface,
   MaterialView,
   ScrollEdge,
   SearchField,
-  Text,
-  Tooltip
+  Text
 } from '@ttqtt/liquid-glass-react';
 import { useChatStore } from '../stores/chat';
 import type { UserProfile } from '../types/im';
-import { groupByInitial } from '../utils/pinyin';
+import { getInitialLetter, groupByInitial } from '../utils/pinyin';
 import { UserAvatar } from './UserAvatar';
 
 interface ContactsPanelProps {
@@ -44,6 +41,7 @@ export function ContactsPanel({ selectedFriendId, onSelectFriend }: ContactsPane
   const [friendFilter, setFriendFilter] = useState<'all' | 'online'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [highlightedLetter, setHighlightedLetter] = useState<string | null>(null);
+  const [blockedOpen, setBlockedOpen] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const searchTimerRef = useRef<number | null>(null);
@@ -94,6 +92,13 @@ export function ContactsPanel({ selectedFriendId, onSelectFriend }: ContactsPane
   );
 
   const availableLetters = useMemo(() => friendGroups.map((g) => g.letter), [friendGroups]);
+
+  const activeLetter = useMemo(() => {
+    if (highlightedLetter) return highlightedLetter;
+    if (!selectedFriendId) return null;
+    const hit = visibleFriends.find((f) => String(f.id) === String(selectedFriendId));
+    return hit ? getInitialLetter(hit.nickname || hit.username) : null;
+  }, [highlightedLetter, selectedFriendId, visibleFriends]);
 
   const scrollToLetter = (letter: string) => {
     const container = scrollContainerRef.current;
@@ -401,7 +406,7 @@ export function ContactsPanel({ selectedFriendId, onSelectFriend }: ContactsPane
             ) : null}
           </div>
 
-          {/* 我的好友（A–Z 拼音分组目录） */}
+          {/* 我的好友（定稿极简 A-Z 左对齐分组目录，无旧版竖线与行尾气泡按钮） */}
           <section className="friends-section">
             {friends.length === 0 ? (
               <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', padding: '14px 8px', margin: 0 }}>
@@ -412,109 +417,92 @@ export function ContactsPanel({ selectedFriendId, onSelectFriend }: ContactsPane
                 当前暂无在线好友
               </Text>
             ) : (
-              <div className="alpha-directory">
+              <div className="sc-alpha-dir">
                 {friendGroups.map((group) => (
                   <div
                     key={group.letter}
                     data-alpha-group={group.letter}
-                    className={`alpha-group${highlightedLetter === group.letter ? ' is-highlighted' : ''}`}
+                    className={`sc-alpha-group${activeLetter === group.letter ? ' is-active' : ''}`}
                   >
-                    <div className="alpha-gutter">
-                      <span className="alpha-stamp">{group.letter}</span>
-                      <span className="alpha-spine" />
-                    </div>
-
-                    <div className="alpha-rows">
-                      {group.items.map((f) => {
-                        const isSelected = Boolean(selectedFriendId && String(selectedFriendId) === String(f.id));
-                        return (
-                          <div
-                            key={f.id}
-                            className={`friend-item${isSelected ? ' is-selected' : ''}`}
-                            onClick={() => handleFriendRowClick(f)}
-                          >
-                            <UserAvatar
-                              name={f.nickname}
-                              seed={f.username}
-                              src={f.avatar}
-                              online={Boolean(f.online)}
-                              size="sm"
-                              clickable
-                            />
-                            <div className="friend-meta">
-                              <strong className="friend-name">{f.nickname}</strong>
-                              {f.statusText ? (
-                                <small className="friend-sub">
-                                  {f.statusEmoji ? <span>{f.statusEmoji}</span> : null}
-                                  <span>{f.statusText}</span>
-                                </small>
-                              ) : (
-                                <small className="friend-sub">@{f.username}</small>
-                              )}
-                            </div>
-                            <Tooltip content="发消息">
-                              <GlassIconButton
-                                aria-label={`给 ${f.nickname} 发消息`}
-                                variant="glass"
-                                refraction={16}
-                                className="floating-crystal-pill"
-                                controlSize="small"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleStartChat(f.id);
-                                }}
-                              >
-                                <MessageCircle size={14} />
-                              </GlassIconButton>
-                            </Tooltip>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <div className="sc-alpha-head">{group.letter}</div>
+                    {group.items.map((f) => {
+                      const isSelected = Boolean(selectedFriendId && String(selectedFriendId) === String(f.id));
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          className={`sc-friend-row${isSelected ? ' is-selected' : ''}`}
+                          onClick={() => handleFriendRowClick(f)}
+                          onDoubleClick={() => void handleStartChat(f.id)}
+                        >
+                          <UserAvatar
+                            name={f.nickname}
+                            seed={f.username}
+                            src={f.avatar}
+                            online={Boolean(f.online)}
+                            size="sm"
+                            clickable
+                          />
+                          <span className="sc-friend-meta">
+                            <strong className="sc-friend-name">{f.nickname}</strong>
+                            {f.statusText ? (
+                              <small className="sc-friend-sub">
+                                {f.statusEmoji ? <span>{f.statusEmoji}</span> : null}
+                                <span>{f.statusText}</span>
+                              </small>
+                            ) : (
+                              <small className="sc-friend-sub">{f.online ? '在线' : '离线'}</small>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 ))}
               </div>
             )}
           </section>
 
-          {/* 黑名单 */}
-          <DisclosureGroup
-            label={
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span>黑名单</span>
-                <GlassBadge count={blockedUsers.length} tone="neutral" aria-label={`黑名单共 ${blockedUsers.length} 人`} />
-              </span>
-            }
-          >
-            <div className="contact-list-inner">
-              {blockedUsers.length === 0 ? (
-                <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '6px 0' }}>
-                  黑名单为空
-                </Text>
-              ) : (
-                blockedUsers.map((b) => (
-                  <div key={b.id} className="contact-row-card">
-                    <div className="user-main" onClick={() => void openProfile(b.id)}>
-                      <UserAvatar name={b.nickname} seed={b.username} src={b.avatar} size="sm" />
-                      <div className="user-meta">
-                        <strong>{b.nickname}</strong>
-                        <small>@{b.username}</small>
+          {/* 黑名单：仅在存在拉黑用户时克制展示，避免空列表占位 */}
+          {blockedUsers.length > 0 ? (
+            <div className="sc-blocked-wrap">
+              <button
+                type="button"
+                className="sc-blocked-toggle"
+                aria-expanded={blockedOpen}
+                onClick={() => setBlockedOpen((v) => !v)}
+              >
+                <span>黑名单 ({blockedUsers.length})</span>
+                <span className={`sc-nf-chev${blockedOpen ? '' : ' is-collapsed'}`}>
+                  <ChevronDown size={14} />
+                </span>
+              </button>
+              {blockedOpen ? (
+                <div className="contact-list-inner" style={{ marginTop: 6 }}>
+                  {blockedUsers.map((b) => (
+                    <div key={b.id} className="contact-row-card">
+                      <div className="user-main" onClick={() => void openProfile(b.id)}>
+                        <UserAvatar name={b.nickname} seed={b.username} src={b.avatar} size="sm" />
+                        <div className="user-meta">
+                          <strong>{b.nickname}</strong>
+                          <small>@{b.username}</small>
+                        </div>
                       </div>
+                      <GlassButton
+                        variant="glass"
+                        controlSize="small"
+                        icon={<UserCheck size={12} />}
+                        disabled={busyId === b.id}
+                        onClick={() => void handleUnblock(b.id)}
+                      >
+                        解除
+                      </GlassButton>
                     </div>
-                    <GlassButton
-                      variant="glass"
-                      controlSize="small"
-                      icon={<UserCheck size={12} />}
-                      disabled={busyId === b.id}
-                      onClick={() => void handleUnblock(b.id)}
-                    >
-                      解除
-                    </GlassButton>
-                  </div>
-                ))
-              )}
+                  ))}
+                </div>
+              ) : null}
             </div>
-          </DisclosureGroup>
+          ) : null}
         </div>
 
         {/* 悬浮字母指示气泡 */}
@@ -532,12 +520,12 @@ export function ContactsPanel({ selectedFriendId, onSelectFriend }: ContactsPane
 
         {/* 右侧 A-Z 首字母快速定位条 */}
         {!searchKeyword.trim() && availableLetters.length >= 1 ? (
-          <nav className="alpha-rail" aria-label="好友首字母快捷定位">
+          <nav className="sc-alpha-rail" aria-label="好友首字母快捷定位">
             {availableLetters.map((letter) => (
               <button
                 key={letter}
                 type="button"
-                className={`alpha-rail-btn${highlightedLetter === letter ? ' active' : ''}`}
+                className={`sc-alpha-btn${activeLetter === letter ? ' is-active' : ''}`}
                 title={`跳转到 ${letter}`}
                 onClick={() => scrollToLetter(letter)}
               >

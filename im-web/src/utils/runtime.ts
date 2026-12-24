@@ -720,6 +720,16 @@ export async function listenDesktopWindowMaximized(
   }
 }
 
+export async function syncDesktopWindowTheme(theme: 'light' | 'dark'): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().setTheme(theme);
+  } catch {
+    // ignore
+  }
+}
+
 export async function setDesktopMainWindowMode(
   mode: 'auth' | 'workbench',
   opts?: { width?: number; height?: number; recenter?: boolean }
@@ -741,11 +751,16 @@ export async function setDesktopMainWindowMode(
       await win.setMinSize(new LogicalSize(340, 440)).catch(() => {});
       await win.setResizable(false).catch(() => {});
       await win.setSize(new LogicalSize(w, h)).catch(() => {});
+      const currentTheme =
+        typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
+          ? 'dark'
+          : 'light';
+      await win.setTheme(currentTheme).catch(() => {});
       await win
         .setEffects({
           effects: [Effect.Acrylic, Effect.Mica, Effect.UnderWindowBackground],
           state: EffectState.Active,
-          radius: 20
+          radius: 10
         })
         .catch(() => {});
       if (opts?.recenter !== false) {
@@ -757,11 +772,16 @@ export async function setDesktopMainWindowMode(
       await win.setResizable(true).catch(() => {});
       await win.setMinSize(new LogicalSize(960, 640)).catch(() => {});
       await win.setSize(new LogicalSize(w, h)).catch(() => {});
+      const currentTheme =
+        typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
+          ? 'dark'
+          : 'light';
+      await win.setTheme(currentTheme).catch(() => {});
       await win
         .setEffects({
           effects: [Effect.Acrylic, Effect.Mica, Effect.UnderWindowBackground],
           state: EffectState.Active,
-          radius: 28
+          radius: 10
         })
         .catch(() => {});
       if (opts?.recenter !== false) {
@@ -945,12 +965,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.3.0-web';
+  if (!isTauriRuntime()) return '4.3.1-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.3.0';
+    return '4.3.1';
   }
 }
 

@@ -1893,7 +1893,13 @@ function WorkbenchShell() {
       {/* 全部业务弹窗（按需懒加载） */}
       <Suspense fallback={null}>
         {showGroupModal ? <GroupModal open={showGroupModal} onClose={() => setShowGroupModal(false)} /> : null}
-        {viewingProfile ? <ProfileModal profile={viewingProfile} onClose={() => setViewingProfile(null)} /> : null}
+        {viewingProfile ? (
+          <ProfileModal
+            profile={viewingProfile}
+            onClose={() => setViewingProfile(null)}
+            onStartCall={handleStartCallForFriend}
+          />
+        ) : null}
         {showPresenceModal ? <PresenceModal open={showPresenceModal} onClose={() => setShowPresenceModal(false)} /> : null}
         {showDevicesModal ? <DevicesModal open={showDevicesModal} onClose={() => setShowDevicesModal(false)} /> : null}
         {readDetailMsg ? (
