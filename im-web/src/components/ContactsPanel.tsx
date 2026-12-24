@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, MessageCircle, UserCheck, UserPlus, Users } from 'lucide-react';
+import { Check, ChevronDown, MessageCircle, UserCheck, UserPlus, Users } from 'lucide-react';
 import {
   DisclosureGroup,
-  Divider,
   GlassBadge,
   GlassButton,
   GlassIconButton,
-  GlassSegmentedControl,
   GlassSurface,
   MaterialView,
   ScrollEdge,
@@ -19,7 +17,12 @@ import type { UserProfile } from '../types/im';
 import { groupByInitial } from '../utils/pinyin';
 import { UserAvatar } from './UserAvatar';
 
-export function ContactsPanel() {
+interface ContactsPanelProps {
+  selectedFriendId?: string | null;
+  onSelectFriend?: (friend: UserProfile) => void;
+}
+
+export function ContactsPanel({ selectedFriendId, onSelectFriend }: ContactsPanelProps) {
   const friends = useChatStore((s) => s.friends);
   const friendRequests = useChatStore((s) => s.friendRequests);
   const blockedUsers = useChatStore((s) => s.blockedUsers);
@@ -174,9 +177,18 @@ export function ContactsPanel() {
     }
   };
 
+  const handleFriendRowClick = (friend: UserProfile) => {
+    const isNarrow = typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches;
+    if (onSelectFriend && !isNarrow) {
+      onSelectFriend(friend);
+      return;
+    }
+    void openProfile(friend.id);
+  };
+
   return (
-    <MaterialView thickness="thin" radius={24} className="pane-surface contacts-pane" role="complementary" aria-label="通讯录">
-      <div className="contacts-head">
+    <MaterialView thickness="thin" radius={20} className="pane-surface contacts-pane" role="complementary" aria-label="通讯录">
+      <div className="sc-contacts-head">
         <div className="head-bar">
           <div className="head-title">
             <Users size={16} />
@@ -193,8 +205,8 @@ export function ContactsPanel() {
         </div>
 
         <SearchField
-          aria-label="搜索账号、昵称或邮箱添加好友"
-          placeholder="搜索账号、昵称或邮箱添加好友..."
+          aria-label="搜索账号、昵称添加好友"
+          placeholder="搜索账号、昵称添加好友..."
           value={searchKeyword}
           onValueChange={handleSearchChange}
           onKeyDown={(e) => {
@@ -204,17 +216,37 @@ export function ContactsPanel() {
             }
           }}
         />
+
+        {/* 分段筛选器：全部好友 (N) | 在线 (M)（精简去掉“仅看”） */}
+        <div className="sc-contacts-seg" role="tablist" aria-label="筛选好友状态">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={friendFilter === 'all'}
+            className={`sc-contacts-seg-btn${friendFilter === 'all' ? ' is-on' : ''}`}
+            onClick={() => setFriendFilter('all')}
+          >
+            全部好友 ({friends.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={friendFilter === 'online'}
+            className={`sc-contacts-seg-btn${friendFilter === 'online' ? ' is-on' : ''}`}
+            onClick={() => setFriendFilter('online')}
+          >
+            在线 ({onlineFriendCount})
+          </button>
+        </div>
       </div>
 
-      <Divider />
-
       <div className="contacts-body">
-        <ScrollEdge targetRef={scrollContainerRef} edge="top" variant="soft" height={22} />
+        <ScrollEdge targetRef={scrollContainerRef} edge="top" variant="soft" height={20} />
         <ScrollEdge targetRef={scrollContainerRef} edge="bottom" variant="soft" height={18} />
         <div ref={scrollContainerRef} className="contacts-scroll">
           {/* 搜索添加新朋友结果 */}
           {searchKeyword.trim() ? (
-            <MaterialView thickness="regular" radius={18} className="contacts-search-sheet">
+            <MaterialView thickness="regular" radius={16} className="contacts-search-sheet">
               <Text variant="caption1" emphasized tone="secondary" style={{ margin: '0 0 6px 4px' }}>
                 搜索结果
               </Text>
@@ -280,104 +312,97 @@ export function ContactsPanel() {
             </MaterialView>
           ) : null}
 
-          {/* 新的朋友（Liquid Glass DisclosureGroup） */}
-          <DisclosureGroup
-            label={
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {/* 可折叠「新的朋友」手风琴卡片：全部同意或拒绝后右上角红点自动消掉 */}
+          <div className="sc-nf-accordion">
+            <button
+              type="button"
+              className="sc-nf-head"
+              aria-expanded={newFriendsOpen}
+              onClick={() => setNewFriendsOpen((v) => !v)}
+            >
+              <span className="sc-nf-head-left">
+                <span className={`sc-nf-chev${newFriendsOpen ? '' : ' is-collapsed'}`}>
+                  <ChevronDown size={14} />
+                </span>
+                <UserPlus size={14} />
                 <span>新的朋友</span>
-                {incomingPending.length > 0 ? (
-                  <GlassBadge count={incomingPending.length} tone="notification" aria-label={`${incomingPending.length} 条新邀请`} />
-                ) : totalRequestRecords > 0 ? (
-                  <GlassBadge count={totalRequestRecords} tone="neutral" aria-label={`${totalRequestRecords} 条历史记录`} />
-                ) : null}
               </span>
-            }
-            open={newFriendsOpen}
-            onOpenChange={setNewFriendsOpen}
-          >
-            <div className="contact-list-inner">
-              {totalRequestRecords === 0 ? (
-                <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '6px 0' }}>
-                  暂无好友申请记录
-                </Text>
+              {incomingPending.length > 0 ? (
+                <span className="sc-nf-badge" aria-label={`${incomingPending.length} 条待处理好友申请`}>
+                  {incomingPending.length}
+                </span>
               ) : null}
+            </button>
 
-              {incomingPending.map((req) => (
-                <div key={req.id} className="contact-row-card">
-                  <div className="user-main" onClick={() => void openProfile(req.peerUserId)}>
-                    <UserAvatar name={req.peerNickname} seed={req.peerUsername} src={req.peerAvatar} size="sm" clickable />
-                    <div className="user-meta">
+            {newFriendsOpen ? (
+              <div className="sc-nf-body">
+                {totalRequestRecords === 0 ? (
+                  <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', margin: '6px 0' }}>
+                    暂无好友申请记录
+                  </Text>
+                ) : null}
+
+                {incomingPending.map((req) => (
+                  <div key={req.id} className="sc-nf-item">
+                    <UserAvatar
+                      name={req.peerNickname}
+                      seed={req.peerUsername}
+                      src={req.peerAvatar}
+                      size="sm"
+                      clickable
+                    />
+                    <div className="sc-nf-meta" onClick={() => void openProfile(req.peerUserId)}>
                       <strong>{req.peerNickname}</strong>
                       <small>{req.remark || '请求添加你为好友'}</small>
                     </div>
+                    <div className="sc-nf-btns">
+                      <button
+                        type="button"
+                        className="sc-nf-ok"
+                        disabled={busyId === req.id}
+                        onClick={() => void handleAccept(req.id)}
+                      >
+                        同意
+                      </button>
+                      <button
+                        type="button"
+                        className="sc-nf-no"
+                        disabled={busyId === req.id}
+                        onClick={() => void handleReject(req.id)}
+                      >
+                        拒绝
+                      </button>
+                    </div>
                   </div>
-                  <div style={{ display: 'inline-flex', gap: 4 }}>
-                    <GlassButton
-                      variant="glassProminent"
-                      controlSize="small"
-                      disabled={busyId === req.id}
-                      onClick={() => void handleAccept(req.id)}
-                    >
-                      同意
-                    </GlassButton>
-                    <GlassButton
-                      variant="glass"
-                      controlSize="small"
-                      disabled={busyId === req.id}
-                      onClick={() => void handleReject(req.id)}
-                    >
-                      拒绝
-                    </GlassButton>
-                  </div>
-                </div>
-              ))}
+                ))}
 
-              {handledOrOutgoing.map((req) => (
-                <div key={req.id} className="contact-row-card">
-                  <div className="user-main" onClick={() => void openProfile(req.peerUserId)}>
-                    <UserAvatar name={req.peerNickname} seed={req.peerUsername} src={req.peerAvatar} size="sm" clickable />
-                    <div className="user-meta">
+                {handledOrOutgoing.map((req) => (
+                  <div key={req.id} className="sc-nf-item">
+                    <UserAvatar
+                      name={req.peerNickname}
+                      seed={req.peerUsername}
+                      src={req.peerAvatar}
+                      size="sm"
+                      clickable
+                    />
+                    <div className="sc-nf-meta" onClick={() => void openProfile(req.peerUserId)}>
                       <strong>{req.peerNickname}</strong>
                       <small>
                         {req.direction === 'OUTGOING' ? '我发起的申请' : '收到申请'}
                         {req.remark ? ` · ${req.remark}` : ''}
                       </small>
                     </div>
+                    <GlassBadge tone={req.status === 'ACCEPTED' ? 'accent' : 'neutral'}>
+                      {req.status === 'PENDING' ? '等待验证' : req.status === 'ACCEPTED' ? '已添加' : '已拒绝'}
+                    </GlassBadge>
                   </div>
-                  <GlassBadge tone={req.status === 'ACCEPTED' ? 'accent' : 'neutral'}>
-                    {req.status === 'PENDING' ? '等待验证' : req.status === 'ACCEPTED' ? '已添加' : '已拒绝'}
-                  </GlassBadge>
-                </div>
-              ))}
-            </div>
-          </DisclosureGroup>
-
-          {/* 我的好友（保留创意杂志风 A–Z 拼音目录 + Liquid Glass 分段筛选） */}
-          <section className="friends-section">
-            <div className="friends-header">
-              <div className="friends-title-group">
-                <Text variant="caption1" emphasized tone="secondary" style={{ margin: 0 }}>
-                  我的好友
-                </Text>
-                <GlassBadge count={visibleFriends.length} tone="neutral" aria-label={`共 ${visibleFriends.length} 位好友`} />
+                ))}
               </div>
+            ) : null}
+          </div>
 
-              {friends.length > 0 ? (
-                <div style={{ width: 120 }}>
-                  <GlassSegmentedControl
-                    className="segmented-full"
-                    aria-label="筛选好友状态"
-                    value={friendFilter}
-                    onValueChange={(v) => setFriendFilter(v as 'all' | 'online')}
-                    items={[
-                      { value: 'all', label: '全部' },
-                      { value: 'online', label: '在线' }
-                    ]}
-                  />
-                </div>
-              ) : null}
-            </div>
-
+          {/* 我的好友（A–Z 拼音分组目录） */}
+          <section className="friends-section">
             {friends.length === 0 ? (
               <Text variant="footnote" tone="tertiary" style={{ textAlign: 'center', padding: '14px 8px', margin: 0 }}>
                 还没有好友，在上方搜索账号或邮箱添加吧
@@ -400,44 +425,51 @@ export function ContactsPanel() {
                     </div>
 
                     <div className="alpha-rows">
-                      {group.items.map((f) => (
-                        <div key={f.id} className="friend-item" onClick={() => void openProfile(f.id)}>
-                          <UserAvatar
-                            name={f.nickname}
-                            seed={f.username}
-                            src={f.avatar}
-                            online={Boolean(f.online)}
-                            size="sm"
-                            clickable
-                          />
-                          <div className="friend-meta">
-                            <strong className="friend-name">{f.nickname}</strong>
-                            {f.statusText ? (
-                              <small className="friend-sub">
-                                {f.statusEmoji ? <span>{f.statusEmoji}</span> : null}
-                                <span>{f.statusText}</span>
-                              </small>
-                            ) : (
-                              <small className="friend-sub">@{f.username}</small>
-                            )}
+                      {group.items.map((f) => {
+                        const isSelected = Boolean(selectedFriendId && String(selectedFriendId) === String(f.id));
+                        return (
+                          <div
+                            key={f.id}
+                            className={`friend-item${isSelected ? ' is-selected' : ''}`}
+                            onClick={() => handleFriendRowClick(f)}
+                          >
+                            <UserAvatar
+                              name={f.nickname}
+                              seed={f.username}
+                              src={f.avatar}
+                              online={Boolean(f.online)}
+                              size="sm"
+                              clickable
+                            />
+                            <div className="friend-meta">
+                              <strong className="friend-name">{f.nickname}</strong>
+                              {f.statusText ? (
+                                <small className="friend-sub">
+                                  {f.statusEmoji ? <span>{f.statusEmoji}</span> : null}
+                                  <span>{f.statusText}</span>
+                                </small>
+                              ) : (
+                                <small className="friend-sub">@{f.username}</small>
+                              )}
+                            </div>
+                            <Tooltip content="发消息">
+                              <GlassIconButton
+                                aria-label={`给 ${f.nickname} 发消息`}
+                                variant="glass"
+                                refraction={16}
+                                className="floating-crystal-pill"
+                                controlSize="small"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleStartChat(f.id);
+                                }}
+                              >
+                                <MessageCircle size={14} />
+                              </GlassIconButton>
+                            </Tooltip>
                           </div>
-                          <Tooltip content="发消息">
-                            <GlassIconButton
-                              aria-label={`给 ${f.nickname} 发消息`}
-                              variant="glass"
-                              refraction={16}
-                              className="floating-crystal-pill"
-                              controlSize="small"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleStartChat(f.id);
-                              }}
-                            >
-                              <MessageCircle size={14} />
-                            </GlassIconButton>
-                          </Tooltip>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
@@ -445,7 +477,7 @@ export function ContactsPanel() {
             )}
           </section>
 
-          {/* 黑名单（Liquid Glass DisclosureGroup） */}
+          {/* 黑名单 */}
           <DisclosureGroup
             label={
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -485,7 +517,7 @@ export function ContactsPanel() {
           </DisclosureGroup>
         </div>
 
-        {/* iPhone 通讯录风格悬浮字母指示气泡 */}
+        {/* 悬浮字母指示气泡 */}
         {highlightedLetter ? (
           <GlassSurface
             size="small"
@@ -498,8 +530,8 @@ export function ContactsPanel() {
           </GlassSurface>
         ) : null}
 
-        {/* 右侧悬浮快捷字母索引轨 */}
-        {!searchKeyword.trim() && availableLetters.length >= 2 ? (
+        {/* 右侧 A-Z 首字母快速定位条 */}
+        {!searchKeyword.trim() && availableLetters.length >= 1 ? (
           <nav className="alpha-rail" aria-label="好友首字母快捷定位">
             {availableLetters.map((letter) => (
               <button

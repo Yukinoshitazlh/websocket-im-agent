@@ -20,37 +20,99 @@ hljs.registerLanguage('sh', bash);
 hljs.registerLanguage('yaml', yaml);
 hljs.registerLanguage('yml', yaml);
 
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+};
+
 function escapeHtml(raw: string): string {
-  return raw.replace(/[&<>"']/g, (ch) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch)
-  );
+  return raw.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] || ch);
+}
+
+const MAX_MD_CACHE_ENTRIES = 256;
+const MAX_MD_CACHE_BYTES = 512 * 1024;
+const MAX_SINGLE_MD_LEN = 16_384;
+const MAX_URL_CACHE_ENTRIES = 256;
+const mdRenderCache = new Map<string, { html: string; bytes: number }>();
+const sanitizeUrlCache = new Map<string, string | null>();
+let mdCacheTotalBytes = 0;
+
+export function clearMarkdownCache(): void {
+  mdRenderCache.clear();
+  sanitizeUrlCache.clear();
+  mdCacheTotalBytes = 0;
+}
+
+function startsWithAsciiIgnoreCase(str: string, prefixLower: string): boolean {
+  const n = prefixLower.length;
+  if (str.length < n) return false;
+  for (let i = 0; i < n; i++) {
+    let c = str.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== prefixLower.charCodeAt(i)) return false;
+  }
+  return true;
 }
 
 /**
  * 严格 URL 协议白名单校验（防御 javascript: / vbscript: / data:text/html 等 XSS 注入）
+ * 零分配快路径 + 有界 256 项 LRU 缓存：单遍 charCode 扫描，仅对合法 http/https/mailto 协议构造 WHATWG URL，
+ * 避免对危险协议/相对路径/高频重复链接频繁触发 `new URL()` 堆分配与异常栈开销。
  */
 export function sanitizeUrl(rawHref?: string | null): string | null {
   if (!rawHref) return null;
-  // 移除不可见控制字符与空白，防止 javascript:\n 绕过
-  const cleaned = rawHref.replace(/[\u0000-\u001F\u007F\s]+/g, '').trim();
-  if (!cleaned) return null;
-  // 禁止协议相对链接（//evil.com）
-  if (cleaned.startsWith('//')) {
-    return null;
-  }
-  if (cleaned.startsWith('/')) {
-    return cleaned;
-  }
-  try {
-    // 绝对 URL 不传入虚拟 base，彻底杜绝相对路径或 // 被解析为 https:
-    const parsed = new URL(cleaned);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
-      return parsed.href;
+  if (rawHref.length <= 2048) {
+    const cached = sanitizeUrlCache.get(rawHref);
+    if (cached !== undefined) {
+      return cached;
     }
-  } catch {
-    return null;
   }
-  return null;
+
+  const len = rawHref.length;
+  let hasStrippable = false;
+  for (let i = 0; i < len; i++) {
+    const c = rawHref.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f || (c >= 0x0080 && /\s/.test(rawHref[i]))) {
+      hasStrippable = true;
+      break;
+    }
+  }
+  const cleaned = hasStrippable ? rawHref.replace(/[\u0000-\u001F\u007F\s]+/g, '') : rawHref;
+  let result: string | null = null;
+
+  if (cleaned) {
+    const c0 = cleaned.charCodeAt(0);
+    // 站内相对路径（以单 '/' 开头，禁止协议相对链接 '//evil.com'）
+    if (c0 === 47) {
+      result = cleaned.length > 1 && cleaned.charCodeAt(1) === 47 ? null : cleaned;
+    } else if (
+      startsWithAsciiIgnoreCase(cleaned, 'https:') ||
+      startsWithAsciiIgnoreCase(cleaned, 'http:') ||
+      startsWithAsciiIgnoreCase(cleaned, 'mailto:')
+    ) {
+      try {
+        // 绝对 URL 不传入虚拟 base，彻底杜绝相对路径或 // 被解析为 https:
+        const parsed = new URL(cleaned);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+          result = parsed.href;
+        }
+      } catch {
+        result = null;
+      }
+    }
+  }
+
+  if (rawHref.length <= 2048) {
+    if (sanitizeUrlCache.size >= MAX_URL_CACHE_ENTRIES) {
+      const oldest = sanitizeUrlCache.keys().next().value;
+      if (oldest !== undefined) sanitizeUrlCache.delete(oldest);
+    }
+    sanitizeUrlCache.set(rawHref, result);
+  }
+  return result;
 }
 
 function isSafeInlineMarkdownImage(url: string): boolean {
@@ -114,5 +176,33 @@ const marked = new Marked({
 
 export function renderMarkdownSafe(text: string): string {
   if (!text) return '';
-  return marked.parse(text) as string;
+  if (text.length <= MAX_SINGLE_MD_LEN) {
+    const hit = mdRenderCache.get(text);
+    if (hit !== undefined) {
+      // 刷新 LRU 热度位
+      mdRenderCache.delete(text);
+      mdRenderCache.set(text, hit);
+      return hit.html;
+    }
+  }
+
+  const html = marked.parse(text) as string;
+
+  if (text.length <= MAX_SINGLE_MD_LEN) {
+    const entryBytes = (text.length + html.length) * 2;
+    if (entryBytes <= MAX_MD_CACHE_BYTES) {
+      while (
+        mdRenderCache.size >= MAX_MD_CACHE_ENTRIES ||
+        mdCacheTotalBytes + entryBytes > MAX_MD_CACHE_BYTES
+      ) {
+        const oldest = mdRenderCache.entries().next().value;
+        if (!oldest) break;
+        mdRenderCache.delete(oldest[0]);
+        mdCacheTotalBytes -= oldest[1].bytes;
+      }
+      mdRenderCache.set(text, { html, bytes: entryBytes });
+      mdCacheTotalBytes += entryBytes;
+    }
+  }
+  return html;
 }

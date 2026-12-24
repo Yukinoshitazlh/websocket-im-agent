@@ -1,30 +1,16 @@
 import { create } from 'zustand';
 import type {
-  AgentMetrics,
   AgentStreamState,
-  ApprovalCardState,
   AuthConfig,
   AuthResponse,
   CaptchaResp,
   ChatMessage,
   Conversation,
   ConversationMember,
-  DeviceSessionItem,
-  E2eeKeyInfo,
   FileMeta,
-  ForwardBundleMeta,
-  FriendRequestItem,
-  GlobalSearchResult,
-  GroupJoinRequestItem,
-  InviteMembersResult,
   OutboxItem,
-  PinnedMessage,
-  PresenceMode,
-  PresenceSettings,
-  ReactionGroup,
   RtcSignalPayload,
   SendEmailCodeResp,
-  UserLlmConfig,
   UserProfile,
   WsPacket,
   WsTicketResp
@@ -35,10 +21,9 @@ import {
   setUnauthorizedHandler,
   uploadFileWithInstantCheck
 } from '../utils/api';
-import type { ToastOptions, ToastTone } from '../utils/userFeedback';
 import {
   cacheConversationMessages,
-  clearCachedMessages,
+  cancelAllPendingCacheWrites,
   loadCachedMessages,
   loadUserOutbox,
   removeOutboxItem,
@@ -49,8 +34,7 @@ import {
   decryptE2eeMessage,
   encryptE2eeMessage,
   ensureAndPublishMyE2eeKey,
-  fetchPeerE2eeKey,
-  isWebCryptoE2eeSupported
+  fetchPeerE2eeKey
 } from '../utils/e2ee';
 import {
   isDesktopNotificationSupported,
@@ -84,105 +68,68 @@ import {
   syncDesktopUnreadCount
 } from '../utils/runtime';
 import { playMessageChime } from '../utils/sound';
+import { clearMarkdownCache } from '../utils/markdown';
 import { syncWebPushSubscription } from '../utils/webpush';
+import {
+  applyReactionToMessageList,
+  applyReadReceiptToMembers,
+  applyRecallToMessageList,
+  areMembersEquivalent,
+  areMessageListsEquivalent,
+  BACKGROUND_MEMORY_TRIM_DELAY_MS,
+  drainPendingStreamChunks,
+  enrichReplyThumbnails,
+  extractImageThumbFromMessage,
+  MAX_CACHED_MESSAGES_PER_THREAD,
+  MAX_POPOUT_MESSAGES,
+  mergeIntoPopoutMap,
+  mergeMessageIntoList,
+  sortMessages,
+  trimLiveMessageList
+} from './chatMessageDomain';
+import {
+  cancelAgentTimers,
+  clearChatRuntimeCaches,
+  clearSendTimeoutTimer,
+  dispatchToast,
+  E2EE_CONVS_STORAGE_KEY,
+  emitRtcSignal,
+  formatWsLabel,
+  markAgentTaskTerminated,
+  memoryThreadCache,
+  mergeMembersMonotonic,
+  pendingReadWatermarks,
+  recordReadWatermark,
+  registerRtcSignalListener,
+  registerToastBridge,
+  safeJsonParse,
+  sendTimeoutTimers,
+  terminatedAgentTasks,
+  writeMemoryThreadCache,
+  type MemoryThreadEntry
+} from './chatRuntimeState';
+import { createChatGroupSlice } from './chatGroupSlice';
+import { createChatSocialSlice, resetContactsLoadState } from './chatSocialSlice';
+import type {
+  ChatStoreState,
+  ConfirmDialogRequest,
+  UnreadDigestState,
+  UploadProgressState
+} from './chatStoreTypes';
 
-let lastContactsLoadedAt = 0;
-let inflightContactsLoad: Promise<void> | null = null;
+export { registerRtcSignalListener, registerToastBridge };
+export type {
+  ChatStoreState,
+  ConfirmDialogRequest,
+  UnreadDigestState,
+  UploadProgressState
+};
+
 let sessionEpoch = 0;
+let convLoadEpoch = 0;
 let missedPongs = 0;
-const terminatedAgentTasks = new Map<string, number>();
-const cancelAgentTimers = new Map<string, number>();
-
-function markAgentTaskTerminated(taskId: string) {
-  const now = Date.now();
-  terminatedAgentTasks.set(taskId, now);
-  const timer = cancelAgentTimers.get(taskId);
-  if (timer !== undefined) {
-    window.clearTimeout(timer);
-    cancelAgentTimers.delete(taskId);
-  }
-  if (terminatedAgentTasks.size > 64) {
-    for (const [k, ts] of terminatedAgentTasks.entries()) {
-      if (now - ts > 5 * 60_000) {
-        terminatedAgentTasks.delete(k);
-      }
-    }
-  }
-}
-
-function drainPendingStreamChunks(state: AgentStreamState): string {
-  let text = state.text || '';
-  const pending = state.pendingChunks;
-  if (pending) {
-    const seqs = Object.keys(pending)
-      .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n))
-      .sort((a, b) => a - b);
-    for (const seq of seqs) {
-      text += pending[seq] || '';
-    }
-  }
-  return text;
-}
-
-export interface UnreadDigestState {
-  conversationId: string;
-  afterSeq: number;
-  count: number;
-}
-
-export interface ConfirmDialogRequest {
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  destructive?: boolean;
-}
-
-export interface UploadProgressState {
-  fileName: string;
-  percent: number;
-}
-
-type ToastToneType = ToastTone;
-type ToastBridgeFn = (text: string, type: ToastToneType, options?: ToastOptions) => void;
-type RtcSignalListener = (signal: RtcSignalPayload) => void;
-
-let toastBridge: ToastBridgeFn | null = null;
-const queuedToasts: Array<{ text: string; type: ToastToneType; options?: ToastOptions }> = [];
-const rtcSignalListeners = new Set<RtcSignalListener>();
-
-export function registerRtcSignalListener(fn: RtcSignalListener): () => void {
-  rtcSignalListeners.add(fn);
-  return () => rtcSignalListeners.delete(fn);
-}
-
-export function registerToastBridge(fn: ToastBridgeFn | null) {
-  toastBridge = fn;
-  if (fn && queuedToasts.length > 0) {
-    while (queuedToasts.length > 0) {
-      const next = queuedToasts.shift();
-      if (next) fn(next.text, next.type, next.options);
-    }
-  }
-}
 
 let confirmResolver: ((ok: boolean) => void) | null = null;
-
-function formatWsLabel(url: string): string {
-  if (url.includes('9002')) return 'gateway-2 :9002';
-  if (url.includes('9001')) return 'gateway-1 :9001';
-  return '云端安全网关';
-}
-
-function safeJsonParse<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
 
 // Non-reactive runtime handles (timers, socket, ephemeral counters)
 let ws: WebSocket | null = null;
@@ -192,6 +139,8 @@ let heartbeatTimer: number | null = null;
 let reconnectTimer: number | null = null;
 let typingClearTimer: number | null = null;
 let highlightTimer: number | null = null;
+let backgroundTrimTimer: number | null = null;
+let popoutReadRefreshTimer: number | null = null;
 let lastPingSentAt = 0;
 let lastTypingSentAt = 0;
 let reconnectAttempt = 0;
@@ -204,10 +153,14 @@ function clearRuntimeTimers() {
   if (reconnectTimer) window.clearTimeout(reconnectTimer);
   if (typingClearTimer) window.clearTimeout(typingClearTimer);
   if (highlightTimer) window.clearTimeout(highlightTimer);
+  if (backgroundTrimTimer !== null) window.clearTimeout(backgroundTrimTimer);
+  if (popoutReadRefreshTimer !== null) window.clearTimeout(popoutReadRefreshTimer);
   heartbeatTimer = null;
   reconnectTimer = null;
   typingClearTimer = null;
   highlightTimer = null;
+  backgroundTrimTimer = null;
+  popoutReadRefreshTimer = null;
 }
 
 function updateDocumentTitle() {
@@ -219,205 +172,6 @@ function updateDocumentTitle() {
     hiddenUnreadCount > 0
       ? `(${hiddenUnreadCount}) 新消息 - 脉信`
       : '脉信 PulseIM — 即时通信与 AI 协同工作台';
-}
-
-function sortMessages(list: ChatMessage[]): ChatMessage[] {
-  return [...list].sort((a, b) => {
-    if (a.seq > 0 && b.seq > 0) return a.seq - b.seq;
-    return a.createdAt - b.createdAt;
-  });
-}
-
-function extractImageThumbFromMessage(msg?: ChatMessage | null): string | null {
-  if (!msg || msg.status === 2 || msg.msgType !== 'IMAGE') return null;
-  if (msg.extra) {
-    try {
-      const parsed = JSON.parse(msg.extra);
-      const url = (parsed?.thumbnailUrl || parsed?.url || '').trim();
-      if (url) return url;
-    } catch {
-      // ignore invalid extra
-    }
-  }
-  const content = (msg.content || '').trim();
-  return content && content !== '[图片]' ? content : null;
-}
-
-function enrichReplyThumbnails(list: ChatMessage[]): ChatMessage[] {
-  if (!list.length) return list;
-  const byId = new Map<string, ChatMessage>();
-  for (const m of list) {
-    if (m.id) byId.set(String(m.id), m);
-  }
-  let changed = false;
-  const next = list.map((m) => {
-    if (!m.replyToMsgId || m.replyToThumbnailUrl || m.replyToContent === '已撤回一条消息') {
-      return m;
-    }
-    const target = byId.get(String(m.replyToMsgId));
-    const thumb = extractImageThumbFromMessage(target);
-    if (!thumb) return m;
-    changed = true;
-    return {
-      ...m,
-      replyToMsgType: m.replyToMsgType || target?.msgType || 'IMAGE',
-      replyToThumbnailUrl: thumb
-    };
-  });
-  return changed ? next : list;
-}
-
-function mergeMessageIntoList(list: ChatMessage[], msg: ChatMessage): { next: ChatMessage[]; added: boolean } {
-  const preserveReplyThumb = (prev: ChatMessage, incoming: ChatMessage): ChatMessage => {
-    const merged: ChatMessage = { ...prev, ...incoming, localStatus: incoming.localStatus || 'sent' };
-    if (
-      !incoming.replyToThumbnailUrl &&
-      prev.replyToThumbnailUrl &&
-      incoming.replyToContent !== '已撤回一条消息'
-    ) {
-      merged.replyToThumbnailUrl = prev.replyToThumbnailUrl;
-      merged.replyToMsgType = incoming.replyToMsgType || prev.replyToMsgType;
-    }
-    return merged;
-  };
-  if (msg.clientMsgId) {
-    const idx = list.findIndex((m) => m.clientMsgId === msg.clientMsgId);
-    if (idx >= 0) {
-      const next = [...list];
-      next[idx] = preserveReplyThumb(next[idx], msg);
-      return { next: sortMessages(next), added: false };
-    }
-  }
-  if (msg.seq > 0) {
-    const idx = list.findIndex((m) => m.seq === msg.seq);
-    if (idx >= 0) {
-      const next = [...list];
-      next[idx] = preserveReplyThumb(next[idx], msg);
-      return { next: sortMessages(next), added: false };
-    }
-  }
-  return { next: sortMessages([...list, msg]), added: true };
-}
-
-interface MemoryThreadEntry {
-  messages: ChatMessage[];
-  hasMoreHistory: boolean;
-  pins?: PinnedMessage[];
-  members?: ConversationMember[];
-}
-
-const MAX_MEMORY_THREAD_CACHE = 4;
-const MAX_CACHED_MESSAGES_PER_THREAD = 50;
-const MAX_LIVE_MESSAGES_SOFT = 180;
-const MAX_LIVE_MESSAGES_KEEP = 130;
-const MAX_POPOUT_MESSAGES = 80;
-const BACKGROUND_MEMORY_TRIM_DELAY_MS = 60_000;
-const memoryThreadCache = new Map<string, MemoryThreadEntry>();
-const pendingReadWatermarks = new Map<string, Map<string, number>>();
-let backgroundTrimTimer: number | null = null;
-let popoutReadRefreshTimer: number | null = null;
-
-function recordReadWatermark(convId: string, userId: string, lastReadSeq: number) {
-  const seq = Number(lastReadSeq || 0);
-  if (!convId || !userId || seq <= 0) return;
-  let byUser = pendingReadWatermarks.get(convId);
-  if (!byUser) {
-    byUser = new Map<string, number>();
-    pendingReadWatermarks.set(convId, byUser);
-  }
-  const prev = byUser.get(userId) || 0;
-  if (seq > prev) {
-    byUser.set(userId, seq);
-  }
-}
-
-function applyReadReceiptToMembers(
-  members: ConversationMember[],
-  userId: string,
-  lastReadSeq: number
-): ConversationMember[] {
-  const nextSeq = Number(lastReadSeq || 0);
-  let changed = false;
-  const updated = members.map((m) => {
-    if (String(m.userId) !== String(userId)) return m;
-    const mergedSeq = Math.max(m.lastReadSeq || 0, nextSeq);
-    if (mergedSeq === (m.lastReadSeq || 0) && m.online) return m;
-    changed = true;
-    return { ...m, lastReadSeq: mergedSeq, online: true };
-  });
-  return changed ? updated : members;
-}
-
-function mergeMembersMonotonic(
-  convId: string,
-  prevMembers: ConversationMember[] | undefined,
-  incoming: ConversationMember[]
-): ConversationMember[] {
-  const prevByUser = new Map<string, number>();
-  if (prevMembers) {
-    for (const m of prevMembers) {
-      prevByUser.set(String(m.userId), m.lastReadSeq || 0);
-    }
-  }
-  const watermarks = pendingReadWatermarks.get(convId);
-  return incoming.map((m) => {
-    const uid = String(m.userId);
-    const mergedSeq = Math.max(
-      m.lastReadSeq || 0,
-      prevByUser.get(uid) || 0,
-      watermarks?.get(uid) || 0
-    );
-    return mergedSeq === (m.lastReadSeq || 0) ? m : { ...m, lastReadSeq: mergedSeq };
-  });
-}
-
-function applyReactionToMessageList(
-  list: ChatMessage[],
-  data: { msgId: string; userId: string; nickname: string; emoji: string; added: boolean },
-  myId: string
-): ChatMessage[] {
-  const isMe = String(data.userId) === myId;
-  let changed = false;
-  const next = list.map((m) => {
-    if (String(m.id) !== String(data.msgId)) return m;
-    changed = true;
-    const currentReactions = m.reactions ? [...m.reactions] : [];
-    const groupIdx = currentReactions.findIndex((g) => g.emoji === data.emoji);
-    if (data.added) {
-      if (groupIdx < 0) {
-        currentReactions.push({
-          emoji: data.emoji,
-          count: 1,
-          reactedByMe: isMe,
-          users: [data.nickname]
-        });
-      } else {
-        const g = currentReactions[groupIdx];
-        const users = g.users.includes(data.nickname) ? g.users : [...g.users, data.nickname];
-        currentReactions[groupIdx] = {
-          ...g,
-          users,
-          count: users.length,
-          reactedByMe: isMe ? true : g.reactedByMe
-        };
-      }
-    } else if (groupIdx >= 0) {
-      const g = currentReactions[groupIdx];
-      const users = g.users.filter((u) => u !== data.nickname);
-      if (users.length <= 0) {
-        currentReactions.splice(groupIdx, 1);
-      } else {
-        currentReactions[groupIdx] = {
-          ...g,
-          users,
-          count: users.length,
-          reactedByMe: isMe ? false : g.reactedByMe
-        };
-      }
-    }
-    return { ...m, reactions: currentReactions };
-  });
-  return changed ? next : list;
 }
 
 function pruneBackgroundMemory() {
@@ -457,354 +211,6 @@ function pruneBackgroundMemory() {
       ...(streamsChanged ? { agentStreams: nextStreams } : {})
     });
   }
-}
-
-function trimLiveMessageList(list: ChatMessage[]): { list: ChatMessage[]; trimmed: boolean } {
-  if (list.length <= MAX_LIVE_MESSAGES_SOFT) {
-    return { list, trimmed: false };
-  }
-  return { list: list.slice(-MAX_LIVE_MESSAGES_KEEP), trimmed: true };
-}
-
-function writeMemoryThreadCache(convId: string, patch: Partial<MemoryThreadEntry>) {
-  if (!convId) return;
-  const prev = memoryThreadCache.get(convId);
-  const rawMsgs = patch.messages ?? prev?.messages ?? [];
-  const trimmed = rawMsgs.length > MAX_CACHED_MESSAGES_PER_THREAD;
-  const boundedMsgs = trimmed ? rawMsgs.slice(-MAX_CACHED_MESSAGES_PER_THREAD) : rawMsgs;
-  memoryThreadCache.delete(convId);
-  memoryThreadCache.set(convId, {
-    messages: boundedMsgs,
-    hasMoreHistory: trimmed ? true : (patch.hasMoreHistory ?? prev?.hasMoreHistory ?? true),
-    pins: patch.pins !== undefined ? patch.pins : prev?.pins,
-    members: patch.members !== undefined ? patch.members : prev?.members
-  });
-  while (memoryThreadCache.size > MAX_MEMORY_THREAD_CACHE) {
-    const oldestKey = memoryThreadCache.keys().next().value;
-    if (!oldestKey) break;
-    memoryThreadCache.delete(oldestKey);
-  }
-}
-
-function areMessageListsEquivalent(a: ChatMessage[], b: ChatMessage[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (
-      x.id !== y.id ||
-      x.clientMsgId !== y.clientMsgId ||
-      x.seq !== y.seq ||
-      x.status !== y.status ||
-      x.content !== y.content ||
-      x.extra !== y.extra ||
-      x.localStatus !== y.localStatus ||
-      (x.reactions?.length || 0) !== (y.reactions?.length || 0)
-    ) {
-      return false;
-    }
-    if (x.reactions && y.reactions) {
-      for (let j = 0; j < x.reactions.length; j++) {
-        if (
-          x.reactions[j].emoji !== y.reactions[j].emoji ||
-          x.reactions[j].count !== y.reactions[j].count ||
-          x.reactions[j].reactedByMe !== y.reactions[j].reactedByMe
-        ) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
-}
-
-function arePinsEquivalent(a: PinnedMessage[], b: PinnedMessage[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i].msgId !== b[i].msgId || a[i].seq !== b[i].seq || a[i].preview !== b[i].preview) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areMembersEquivalent(a: ConversationMember[], b: ConversationMember[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (
-      a[i].userId !== b[i].userId ||
-      a[i].online !== b[i].online ||
-      a[i].role !== b[i].role ||
-      a[i].lastReadSeq !== b[i].lastReadSeq ||
-      a[i].groupNickname !== b[i].groupNickname ||
-      a[i].nickname !== b[i].nickname
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export interface ChatStoreState {
-  token: string;
-  currentUser: UserProfile | null;
-  serverBaseUrl: string;
-  customWsUrl: string;
-  wsUrl: string;
-  authConfig: AuthConfig;
-  theme: 'light' | 'dark';
-  demoMode: boolean;
-  soundEnabled: boolean;
-  hoverActionsEnabled: boolean;
-  desktopNotifyEnabled: boolean;
-  navTab: 'chats' | 'contacts';
-  friends: UserProfile[];
-  blockedUsers: UserProfile[];
-  friendRequests: FriendRequestItem[];
-  userLlmConfig: UserLlmConfig | null;
-  presenceSettings: PresenceSettings;
-  showPresenceModal: boolean;
-  viewingProfile: UserProfile | null;
-
-  wsState: 'disconnected' | 'connecting' | 'connected';
-  wsStatusText: string;
-  wsRttMs: number | null;
-  manualOffline: boolean;
-  authNotice: string;
-
-  conversations: Conversation[];
-  activeConvId: string | null;
-  activeMembers: ConversationMember[];
-  activePins: PinnedMessage[];
-  activeJoinRequests: GroupJoinRequestItem[];
-  messages: ChatMessage[];
-  messagesConvId: string | null;
-  messagesLoading: boolean;
-  hasMoreHistory: boolean;
-  loadingOlder: boolean;
-  popoutMessagesByConv: Record<string, ChatMessage[]>;
-  popoutMembersByConv: Record<string, ConversationMember[]>;
-  popoutHasMoreByConv: Record<string, boolean>;
-  openPopoutConvIds: string[];
-
-  drafts: Record<string, string>;
-  replyTarget: ChatMessage | null;
-  typingHint: string;
-  agentStreams: Record<string, AgentStreamState>;
-  approvalCards: ApprovalCardState[];
-  metrics: AgentMetrics | null;
-  searchResults: ChatMessage[];
-  searchLoading: boolean;
-
-  unreadDigestBanner: UnreadDigestState | null;
-  unreadStartSeq: number | null;
-  mentionJumpSeq: number | null;
-  highlightedSeq: number | null;
-  multiSelectMode: boolean;
-  selectedMsgIds: string[];
-  viewingBundle: ForwardBundleMeta | null;
-  readDetailMsg: ChatMessage | null;
-  summarizing: boolean;
-
-  syncNotice: string;
-  unreadBelowCount: number;
-  lightboxUrl: string | null;
-  confirmDialog: ConfirmDialogRequest | null;
-  devices: DeviceSessionItem[];
-  e2eeEnabledConvs: Record<string, boolean>;
-  myE2eeFingerprint: string;
-  peerE2eeKeys: Record<string, E2eeKeyInfo | null>;
-  globalSearchResult: GlobalSearchResult | null;
-  globalSearchLoading: boolean;
-  uploadProgress: UploadProgressState | null;
-
-  // Setters
-  setActiveConvId: (id: string | null) => void;
-  setUnreadStartSeq: (seq: number | null) => void;
-  setMentionJumpSeq: (seq: number | null) => void;
-  setUnreadBelowCount: (count: number) => void;
-  setUnreadDigestBanner: (banner: UnreadDigestState | null) => void;
-  setReplyTarget: (msg: ChatMessage | null) => void;
-  setShowPresenceModal: (open: boolean) => void;
-  setViewingProfile: (profile: UserProfile | null) => void;
-  setViewingBundle: (bundle: ForwardBundleMeta | null) => void;
-  setReadDetailMsg: (msg: ChatMessage | null) => void;
-  setLightboxUrl: (url: string | null) => void;
-  requestConfirm: (req: ConfirmDialogRequest) => Promise<boolean>;
-  resolveConfirm: (ok: boolean) => void;
-
-  // Actions
-  applyTheme: (next: 'light' | 'dark') => void;
-  toggleTheme: () => void;
-  toggleDemoMode: () => void;
-  toggleSound: () => void;
-  toggleHoverActions: () => void;
-  toggleDesktopNotify: () => Promise<void>;
-  setNavTab: (tab: 'chats' | 'contacts') => void;
-  updateServerEndpoints: (serverUrl: string, customWsUrl?: string) => Promise<void>;
-  loadAuthConfig: () => Promise<void>;
-  fetchCaptcha: () => Promise<CaptchaResp>;
-  sendEmailCode: (email: string, captchaId?: string, captchaCode?: string) => Promise<SendEmailCodeResp>;
-  sendPasswordResetCode: (email: string, captchaId?: string, captchaCode?: string) => Promise<SendEmailCodeResp>;
-  resetPasswordByEmail: (payload: { email: string; emailCode: string; newPassword: string }) => Promise<void>;
-  loadFriends: (keyword?: string) => Promise<UserProfile[]>;
-  loadContactsData: (opts?: { force?: boolean }) => Promise<void>;
-  sendFriendRequest: (targetUserId: string, remark?: string) => Promise<void>;
-  acceptFriendRequest: (requestId: string) => Promise<void>;
-  rejectFriendRequest: (requestId: string) => Promise<void>;
-  deleteFriend: (friendId: string) => Promise<void>;
-  blockUser: (targetUserId: string) => Promise<void>;
-  unblockUser: (targetUserId: string) => Promise<void>;
-  loadMyLlmConfig: () => Promise<UserLlmConfig | null>;
-  saveMyLlmConfig: (payload: {
-    enabled?: boolean;
-    baseUrl?: string;
-    model?: string;
-    apiKey?: string;
-    clearApiKey?: boolean;
-  }) => Promise<UserLlmConfig>;
-  refreshMyProfile: () => Promise<void>;
-  openProfile: (userId?: string) => Promise<void>;
-  uploadAvatarFile: (file: File) => Promise<string>;
-  updateMyProfile: (payload: {
-    nickname: string;
-    avatar: string;
-    signature: string;
-    bio: string;
-    statusEmoji: string;
-    statusText: string;
-  }) => Promise<void>;
-  sendBindEmailCode: (email: string) => Promise<SendEmailCodeResp>;
-  updateMyEmail: (payload: { email: string; emailCode?: string; currentPassword: string }) => Promise<void>;
-  changeMyPassword: (oldPassword: string, newPassword: string) => Promise<void>;
-  pushToast: (text: string, type?: ToastToneType, options?: ToastOptions) => void;
-  flashHighlightSeq: (seq: number) => void;
-  setDraft: (convId: string, text: string) => void;
-  getDraft: (convId: string) => string;
-  login: (payload: {
-    account: string;
-    password: string;
-    captchaId?: string;
-    captchaCode?: string;
-    rememberSession?: boolean;
-  }) => Promise<void>;
-  quickResumeLastAccount: () => Promise<boolean>;
-  register: (payload: {
-    email: string;
-    emailCode?: string;
-    username?: string;
-    password: string;
-    nickname?: string;
-    captchaId?: string;
-    captchaCode?: string;
-    inviteCode?: string;
-    rememberSession?: boolean;
-  }) => Promise<void>;
-  logout: (reason?: string) => void;
-  switchGateway: (url: string) => void;
-  toggleManualOffline: () => void;
-  connectWs: () => Promise<void>;
-  loadConversations: () => Promise<void>;
-  loadActiveMembers: (convId: string) => Promise<void>;
-  loadActivePins: (convId: string) => Promise<void>;
-  searchUsers: (keyword: string) => Promise<UserProfile[]>;
-  startDirect: (targetUserId: string) => Promise<void>;
-  createGroup: (title: string, memberIds: string[]) => Promise<void>;
-  updateConvPreferences: (
-    convId: string,
-    prefs: {
-      pinned?: boolean;
-      muted?: boolean;
-      groupRemark?: string;
-      groupNickname?: string;
-      showMemberNickname?: boolean;
-    }
-  ) => Promise<void>;
-  updateGroupAnnouncement: (convId: string, announcement: string) => Promise<void>;
-  updateGroupSettings: (convId: string, settings: { joinApprovalRequired?: boolean }) => Promise<void>;
-  loadActiveJoinRequests: (convId: string) => Promise<void>;
-  approveJoinRequest: (convId: string, requestId: string) => Promise<void>;
-  rejectJoinRequest: (convId: string, requestId: string) => Promise<void>;
-  isStealthForConv: (convId: string) => boolean;
-  loadMyPresence: () => Promise<PresenceSettings | null>;
-  saveMyPresence: (payload: {
-    mode: PresenceMode;
-    exceptUserIds?: string[];
-    onlyUserIds?: string[];
-  }) => Promise<PresenceSettings>;
-  markConvAsReadManual: (convId: string) => Promise<void>;
-  markConvAsUnreadManual: (convId: string) => Promise<void>;
-  deleteConversationForMe: (convId: string) => Promise<void>;
-  inviteGroupMembers: (convId: string, memberIds: string[]) => Promise<InviteMembersResult>;
-  kickGroupMember: (convId: string, targetUserId: string) => Promise<void>;
-  leaveGroup: (convId: string) => Promise<void>;
-  renameGroup: (convId: string, title: string) => Promise<void>;
-  selectConversation: (convId: string) => Promise<void>;
-  loadOlderMessages: () => Promise<number>;
-  sendTypingSignal: () => void;
-  sendChatMessage: (
-    content: string,
-    options?: {
-      conversationId?: string;
-      clientMsgId?: string;
-      msgType?: string;
-      extra?: string;
-      atUserIds?: string[];
-      duplicateTest?: boolean;
-    }
-  ) => boolean;
-  sendFileMessage: (
-    file: File,
-    opts?: {
-      durationSec?: number;
-      forceMsgType?: 'AUDIO' | 'VIDEO' | 'IMAGE' | 'FILE';
-      conversationId?: string;
-      transcript?: string;
-    }
-  ) => Promise<void>;
-  sendAudioMessage: (blob: Blob, durationSec: number, transcript?: string, conversationId?: string) => Promise<void>;
-  transcribeAudioMessage: (msgId: string) => Promise<string>;
-  registerPopoutConv: (convId: string) => void;
-  unregisterPopoutConv: (convId: string) => void;
-  loadPopoutThread: (convId: string) => Promise<void>;
-  loadOlderPopoutMessages: (convId: string) => Promise<number>;
-  mergeIncomingForPopout: (msg: ChatMessage) => void;
-  applyServerAckForPopout: (ack: { clientMsgId: string; msgId: string; conversationId: string; seq: number }) => void;
-  applyRecallForPopout: (convId: string, msgId: string, operatorNickname: string) => void;
-  applyReadReceiptForPopout: (convId: string, userId: string, lastReadSeq: number) => void;
-  applyMembersSyncForPopout: (convId: string, members: ConversationMember[]) => void;
-  applyReactionForPopout: (data: {
-    conversationId: string;
-    msgId: string;
-    userId: string;
-    nickname: string;
-    emoji: string;
-    added: boolean;
-  }) => void;
-  ackPopoutRead: (convId: string, seq: number) => void;
-  retryOutboxMessage: (clientMsgId: string) => Promise<void>;
-  loadDevices: () => Promise<void>;
-  kickDevice: (deviceId: string, opts?: { silent?: boolean }) => Promise<void>;
-  toggleConvE2ee: (convId: string, peerUserId: string) => Promise<void>;
-  globalSearch: (keyword: string) => Promise<void>;
-  clearGlobalSearch: () => void;
-  sendRtcSignal: (payload: RtcSignalPayload) => boolean;
-  recallMessage: (msgId: string) => Promise<void>;
-  toggleReaction: (msgId: string, emoji: string) => Promise<void>;
-  pinMessage: (msgId: string) => Promise<void>;
-  unpinMessage: (msgId: string) => Promise<void>;
-  enterMultiSelect: (initialMsgId?: string) => void;
-  toggleSelectMsg: (msgId: string) => void;
-  exitMultiSelect: () => void;
-  sendForwardBundle: (targetConvId: string) => boolean;
-  triggerAiSummary: (mode: 'UNREAD' | 'SELECTED', opts?: { afterSeq?: number; msgIds?: string[] }) => Promise<void>;
-  cancelAgentTask: (taskId: string, convId: string) => void;
-  submitApproval: (card: ApprovalCardState, approved: boolean) => void;
-  loadAgentMetrics: () => Promise<void>;
-  searchConversationHistory: (keyword: string) => Promise<void>;
 }
 
 const initialTheme: 'light' | 'dark' =
@@ -922,8 +328,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     }
   };
 
-  const E2EE_CONVS_STORAGE_KEY = 'pulseim_e2ee_convs';
-
   const safeCacheConversationMessages = (userId: string, convId: string, list: ChatMessage[]) => {
     // 绝不把已解密的 E2EE_TEXT 明文写入磁盘 IndexedDB，仅缓存普通会话消息
     const cacheable = list.filter((m) => m.msgType !== 'E2EE_TEXT');
@@ -992,26 +396,50 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   };
 
   const onServerAck = (ack: { clientMsgId: string; msgId: string; conversationId: string; seq: number }) => {
+    clearSendTimeoutTimer(ack.clientMsgId);
     void removeOutboxItem(ack.clientMsgId);
     const convIdStr = String(ack.conversationId);
-    set((s) => {
-      const updated = s.messages.map((m) =>
-        m.clientMsgId === ack.clientMsgId
-          ? { ...m, id: String(ack.msgId), seq: ack.seq, localStatus: 'sent' as const }
-          : m
+    const msgIdStr = String(ack.msgId);
+
+    const cachedEntry = memoryThreadCache.get(convIdStr);
+    if (cachedEntry && cachedEntry.messages.some((m) => m.clientMsgId === ack.clientMsgId)) {
+      const patchedCache = sortMessages(
+        cachedEntry.messages.map((m) =>
+          m.clientMsgId === ack.clientMsgId
+            ? { ...m, id: msgIdStr, seq: ack.seq, localStatus: 'sent' as const }
+            : m
+        )
       );
-      const popoutList = s.popoutMessagesByConv[convIdStr];
-      const nextPopout = popoutList
+      writeMemoryThreadCache(convIdStr, { messages: patchedCache });
+    }
+
+    set((s) => {
+      const isTargetActive = s.activeConvId === convIdStr;
+      const hasActiveMatch =
+        isTargetActive && s.messages.some((m) => m.clientMsgId === ack.clientMsgId);
+      const nextActiveMsgs = hasActiveMatch
         ? sortMessages(
-            popoutList.map((m) =>
+            s.messages.map((m) =>
               m.clientMsgId === ack.clientMsgId
-                ? { ...m, id: String(ack.msgId), seq: ack.seq, localStatus: 'sent' as const }
+                ? { ...m, id: msgIdStr, seq: ack.seq, localStatus: 'sent' as const }
                 : m
             )
           )
         : null;
+      const popoutList = s.popoutMessagesByConv[convIdStr];
+      const nextPopout =
+        popoutList && popoutList.some((m) => m.clientMsgId === ack.clientMsgId)
+          ? sortMessages(
+              popoutList.map((m) =>
+                m.clientMsgId === ack.clientMsgId
+                  ? { ...m, id: msgIdStr, seq: ack.seq, localStatus: 'sent' as const }
+                  : m
+              )
+            )
+          : null;
+      if (!nextActiveMsgs && !nextPopout) return s;
       return {
-        messages: sortMessages(updated),
+        ...(nextActiveMsgs ? { messages: nextActiveMsgs } : {}),
         ...(nextPopout
           ? { popoutMessagesByConv: { ...s.popoutMessagesByConv, [convIdStr]: nextPopout } }
           : {})
@@ -1028,12 +456,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       void emitDesktopEvent('pulseim:ws-server-ack', {
         ...ack,
         conversationId: convIdStr,
-        msgId: String(ack.msgId)
+        msgId: msgIdStr
       });
     }
   };
 
   const onChatPush = async (raw: any) => {
+    const epochAtStart = sessionEpoch;
     const replyToId = raw.replyToMsgId ? String(raw.replyToMsgId) : null;
     let replyToThumb: string | null = raw.replyToThumbnailUrl || null;
     let replyToType: string | null = raw.replyToMsgType || null;
@@ -1071,6 +500,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       localStatus: 'sent'
     };
     const incoming = await decryptMessageIfNeeded(baseIncoming);
+    // 若解密等待期间已登出或切号，立即丢弃防止串号状态污染与误发已读 ACK
+    if (epochAtStart !== sessionEpoch || !get().token) {
+      return;
+    }
 
     const state = get();
     const conv = state.conversations.find((c) => c.id === incoming.conversationId);
@@ -1117,10 +550,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         incoming.clientMsgId && incoming.clientMsgId.startsWith('agent-task-')
           ? incoming.clientMsgId.slice('agent-task-'.length)
           : null;
-      let wasAdded = false;
       set((s) => {
+        if (s.activeConvId !== incoming.conversationId) return s;
         const res = mergeMessageIntoList(s.messages, incoming);
-        wasAdded = res.added;
         const windowed = trimLiveMessageList(res.next);
         return {
           messages: windowed.list,
@@ -1132,42 +564,30 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             res.added && incoming.senderId !== s.currentUser?.id ? s.unreadBelowCount + 1 : s.unreadBelowCount
         };
       });
-      sendMsgAck(state.activeConvId, incoming.seq);
-      if (incoming.msgType === 'REMINDER') {
-        get().pushToast('收到一条到点群日程提醒！', 'success');
-        get().loadAgentMetrics();
-      }
-      if (state.currentUser) {
-        safeCacheConversationMessages(state.currentUser.id, state.activeConvId, get().messages);
-      }
-      writeMemoryThreadCache(state.activeConvId, {
-        messages: get().messages,
-        hasMoreHistory: get().hasMoreHistory
-      });
-      if (get().popoutMessagesByConv[incoming.conversationId]) {
-        set((s) => {
-          const mergedPopout = mergeMessageIntoList(
-            s.popoutMessagesByConv[incoming.conversationId] || [],
-            incoming
-          ).next;
-          const trimmedPopout = mergedPopout.length > MAX_POPOUT_MESSAGES;
-          return {
-            popoutMessagesByConv: {
-              ...s.popoutMessagesByConv,
-              [incoming.conversationId]: trimmedPopout
-                ? mergedPopout.slice(-MAX_POPOUT_MESSAGES)
-                : mergedPopout
-            },
-            ...(trimmedPopout
-              ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [incoming.conversationId]: true } }
-              : {})
-          };
+      const freshAfter = get();
+      if (freshAfter.activeConvId === incoming.conversationId) {
+        sendMsgAck(incoming.conversationId, incoming.seq);
+        if (incoming.msgType === 'REMINDER') {
+          get().pushToast('收到一条到点群日程提醒！', 'success');
+          get().loadAgentMetrics();
+        }
+        if (freshAfter.currentUser) {
+          safeCacheConversationMessages(freshAfter.currentUser.id, incoming.conversationId, freshAfter.messages);
+        }
+        writeMemoryThreadCache(incoming.conversationId, {
+          messages: freshAfter.messages,
+          hasMoreHistory: freshAfter.hasMoreHistory
         });
+      }
+      if (get().popoutMessagesByConv[incoming.conversationId]) {
+        set((s) => mergeIntoPopoutMap(s, incoming.conversationId, incoming));
       }
       if (isTauriRuntime() && !getPopoutConversationIdFromUrl() && get().openPopoutConvIds.length > 0) {
         void emitDesktopEvent('pulseim:ws-chat-push', incoming);
       }
-      window.setTimeout(() => get().loadConversations(), 150);
+      window.setTimeout(() => {
+        if (epochAtStart === sessionEpoch) get().loadConversations();
+      }, 150);
     } else {
       const cachedEntry = memoryThreadCache.get(incoming.conversationId);
       if (cachedEntry) {
@@ -1175,24 +595,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         writeMemoryThreadCache(incoming.conversationId, { messages: merged });
       }
       if (get().popoutMessagesByConv[incoming.conversationId]) {
-        set((s) => {
-          const mergedPopout = mergeMessageIntoList(
-            s.popoutMessagesByConv[incoming.conversationId] || [],
-            incoming
-          ).next;
-          const trimmedPopout = mergedPopout.length > MAX_POPOUT_MESSAGES;
-          return {
-            popoutMessagesByConv: {
-              ...s.popoutMessagesByConv,
-              [incoming.conversationId]: trimmedPopout
-                ? mergedPopout.slice(-MAX_POPOUT_MESSAGES)
-                : mergedPopout
-            },
-            ...(trimmedPopout
-              ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [incoming.conversationId]: true } }
-              : {})
-          };
-        });
+        set((s) => mergeIntoPopoutMap(s, incoming.conversationId, incoming));
       }
       if (isTauriRuntime() && !getPopoutConversationIdFromUrl() && get().openPopoutConvIds.length > 0) {
         void emitDesktopEvent('pulseim:ws-chat-push', incoming);
@@ -1207,13 +610,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     const cachedEntry = memoryThreadCache.get(convIdStr);
     if (cachedEntry) {
       writeMemoryThreadCache(convIdStr, {
-        messages: cachedEntry.messages.map((m) =>
-          String(m.id) === String(data.msgId)
-            ? { ...m, status: 2, content: `${data.operatorNickname || '对方'} 撤回了一条消息` }
-            : String(m.replyToMsgId) === String(data.msgId)
-              ? { ...m, replyToContent: '已撤回一条消息', replyToMsgType: null, replyToThumbnailUrl: null }
-              : m
-        )
+        messages: applyRecallToMessageList(cachedEntry.messages, String(data.msgId), data.operatorNickname)
       });
     }
     if (get().popoutMessagesByConv[convIdStr]) {
@@ -1224,16 +621,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     }
     if (convIdStr === activeConvId) {
       set((s) => ({
-        messages: s.messages.map((m) =>
-          String(m.id) === String(data.msgId)
-            ? { ...m, status: 2, content: `${data.operatorNickname || '对方'} 撤回了一条消息` }
-            : String(m.replyToMsgId) === String(data.msgId)
-              ? { ...m, replyToContent: '已撤回一条消息', replyToMsgType: null, replyToThumbnailUrl: null }
-              : m
-        )
+        messages: applyRecallToMessageList(s.messages, String(data.msgId), data.operatorNickname)
       }));
       if (currentUser) {
-        cacheConversationMessages(currentUser.id, activeConvId, get().messages);
+        safeCacheConversationMessages(currentUser.id, activeConvId, get().messages);
       }
     }
     get().loadConversations();
@@ -1491,7 +882,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
       const user = get().currentUser;
       if (user) {
-        cacheConversationMessages(user.id, convId, get().messages);
+        safeCacheConversationMessages(user.id, convId, get().messages);
       }
       window.setTimeout(() => {
         get().loadConversations();
@@ -1544,22 +935,26 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       get().loadConversations();
       return;
     }
+    const approvalId = String(card.approvalId);
     set((s) => {
       const nextStreams = { ...s.agentStreams };
       delete nextStreams[taskId];
+      const existingIdx = s.approvalCards.findIndex((c) => c.approvalId === approvalId);
+      const nextCard = {
+        taskId,
+        approvalId,
+        conversationId: convId,
+        actionName: card.actionName,
+        summary: card.summary,
+        expireAt: Number(card.expireAt)
+      };
+      const nextCards =
+        existingIdx >= 0
+          ? s.approvalCards.map((c, idx) => (idx === existingIdx ? { ...c, ...nextCard } : c))
+          : [...s.approvalCards, nextCard];
       return {
         agentStreams: nextStreams,
-        approvalCards: [
-          ...s.approvalCards,
-          {
-            taskId,
-            approvalId: String(card.approvalId),
-            conversationId: convId,
-            actionName: card.actionName,
-            summary: card.summary,
-            expireAt: Number(card.expireAt)
-          }
-        ]
+        approvalCards: nextCards
       };
     });
     get().loadAgentMetrics();
@@ -1641,7 +1036,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             fromUserId: pkt.data.fromUserId ? String(pkt.data.fromUserId) : undefined,
             toUserId: pkt.data.toUserId ? String(pkt.data.toUserId) : ''
           };
-          rtcSignalListeners.forEach((fn) => fn(sig));
+          emitRtcSignal(sig);
           if (isTauriRuntime()) {
             void emitDesktopEvent('pulseim:rtc-signal-in', sig);
           }
@@ -2119,238 +1514,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       });
     },
 
-    loadFriends: async (keyword = '') => {
-      const token = get().token;
-      if (!token) return [];
-      const qs = keyword.trim() ? `?keyword=${encodeURIComponent(keyword.trim())}` : '';
-      const list = await apiRequest<UserProfile[]>(`/api/friends${qs}`, token);
-      if (!keyword.trim()) {
-        set({ friends: list });
-      }
-      return list;
-    },
-
-    loadContactsData: async (opts) => {
-      const token = get().token;
-      if (!token) return;
-      const force = opts?.force !== false;
-      const now = Date.now();
-      if (!force && lastContactsLoadedAt > 0 && now - lastContactsLoadedAt < 15_000) {
-        return;
-      }
-      if (inflightContactsLoad) {
-        return inflightContactsLoad;
-      }
-      inflightContactsLoad = (async () => {
-        try {
-          const [fList, rList, bList] = await Promise.all([
-            apiRequest<UserProfile[]>('/api/friends', token),
-            apiRequest<FriendRequestItem[]>('/api/friends/requests', token),
-            apiRequest<UserProfile[]>('/api/friends/blocked', token)
-          ]);
-          lastContactsLoadedAt = Date.now();
-          set({ friends: fList, friendRequests: rList, blockedUsers: bList });
-        } catch {
-          // ignore silent contacts load error
-        } finally {
-          inflightContactsLoad = null;
-        }
-      })();
-      return inflightContactsLoad;
-    },
-
-    sendFriendRequest: async (targetUserId, remark = '') => {
-      const res = await apiRequest<FriendRequestItem>('/api/friends/requests', get().token, {
-        method: 'POST',
-        body: JSON.stringify({ targetUserId, remark })
-      });
-      await get().loadContactsData();
-      const vp = get().viewingProfile;
-      if (vp && String(vp.id) === String(targetUserId)) {
-        await get().openProfile(targetUserId);
-      }
-      get().pushToast(
-        res.status === 'ACCEPTED' ? '双方互相申请，已成为好友！' : '好友申请已发送，等待对方同意',
-        'success'
-      );
-    },
-
-    acceptFriendRequest: async (requestId) => {
-      const conv = await apiRequest<Conversation>(
-        `/api/friends/requests/${encodeURIComponent(requestId)}/accept`,
-        get().token,
-        { method: 'POST' }
-      );
-      await Promise.all([get().loadContactsData(), get().loadConversations()]);
-      get().pushToast('已通过好友申请，现在可以开始聊天了', 'success');
-      if (conv?.id) {
-        set({ navTab: 'chats' });
-        await get().selectConversation(conv.id);
-      }
-    },
-
-    rejectFriendRequest: async (requestId) => {
-      await apiRequest<void>(
-        `/api/friends/requests/${encodeURIComponent(requestId)}/reject`,
-        get().token,
-        { method: 'POST' }
-      );
-      await get().loadContactsData();
-      get().pushToast('已拒绝该好友申请');
-    },
-
-    deleteFriend: async (friendId) => {
-      await apiRequest<void>(`/api/friends/${encodeURIComponent(friendId)}`, get().token, {
-        method: 'DELETE'
-      });
-      await get().loadContactsData();
-      const vp = get().viewingProfile;
-      if (vp && String(vp.id) === String(friendId)) {
-        await get().openProfile(friendId);
-      }
-      get().pushToast('已解除好友关系');
-    },
-
-    blockUser: async (targetUserId) => {
-      await apiRequest<void>(`/api/friends/${encodeURIComponent(targetUserId)}/block`, get().token, {
-        method: 'POST'
-      });
-      await get().loadContactsData();
-      const vp = get().viewingProfile;
-      if (vp && String(vp.id) === String(targetUserId)) {
-        await get().openProfile(targetUserId);
-      }
-      get().pushToast('已加入黑名单，将拒收对方私聊与好友申请');
-    },
-
-    unblockUser: async (targetUserId) => {
-      await apiRequest<void>(`/api/friends/${encodeURIComponent(targetUserId)}/block`, get().token, {
-        method: 'DELETE'
-      });
-      await get().loadContactsData();
-      const vp = get().viewingProfile;
-      if (vp && String(vp.id) === String(targetUserId)) {
-        await get().openProfile(targetUserId);
-      }
-      get().pushToast('已移出黑名单', 'success');
-    },
-
-    loadMyLlmConfig: async () => {
-      const token = get().token;
-      if (!token) return null;
-      try {
-        const cfg = await apiRequest<UserLlmConfig>('/api/users/me/llm-config', token);
-        set({ userLlmConfig: cfg });
-        return cfg;
-      } catch {
-        return null;
-      }
-    },
-
-    saveMyLlmConfig: async (payload) => {
-      const cfg = await apiRequest<UserLlmConfig>('/api/users/me/llm-config', get().token, {
-        method: 'PUT',
-        body: JSON.stringify(payload)
-      });
-      set({ userLlmConfig: cfg });
-      get().pushToast(
-        payload.clearApiKey
-          ? '已清除自定义 API Key，恢复使用公共 AI 服务'
-          : cfg.enabled
-            ? '自定义 AI 大模型（BYOK）已保存并启用'
-            : 'AI 配置已保存（当前使用公共 AI 服务）',
-        'success'
-      );
-      return cfg;
-    },
-
-    refreshMyProfile: async () => {
-      const token = get().token;
-      if (!token) return;
-      try {
-        const fresh = await apiRequest<UserProfile>('/api/users/me', token);
-        persistAuthUserRaw(JSON.stringify(fresh));
-        set((s) => ({
-          currentUser: fresh,
-          viewingProfile:
-            s.viewingProfile && String(s.viewingProfile.id) === String(fresh.id) ? fresh : s.viewingProfile
-        }));
-      } catch {
-        // ignore silent refresh failure
-      }
-    },
-
-    openProfile: async (userId) => {
-      const currentUser = get().currentUser;
-      if (!currentUser) return;
-      const isMe = !userId || String(userId) === String(currentUser.id);
-      if (isMe) {
-        set({ viewingProfile: { ...currentUser } });
-        get().refreshMyProfile();
-        return;
-      }
-      try {
-        const profile = await apiRequest<UserProfile>(
-          `/api/users/${encodeURIComponent(userId)}`,
-          get().token
-        );
-        set({ viewingProfile: profile });
-      } catch (e: any) {
-        get().pushToast(e.message || '加载用户资料失败', 'error');
-      }
-    },
-
-    uploadAvatarFile: async (file) => {
-      if (file.size > 10 * 1024 * 1024) {
-        throw new Error('头像图片不能超过 10MB');
-      }
-      const uploaded = await uploadFileWithInstantCheck(file, get().token);
-      return uploaded.url;
-    },
-
-    updateMyProfile: async (payload) => {
-      const updated = await apiRequest<UserProfile>('/api/users/me', get().token, {
-        method: 'PUT',
-        body: JSON.stringify(payload)
-      });
-      persistAuthUserRaw(JSON.stringify(updated));
-      set((s) => ({
-        currentUser: updated,
-        viewingProfile:
-          s.viewingProfile && String(s.viewingProfile.id) === String(updated.id) ? updated : s.viewingProfile,
-        messages: s.messages.map((m) =>
-          String(m.senderId) === String(updated.id)
-            ? { ...m, senderNickname: updated.nickname, senderAvatar: updated.avatar }
-            : m
-        )
-      }));
-      const cid = get().activeConvId;
-      if (cid) {
-        get().loadActiveMembers(cid);
-      }
-      get().loadConversations();
-      get().pushToast('个人资料已保存', 'success');
-    },
-
-    sendBindEmailCode: async (email) =>
-      apiRequest<SendEmailCodeResp>('/api/users/me/email/code', get().token, {
-        method: 'POST',
-        body: JSON.stringify({ email })
-      }),
-
-    updateMyEmail: async (payload) => {
-      const updated = await apiRequest<UserProfile>('/api/users/me/email', get().token, {
-        method: 'PUT',
-        body: JSON.stringify(payload)
-      });
-      persistAuthUserRaw(JSON.stringify(updated));
-      set((s) => ({
-        currentUser: updated,
-        viewingProfile:
-          s.viewingProfile && String(s.viewingProfile.id) === String(updated.id) ? updated : s.viewingProfile
-      }));
-      get().pushToast('绑定邮箱已更新', 'success');
-    },
+    ...createChatSocialSlice(set, get),
+    ...createChatGroupSlice(set, get),
 
     changeMyPassword: async (oldPassword, newPassword) => {
       changingPassword = true;
@@ -2382,11 +1547,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     pushToast: (text, type = 'info', options) => {
-      if (toastBridge) {
-        toastBridge(text, type, options);
-      } else {
-        queuedToasts.push({ text, type, options });
-      }
+      dispatchToast(text, type, options);
     },
 
     flashHighlightSeq: (seq) => {
@@ -2510,19 +1671,21 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }).catch(() => {});
       }
       sessionEpoch++;
+      convLoadEpoch++;
       missedPongs = 0;
-      lastContactsLoadedAt = 0;
-      inflightContactsLoad = null;
+      hiddenUnreadCount = 0;
+      updateDocumentTitle();
+      resetContactsLoadState();
+      cancelAllPendingCacheWrites();
+      if (confirmResolver) {
+        const resolver = confirmResolver;
+        confirmResolver = null;
+        resolver(false);
+      }
       if (isTauriRuntime()) {
         void emitDesktopEvent('pulseim:logout', true);
       }
-      memoryThreadCache.clear();
-      pendingReadWatermarks.clear();
-      terminatedAgentTasks.clear();
-      for (const t of cancelAgentTimers.values()) {
-        window.clearTimeout(t);
-      }
-      cancelAgentTimers.clear();
+      clearChatRuntimeCaches();
       wsConnectNonce++;
       wsConnecting = false;
       clearRuntimeTimers();
@@ -2536,9 +1699,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
       clearStoredAuthSession({ keepRefreshToken: keepRefreshForQuickEnter });
       clearE2eeRuntimeCaches();
+      clearMarkdownCache();
       void syncDesktopUnreadCount(0);
-      memoryThreadCache.clear();
-      pendingReadWatermarks.clear();
       set({
         manualOffline: true,
         token: '',
@@ -2548,6 +1710,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         blockedUsers: [],
         friendRequests: [],
         userLlmConfig: null,
+        presenceSettings: { mode: 'ALL', exceptUserIds: [], onlyUserIds: [] },
         wsState: 'disconnected',
         wsStatusText: '未连接',
         wsRttMs: null,
@@ -2555,10 +1718,25 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         messages: [],
         messagesConvId: null,
         messagesLoading: false,
+        hasMoreHistory: true,
+        loadingOlder: false,
         activeConvId: null,
         activeMembers: [],
         activePins: [],
         activeJoinRequests: [],
+        drafts: {},
+        replyTarget: null,
+        typingHint: '',
+        unreadDigestBanner: null,
+        unreadStartSeq: null,
+        mentionJumpSeq: null,
+        highlightedSeq: null,
+        unreadBelowCount: 0,
+        syncNotice: '',
+        searchResults: [],
+        searchLoading: false,
+        metrics: null,
+        summarizing: false,
         multiSelectMode: false,
         selectedMsgIds: [],
         viewingProfile: null,
@@ -2566,15 +1744,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         viewingBundle: null,
         readDetailMsg: null,
         lightboxUrl: null,
+        confirmDialog: null,
         devices: [],
+        e2eeEnabledConvs: {},
         myE2eeFingerprint: '',
         peerE2eeKeys: {},
         agentStreams: {},
         approvalCards: [],
         popoutMessagesByConv: {},
         popoutMembersByConv: {},
+        popoutHasMoreByConv: {},
         openPopoutConvIds: [],
         globalSearchResult: null,
+        globalSearchLoading: false,
         uploadProgress: null,
         authNotice: reason || ''
       });
@@ -2613,358 +1795,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
     connectWs,
 
-    loadConversations: async () => {
-      const token = get().token;
-      if (!token) return;
-      try {
-        const list = await apiRequest<Conversation[]>('/api/conversations', token);
-        set({ conversations: list });
-      } catch (e) {
-        console.error('加载会话失败:', e);
-      }
-    },
-
-    loadActiveMembers: async (convId) => {
-      const token = get().token;
-      if (!token) return;
-      try {
-        const fetched = await apiRequest<ConversationMember[]>(
-          `/api/conversations/${encodeURIComponent(convId)}/members`,
-          token
-        );
-        const cur = get();
-        const prev = cur.activeConvId === convId ? cur.activeMembers : cur.popoutMembersByConv[convId];
-        const list = mergeMembersMonotonic(convId, prev, fetched);
-        if (memoryThreadCache.has(convId)) {
-          writeMemoryThreadCache(convId, { members: list });
-        }
-        const updateActive = cur.activeConvId === convId && !areMembersEquivalent(cur.activeMembers, list);
-        const hasPopout = Boolean(cur.popoutMembersByConv[convId]);
-        const updatePopout = hasPopout && !areMembersEquivalent(cur.popoutMembersByConv[convId] || [], list);
-        if (updateActive || updatePopout) {
-          set((s) => ({
-            ...(updateActive ? { activeMembers: list } : {}),
-            ...(updatePopout ? { popoutMembersByConv: { ...s.popoutMembersByConv, [convId]: list } } : {})
-          }));
-        }
-        if (isTauriRuntime() && !getPopoutConversationIdFromUrl() && cur.openPopoutConvIds.includes(convId)) {
-          void emitDesktopEvent('pulseim:ws-members-sync', { conversationId: convId, members: list });
-        }
-      } catch (e) {
-        console.error('加载成员列表失败:', e);
-      }
-    },
-
-    loadActivePins: async (convId) => {
-      const token = get().token;
-      if (!token) return;
-      try {
-        const list = await apiRequest<PinnedMessage[]>(
-          `/api/conversations/${encodeURIComponent(convId)}/pins`,
-          token
-        );
-        if (memoryThreadCache.has(convId)) {
-          writeMemoryThreadCache(convId, { pins: list });
-        }
-        const cur = get();
-        if (cur.activeConvId === convId && !arePinsEquivalent(cur.activePins, list)) {
-          set({ activePins: list });
-        }
-      } catch (e) {
-        console.error('加载置顶消息失败:', e);
-      }
-    },
-
-    searchUsers: async (keyword) =>
-      apiRequest<UserProfile[]>(`/api/users/search?keyword=${encodeURIComponent(keyword)}`, get().token),
-
-    startDirect: async (targetUserId) => {
-      const conv = await apiRequest<Conversation>('/api/conversations/direct', get().token, {
-        method: 'POST',
-        body: JSON.stringify({ targetUserId })
-      });
-      await get().loadConversations();
-      await get().selectConversation(conv.id);
-    },
-
-    createGroup: async (title, memberIds) => {
-      const conv = await apiRequest<Conversation>('/api/conversations/group', get().token, {
-        method: 'POST',
-        body: JSON.stringify({ title, memberIds })
-      });
-      await get().loadConversations();
-      await get().selectConversation(conv.id);
-      get().pushToast('群聊创建成功', 'success');
-    },
-
-    updateConvPreferences: async (convId, prefs) => {
-      await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/preferences`, get().token, {
-        method: 'POST',
-        body: JSON.stringify(prefs)
-      });
-      await get().loadConversations();
-      if (prefs.groupNickname !== undefined && get().activeConvId === convId) {
-        await get().loadActiveMembers(convId);
-      }
-      if (prefs.pinned !== undefined) {
-        get().pushToast(prefs.pinned ? '已置顶会话' : '已取消置顶', 'success');
-      } else if (prefs.muted !== undefined) {
-        get().pushToast(prefs.muted ? '已开启消息免打扰' : '已关闭消息免打扰', 'success');
-      } else if (prefs.groupRemark !== undefined) {
-        get().pushToast(prefs.groupRemark.trim() ? '群聊备注已保存（仅自己可见）' : '已清空群聊备注', 'success');
-      } else if (prefs.groupNickname !== undefined) {
-        get().pushToast(prefs.groupNickname.trim() ? '本群昵称已更新' : '已恢复默认昵称', 'success');
-      } else if (prefs.showMemberNickname !== undefined) {
-        get().pushToast(prefs.showMemberNickname ? '已开启显示群成员昵称' : '已隐藏群成员昵称');
-      }
-    },
-
-    updateGroupAnnouncement: async (convId, announcement) => {
-      await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/announcement`, get().token, {
-        method: 'PUT',
-        body: JSON.stringify({ announcement })
-      });
-      await get().loadConversations();
-      get().pushToast(announcement.trim() ? '群公告已发布并通知全群成员' : '群公告已清空', 'success');
-    },
-
-    updateGroupSettings: async (convId, settings) => {
-      await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/settings`, get().token, {
-        method: 'PUT',
-        body: JSON.stringify(settings)
-      });
-      await get().loadConversations();
-      if (settings.joinApprovalRequired !== undefined) {
-        get().pushToast(
-          settings.joinApprovalRequired ? '已开启「进群需要群主/群管理员确认」' : '已关闭进群确认',
-          'success'
-        );
-      }
-    },
-
-    loadActiveJoinRequests: async (convId) => {
-      const token = get().token;
-      if (!token) return;
-      try {
-        const list = await apiRequest<GroupJoinRequestItem[]>(
-          `/api/conversations/${encodeURIComponent(convId)}/join-requests`,
-          token
-        );
-        if (get().activeConvId === convId) {
-          set({ activeJoinRequests: list });
-        }
-      } catch {
-        if (get().activeConvId === convId) {
-          set({ activeJoinRequests: [] });
-        }
-      }
-    },
-
-    approveJoinRequest: async (convId, requestId) => {
-      await apiRequest<void>(
-        `/api/conversations/${encodeURIComponent(convId)}/join-requests/${encodeURIComponent(requestId)}/approve`,
-        get().token,
-        { method: 'POST' }
-      );
-      await Promise.all([
-        get().loadActiveJoinRequests(convId),
-        get().loadActiveMembers(convId),
-        get().loadConversations()
-      ]);
-      get().pushToast('已同意入群申请', 'success');
-    },
-
-    rejectJoinRequest: async (convId, requestId) => {
-      await apiRequest<void>(
-        `/api/conversations/${encodeURIComponent(convId)}/join-requests/${encodeURIComponent(requestId)}/reject`,
-        get().token,
-        { method: 'POST' }
-      );
-      await Promise.all([get().loadActiveJoinRequests(convId), get().loadConversations()]);
-      get().pushToast('已拒绝入群申请');
-    },
-
-    isStealthForConv: (convId) => {
-      const { presenceSettings, conversations } = get();
-      if (presenceSettings.mode === 'NONE') return true;
-      const conv = conversations.find((c) => c.id === convId);
-      if (conv && typeof conv.stealthActive === 'boolean') {
-        return conv.stealthActive;
-      }
-      if (conv && conv.type === 1 && conv.peerUserId) {
-        if (presenceSettings.mode === 'EXCEPT') {
-          return presenceSettings.exceptUserIds.includes(String(conv.peerUserId));
-        }
-        if (presenceSettings.mode === 'ONLY') {
-          return !presenceSettings.onlyUserIds.includes(String(conv.peerUserId));
-        }
-      }
-      return false;
-    },
-
-    loadMyPresence: async () => {
-      const token = get().token;
-      if (!token) return null;
-      try {
-        const cfg = await apiRequest<PresenceSettings>('/api/users/me/presence', token);
-        const normalized: PresenceSettings = {
-          mode: cfg.mode || 'ALL',
-          exceptUserIds: (cfg.exceptUserIds || []).map(String),
-          onlyUserIds: (cfg.onlyUserIds || []).map(String)
-        };
-        set({ presenceSettings: normalized });
-        return normalized;
-      } catch {
-        return null;
-      }
-    },
-
-    saveMyPresence: async (payload) => {
-      const saved = await apiRequest<PresenceSettings>('/api/users/me/presence', get().token, {
-        method: 'PUT',
-        body: JSON.stringify(payload)
-      });
-      const normalized: PresenceSettings = {
-        mode: saved.mode || 'ALL',
-        exceptUserIds: (saved.exceptUserIds || []).map(String),
-        onlyUserIds: (saved.onlyUserIds || []).map(String)
-      };
-      set({ presenceSettings: normalized });
-      await get().loadConversations();
-      const label =
-        normalized.mode === 'NONE'
-          ? '已切换为「全员隐身」，查看消息不会触发已读'
-          : normalized.mode === 'EXCEPT'
-            ? `已保存「不给谁看」（已屏蔽 ${normalized.exceptUserIds.length} 人）`
-            : normalized.mode === 'ONLY'
-              ? `已保存「部分可见」（仅 ${normalized.onlyUserIds.length} 人可见在线）`
-              : '已开启在线状态（所有人可见）';
-      get().pushToast(label, 'success');
-      return normalized;
-    },
-
-    markConvAsReadManual: async (convId) => {
-      try {
-        const wasStealth = get().isStealthForConv(convId);
-        await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/read`, get().token, {
-          method: 'POST'
-        });
-        await get().loadConversations();
-        get().pushToast(wasStealth ? '已手动标为已读（对方已收到已读状态）' : '已标为已读', 'success');
-      } catch (e: any) {
-        get().pushToast(e.message || '标为已读失败', 'error');
-      }
-    },
-
-    markConvAsUnreadManual: async (convId) => {
-      try {
-        await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/unread`, get().token, {
-          method: 'POST'
-        });
-        await get().loadConversations();
-        get().pushToast('已标为未读');
-      } catch (e: any) {
-        get().pushToast(e.message || '标为未读失败', 'error');
-      }
-    },
-
-    deleteConversationForMe: async (convId) => {
-      try {
-        await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}`, get().token, {
-          method: 'DELETE'
-        });
-        const user = get().currentUser;
-        if (user) {
-          await clearCachedMessages(user.id, convId);
-        }
-        get().setDraft(convId, '');
-        memoryThreadCache.delete(convId);
-        set((s) => {
-          const isCurrent = s.activeConvId === convId;
-          return {
-            conversations: s.conversations.filter((c) => c.id !== convId),
-            ...(isCurrent
-              ? {
-                  activeConvId: null,
-                  messages: [],
-                  messagesConvId: null,
-                  messagesLoading: false,
-                  activeMembers: [],
-                  activePins: [],
-                  activeJoinRequests: [],
-                  replyTarget: null,
-                  unreadDigestBanner: null,
-                  mentionJumpSeq: null
-                }
-              : {})
-          };
-        });
-        await get().loadConversations();
-        get().pushToast('已删除该聊天');
-      } catch (e: any) {
-        get().pushToast(e.message || '删除聊天失败', 'error');
-      }
-    },
-
-    inviteGroupMembers: async (convId, memberIds) => {
-      const res = await apiRequest<InviteMembersResult>(
-        `/api/conversations/${encodeURIComponent(convId)}/members`,
-        get().token,
-        {
-          method: 'POST',
-          body: JSON.stringify({ memberIds })
-        }
-      );
-      await get().loadActiveMembers(convId);
-      await get().loadConversations();
-      if (res?.pendingApprovalCount > 0 && res.joinedCount === 0) {
-        get().pushToast(res.message || '已提交入群申请，等待群主或群管理员确认', 'info');
-      } else {
-        get().pushToast(res?.message || '已邀请新成员入群', 'success');
-      }
-      return res;
-    },
-
-    kickGroupMember: async (convId, targetUserId) => {
-      await apiRequest<void>(
-        `/api/conversations/${encodeURIComponent(convId)}/members/${encodeURIComponent(targetUserId)}`,
-        get().token,
-        { method: 'DELETE' }
-      );
-      await get().loadActiveMembers(convId);
-      await get().loadConversations();
-      get().pushToast('已移出该群成员');
-    },
-
-    leaveGroup: async (convId) => {
-      await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/leave`, get().token, {
-        method: 'POST'
-      });
-      memoryThreadCache.delete(convId);
-      if (get().activeConvId === convId) {
-        set({
-          activeConvId: null,
-          messages: [],
-          messagesConvId: null,
-          messagesLoading: false,
-          activeMembers: [],
-          activePins: []
-        });
-      }
-      await get().loadConversations();
-      get().pushToast('已退出群聊');
-    },
-
-    renameGroup: async (convId, title) => {
-      await apiRequest<void>(`/api/conversations/${encodeURIComponent(convId)}/title`, get().token, {
-        method: 'PUT',
-        body: JSON.stringify({ title })
-      });
-      await get().loadConversations();
-      get().pushToast('群名称已更新', 'success');
-    },
-
     selectConversation: async (convId) => {
+      const loadEpoch = ++convLoadEpoch;
+      const sessionAtStart = sessionEpoch;
+      const isStaleLoad = () =>
+        loadEpoch !== convLoadEpoch || sessionAtStart !== sessionEpoch || get().activeConvId !== convId;
+
       const prevState = get();
       if (prevState.activeConvId && prevState.messagesConvId === prevState.activeConvId) {
         writeMemoryThreadCache(prevState.activeConvId, {
@@ -3004,6 +1840,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         messages: memHit ? memHit.messages : [],
         messagesConvId: memHit ? convId : null,
         messagesLoading: !memHit,
+        loadingOlder: false,
         replyTarget: null,
         typingHint: '',
         unreadBelowCount: 0,
@@ -3049,9 +1886,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       // 仅在内存热缓存未命中时读取 IndexedDB，避免已就绪会话在过渡中途被本地缓存二次覆写
       if (user && !memHit) {
         const cachedRaw = await loadCachedMessages(user.id, convId);
+        if (isStaleLoad()) return;
         const cached = await decryptListIfNeeded(cachedRaw);
+        if (isStaleLoad()) return;
         const pending = await loadOutboxForConv();
-        if (get().activeConvId === convId) {
+        if (!isStaleLoad()) {
           let merged = cached;
           for (const p of pending) {
             merged = mergeMessageIntoList(merged, p).next;
@@ -3071,6 +1910,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
 
       if (targetConv?.type === 1 && targetConv.peerUserId && get().token) {
         void fetchPeerE2eeKey(targetConv.peerUserId, get().token).then((info) => {
+          if (sessionAtStart !== sessionEpoch) return;
           set((s) => ({ peerE2eeKeys: { ...s.peerE2eeKeys, [targetConv.peerUserId!]: info } }));
         });
       }
@@ -3080,9 +1920,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           `/api/messages/history?conversationId=${encodeURIComponent(convId)}&limit=30`,
           get().token
         );
+        if (isStaleLoad()) return;
         const remote = await decryptListIfNeeded(remoteRaw);
+        if (isStaleLoad()) return;
         const pending = await loadOutboxForConv();
-        if (get().activeConvId !== convId) return;
+        if (isStaleLoad()) return;
         let combined = remote;
         for (const p of pending) {
           combined = mergeMessageIntoList(combined, p).next;
@@ -3121,19 +1963,29 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             }).catch(() => {});
           }
         }
-        window.setTimeout(() => get().loadConversations(), 150);
-        get().loadAgentMetrics();
-      } catch (e: any) {
-        if (get().activeConvId === convId) {
-          set({ messagesConvId: convId, messagesLoading: false });
+        window.setTimeout(() => {
+          if (sessionAtStart === sessionEpoch) get().loadConversations();
+        }, 150);
+        if (!isStaleLoad()) {
+          get().loadAgentMetrics();
         }
-        get().pushToast('加载消息失败：' + e.message, 'error');
+      } catch (e: any) {
+        if (!isStaleLoad()) {
+          set({ messagesConvId: convId, messagesLoading: false });
+          get().pushToast('加载消息失败：' + e.message, 'error');
+        }
       }
     },
 
     loadOlderMessages: async () => {
       const { activeConvId, loadingOlder, hasMoreHistory, token, currentUser } = get();
       if (!activeConvId || loadingOlder || !hasMoreHistory) return 0;
+      const targetConvId = activeConvId;
+      const loadEpoch = convLoadEpoch;
+      const sessionAtStart = sessionEpoch;
+      const isStaleLoad = () =>
+        loadEpoch !== convLoadEpoch || sessionAtStart !== sessionEpoch || get().activeConvId !== targetConvId;
+
       const cursor = getMinLoadedSeq();
       if (cursor <= 1) {
         set({ hasMoreHistory: false });
@@ -3142,33 +1994,42 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       set({ loadingOlder: true });
       try {
         const olderRaw = await apiRequest<ChatMessage[]>(
-          `/api/messages/history?conversationId=${encodeURIComponent(activeConvId)}&beforeSeq=${cursor}&limit=30`,
+          `/api/messages/history?conversationId=${encodeURIComponent(targetConvId)}&beforeSeq=${cursor}&limit=30`,
           token
         );
+        if (isStaleLoad()) return 0;
         const older = await decryptListIfNeeded(olderRaw);
-        if (get().activeConvId !== activeConvId) return 0;
+        if (isStaleLoad()) return 0;
         if (older.length < 30) {
           set({ hasMoreHistory: false });
         }
         if (older.length > 0) {
           let addedCount = 0;
           set((s) => {
-            const existingSeqs = new Set(s.messages.map((m) => m.seq));
-            const uniqueOlder = older.filter((m) => !existingSeqs.has(m.seq));
-            addedCount = uniqueOlder.length;
-            return { messages: [...uniqueOlder, ...s.messages] };
+            if (s.activeConvId !== targetConvId) return s;
+            let nextList = s.messages;
+            for (const msg of older) {
+              const res = mergeMessageIntoList(nextList, msg);
+              nextList = res.next;
+              if (res.added) addedCount++;
+            }
+            return { messages: nextList };
           });
-          if (currentUser) {
-            cacheConversationMessages(currentUser.id, activeConvId, get().messages);
+          if (currentUser && !isStaleLoad()) {
+            safeCacheConversationMessages(currentUser.id, targetConvId, get().messages);
           }
           return addedCount;
         }
         return 0;
       } catch (e: any) {
-        get().pushToast('加载更早历史失败：' + e.message, 'error');
+        if (!isStaleLoad()) {
+          get().pushToast('加载更早历史失败：' + e.message, 'error');
+        }
         return 0;
       } finally {
-        set({ loadingOlder: false });
+        if (!isStaleLoad()) {
+          set({ loadingOlder: false });
+        }
       }
     },
 
@@ -3358,15 +2219,35 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             get().pushToast('已使用同一 clientMsgId 连发 2 次，验证服务端双重幂等去重');
           }
           // 10 秒未收到 SERVER_ACK 自动降级为发送失败，用户可点击重发或等待重连自动补发
-          window.setTimeout(() => {
-            set((s) => ({
-              messages: s.messages.map((m) =>
-                m.clientMsgId === clientMsgId && m.localStatus === 'sending'
-                  ? { ...m, localStatus: 'failed' as const }
-                  : m
-              )
-            }));
+          clearSendTimeoutTimer(clientMsgId);
+          const sendEpochAtDispatch = sessionEpoch;
+          const timeoutId = window.setTimeout(() => {
+            sendTimeoutTimers.delete(clientMsgId);
+            if (sendEpochAtDispatch !== sessionEpoch) return;
+            const cached = memoryThreadCache.get(targetConvId);
+            if (cached && cached.messages.some((m) => m.clientMsgId === clientMsgId && m.localStatus === 'sending')) {
+              writeMemoryThreadCache(targetConvId, {
+                messages: cached.messages.map((m) =>
+                  m.clientMsgId === clientMsgId && m.localStatus === 'sending'
+                    ? { ...m, localStatus: 'failed' as const }
+                    : m
+                )
+              });
+            }
+            set((s) => {
+              if (!s.messages.some((m) => m.clientMsgId === clientMsgId && m.localStatus === 'sending')) {
+                return s;
+              }
+              return {
+                messages: s.messages.map((m) =>
+                  m.clientMsgId === clientMsgId && m.localStatus === 'sending'
+                    ? { ...m, localStatus: 'failed' as const }
+                    : m
+                )
+              };
+            });
           }, 10000);
+          sendTimeoutTimers.set(clientMsgId, timeoutId);
         } else {
           set((s) => ({
             messages: s.messages.map((m) =>
@@ -3839,91 +2720,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
-    loadDevices: async () => {
-      const token = get().token;
-      if (!token) return;
-      try {
-        const list = await apiRequest<DeviceSessionItem[]>('/api/devices', token);
-        set({ devices: Array.isArray(list) ? list : [] });
-      } catch {
-        // ignore silent failure
-      }
-    },
-
-    kickDevice: async (deviceId, opts) => {
-      await apiRequest<void>(`/api/devices/${encodeURIComponent(deviceId)}`, get().token, {
-        method: 'DELETE'
-      });
-      if (!opts?.silent) {
-        await get().loadDevices();
-        get().pushToast('已退出该设备', 'success');
-      }
-    },
-
-    toggleConvE2ee: async (convId, peerUserId) => {
-      const current = Boolean(get().e2eeEnabledConvs[convId]);
-      if (!current) {
-        if (!isWebCryptoE2eeSupported()) {
-          get().pushToast('当前浏览器环境不支持 WebCrypto，无法启用端到端加密（需 HTTPS 或本地桌面端）', 'error');
-          return;
-        }
-        const token = get().token;
-        const uid = get().currentUser?.id;
-        if (uid && token) {
-          const mine = await ensureAndPublishMyE2eeKey(uid, token);
-          if (mine?.fingerprint) {
-            set({ myE2eeFingerprint: mine.fingerprint });
-          }
-        }
-        const peerKey = await fetchPeerE2eeKey(peerUserId, token, true);
-        set((s) => ({ peerE2eeKeys: { ...s.peerE2eeKeys, [peerUserId]: peerKey } }));
-        if (!peerKey?.publicKeyJwk) {
-          get().pushToast('对方尚未登录客户端上传加密公钥，待对方上线后即可开启私密加密', 'error');
-          return;
-        }
-      }
-      const nextMap = { ...get().e2eeEnabledConvs, [convId]: !current };
-      if (!nextMap[convId]) {
-        delete nextMap[convId];
-      }
-      set({ e2eeEnabledConvs: nextMap });
-      try {
-        localStorage.setItem(E2EE_CONVS_STORAGE_KEY, JSON.stringify(nextMap));
-      } catch {
-        // ignore
-      }
-      get().pushToast(
-        !current
-          ? '已开启端到端私密加密（消息仅双方设备可解密，服务端与 AI 均不可见）'
-          : '已关闭端到端私密加密（恢复默认服务端静态加密）',
-        'success'
-      );
-    },
-
-    globalSearch: async (keyword) => {
-      const q = keyword.trim();
-      if (!q) {
-        set({ globalSearchResult: null, globalSearchLoading: false });
-        return;
-      }
-      set({ globalSearchLoading: true });
-      try {
-        const res = await apiRequest<GlobalSearchResult>(
-          `/api/messages/global-search?keyword=${encodeURIComponent(q)}&limit=20`,
-          get().token
-        );
-        set({ globalSearchResult: res });
-      } catch (e: any) {
-        get().pushToast('全局搜索失败：' + e.message, 'error');
-      } finally {
-        set({ globalSearchLoading: false });
-      }
-    },
-
-    clearGlobalSearch: () => {
-      set({ globalSearchResult: null, globalSearchLoading: false });
-    },
-
     sendRtcSignal: (payload) => {
       if (isTauriRuntime() && isRtcWindowFromUrl()) {
         void emitDesktopEvent('pulseim:rtc-signal-out', payload);
@@ -3942,155 +2738,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         })
       );
       return true;
-    },
-
-    recallMessage: async (msgId) => {
-      try {
-        await apiRequest<void>(`/api/messages/${encodeURIComponent(msgId)}/recall`, get().token, {
-          method: 'POST'
-        });
-        get().pushToast('消息已撤回');
-      } catch (e: any) {
-        get().pushToast(e.message || '撤回失败', 'error');
-      }
-    },
-
-    toggleReaction: async (msgId, emoji) => {
-      try {
-        const updated = await apiRequest<ReactionGroup[]>(
-          `/api/messages/${encodeURIComponent(msgId)}/reactions`,
-          get().token,
-          {
-            method: 'POST',
-            body: JSON.stringify({ emoji })
-          }
-        );
-        set((s) => ({
-          messages: s.messages.map((m) => (String(m.id) === String(msgId) ? { ...m, reactions: updated } : m))
-        }));
-      } catch (e: any) {
-        get().pushToast(e.message || '表态失败', 'error');
-      }
-    },
-
-    pinMessage: async (msgId) => {
-      const convId = get().activeConvId;
-      if (!convId) return;
-      try {
-        await apiRequest<PinnedMessage>(
-          `/api/conversations/${encodeURIComponent(convId)}/pins/${encodeURIComponent(msgId)}`,
-          get().token,
-          { method: 'POST' }
-        );
-        await get().loadActivePins(convId);
-        get().pushToast('已置顶到会话公告栏', 'success');
-      } catch (e: any) {
-        get().pushToast(e.message || '置顶失败', 'error');
-      }
-    },
-
-    unpinMessage: async (msgId) => {
-      const convId = get().activeConvId;
-      if (!convId) return;
-      try {
-        await apiRequest<void>(
-          `/api/conversations/${encodeURIComponent(convId)}/pins/${encodeURIComponent(msgId)}`,
-          get().token,
-          { method: 'DELETE' }
-        );
-        set((s) => ({ activePins: s.activePins.filter((p) => p.msgId !== msgId) }));
-        get().pushToast('已取消置顶');
-      } catch (e: any) {
-        get().pushToast(e.message || '取消置顶失败', 'error');
-      }
-    },
-
-    enterMultiSelect: (initialMsgId) => {
-      set({ multiSelectMode: true, selectedMsgIds: initialMsgId ? [initialMsgId] : [] });
-    },
-
-    toggleSelectMsg: (msgId) => {
-      set((s) => ({
-        selectedMsgIds: s.selectedMsgIds.includes(msgId)
-          ? s.selectedMsgIds.filter((id) => id !== msgId)
-          : [...s.selectedMsgIds, msgId]
-      }));
-    },
-
-    exitMultiSelect: () => {
-      set({ multiSelectMode: false, selectedMsgIds: [] });
-    },
-
-    sendForwardBundle: (targetConvId) => {
-      const { messages, selectedMsgIds, conversations, activeConvId } = get();
-      const picked = messages
-        .filter((m) => m.id && selectedMsgIds.includes(m.id))
-        .sort((a, b) => a.seq - b.seq);
-      if (picked.length === 0) {
-        get().pushToast('请至少勾选一条消息', 'error');
-        return false;
-      }
-      const activeConv = conversations.find((c) => c.id === activeConvId);
-      const convTitle = activeConv?.title || '聊天';
-      const bundleTitle = `${convTitle}的聊天记录`;
-      const meta: ForwardBundleMeta = {
-        title: bundleTitle,
-        items: picked.map((m) => ({
-          senderNickname: m.senderNickname,
-          msgType: m.msgType,
-          content:
-            m.msgType === 'E2EE_TEXT'
-              ? '[私密加密消息]'
-              : m.msgType === 'IMAGE'
-                ? '[图片]'
-                : m.msgType === 'AUDIO'
-                  ? '[语音]'
-                  : m.msgType === 'VIDEO'
-                    ? `[视频] ${m.content}`
-                    : m.msgType === 'FILE'
-                      ? `[文件] ${m.content}`
-                      : m.content.slice(0, 300),
-          createdAt: m.createdAt
-        }))
-      };
-      const ok = get().sendChatMessage(bundleTitle, {
-        conversationId: targetConvId,
-        msgType: 'FORWARD_BUNDLE',
-        extra: JSON.stringify(meta)
-      });
-      if (ok) {
-        get().exitMultiSelect();
-        get().pushToast(`已合并转发 ${picked.length} 条消息`, 'success');
-      }
-      return ok;
-    },
-
-    triggerAiSummary: async (mode, opts) => {
-      const convId = get().activeConvId;
-      if (!convId) return;
-      set({ summarizing: true });
-      try {
-        await apiRequest<string>('/api/agent/summarize', get().token, {
-          method: 'POST',
-          body: JSON.stringify({
-            conversationId: convId,
-            mode,
-            afterSeq: opts?.afterSeq ?? null,
-            msgIds: opts?.msgIds ?? null
-          })
-        });
-        if (mode === 'UNREAD') {
-          set({ unreadDigestBanner: null });
-          get().pushToast('AI 正在为你省流总结未读消息...', 'success');
-        } else {
-          get().exitMultiSelect();
-          get().pushToast('已将选中消息交给 AI 提炼纪要...', 'success');
-        }
-      } catch (e: any) {
-        get().pushToast(e.message || '触发 AI 总结失败', 'error');
-      } finally {
-        set({ summarizing: false });
-      }
     },
 
     cancelAgentTask: (taskId, convId) => {
@@ -4187,40 +2834,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           }
         })
       );
-    },
-
-    loadAgentMetrics: async () => {
-      const { activeConvId, token } = get();
-      if (!activeConvId || !token) return;
-      try {
-        const metrics = await apiRequest<AgentMetrics>(
-          `/api/agent/metrics?conversationId=${encodeURIComponent(activeConvId)}`,
-          token
-        );
-        set({ metrics });
-      } catch (e) {
-        console.error('加载观测数据失败:', e);
-      }
-    },
-
-    searchConversationHistory: async (keyword) => {
-      const { activeConvId, token } = get();
-      if (!activeConvId || !keyword.trim()) {
-        set({ searchResults: [] });
-        return;
-      }
-      set({ searchLoading: true });
-      try {
-        const list = await apiRequest<ChatMessage[]>(
-          `/api/messages/search?conversationId=${encodeURIComponent(activeConvId)}&keyword=${encodeURIComponent(keyword.trim())}&limit=30`,
-          token
-        );
-        set({ searchResults: list });
-      } catch (e: any) {
-        get().pushToast('搜索历史失败：' + e.message, 'error');
-      } finally {
-        set({ searchLoading: false });
-      }
     }
   };
 });
@@ -4500,7 +3113,7 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       if (isTauriRuntime()) {
         void listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-in', (sig) => {
           if (!sig?.signalType) return;
-          rtcSignalListeners.forEach((fn) => fn(sig));
+          emitRtcSignal(sig);
         });
         void listenDesktopEvent<'light' | 'dark'>('pulseim:theme-change', (nextTheme) => {
           if (nextTheme === 'light' || nextTheme === 'dark') {

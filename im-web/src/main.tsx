@@ -3,6 +3,7 @@ import '../design/tokens.css';
 import './styles/shadcn.css';
 import './style.css';
 import './styles/scheme-a.css';
+import './styles/scheme-c.css';
 
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

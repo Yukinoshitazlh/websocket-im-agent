@@ -14,37 +14,19 @@ import {
 } from 'react';
 import {
   ArrowDown,
-  ArrowLeft,
-  ArrowUp,
   AtSign,
   Bell,
-  ChevronDown,
-  FileText,
   Forward,
-  Lock,
-  LockOpen,
-  MoreHorizontal,
-  Paperclip,
-  Phone,
-  Pin,
-  Send,
-  Smile,
   Sparkles,
   Upload,
-  Users,
-  Video,
   X
 } from 'lucide-react';
 import {
   BackdropToneProvider,
-  Banner,
-  GlassBadge,
   GlassButton,
   GlassIconButton,
-  GlassMenu,
   GlassProvider,
   GlassSurface,
-  Kbd,
   MaterialView,
   Text,
   Tooltip,
@@ -61,41 +43,45 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   registerRtcSignalListener,
   selectActiveConversation,
   useChatStore
 } from './stores/chat';
-import type { ChatMessage, Conversation, RtcSignalPayload } from './types/im';
-import { formatDateDivider, formatFileSize } from './utils/format';
+import type { ChatMessage, Conversation, RtcSignalPayload, UserProfile } from './types/im';
+import {
+  extractDroppedFiles,
+  hasDraggedFiles,
+  isImageFileCandidate,
+  type PendingFile
+} from './utils/fileDrop';
+import { formatDateDivider } from './utils/format';
 import {
   emitDesktopEvent,
   focusDesktopWindow,
   isTauriRuntime,
   listenDesktopEvent,
+  listenDesktopWindowMaximized,
   openDesktopChatPopout,
   openDesktopRtcWindow,
   resolveAssetUrl,
   setDesktopMainWindowMode,
-  syncDesktopUnreadCount
+  syncDesktopUnreadCount,
+  toggleMaximizeDesktopWindow
 } from './utils/runtime';
 import { AuthView } from './components/AuthView';
-import { DesktopTitlebar } from './components/DesktopTitlebar';
+import { ChatComposer, type MentionOption } from './components/ChatComposer';
+import { ChatStageHeader } from './components/ChatStageHeader';
+import { ContactDetailStage } from './components/ContactDetailStage';
 import type { FloatingWindowItem } from './components/FloatingPopoutManager';
 import { NavRail } from './components/NavRail';
-import { PearlGlassDock } from './components/PearlGlassDock';
 import { openCallPopupWindow, RtcCallModal, type OutgoingCallRequest } from './components/RtcCallModal';
 import { SidebarRail, type PopoutDropPosition } from './components/SidebarRail';
 import { MessageItem } from './components/MessageItem';
 import { AgentStreamCard } from './components/AgentStreamCard';
 import { ApprovalCard } from './components/ApprovalCard';
-import type { DrawerTab } from './components/InspectorDrawer';
-import { StealthHeaderBanner } from './components/StealthHeaderBanner';
-import { UserAvatar } from './components/UserAvatar';
-import { VoiceRecorderButton } from './components/VoiceRecorderButton';
+import { InspectorDrawer, type DrawerTab } from './components/InspectorDrawer';
+import { WindowControls } from './components/WindowControls';
 
 // 路由/弹窗级代码分割：按需懒加载重型业务面板与弹窗，大幅降低首屏 JS 体积与解析耗时
 const DevicesModal = lazy(() => import('./components/DevicesModal').then((m) => ({ default: m.DevicesModal })));
@@ -103,7 +89,6 @@ const FloatingPopoutManager = lazy(() =>
   import('./components/FloatingPopoutManager').then((m) => ({ default: m.FloatingPopoutManager }))
 );
 const ContactsPanel = lazy(() => import('./components/ContactsPanel').then((m) => ({ default: m.ContactsPanel })));
-const InspectorDrawer = lazy(() => import('./components/InspectorDrawer').then((m) => ({ default: m.InspectorDrawer })));
 const GroupModal = lazy(() => import('./components/GroupModal').then((m) => ({ default: m.GroupModal })));
 const ReadDetailModal = lazy(() => import('./components/ReadDetailModal').then((m) => ({ default: m.ReadDetailModal })));
 const ForwardModal = lazy(() => import('./components/ForwardModal').then((m) => ({ default: m.ForwardModal })));
@@ -112,31 +97,6 @@ const BundleViewerModal = lazy(() =>
 );
 const ProfileModal = lazy(() => import('./components/ProfileModal').then((m) => ({ default: m.ProfileModal })));
 const PresenceModal = lazy(() => import('./components/PresenceModal').then((m) => ({ default: m.PresenceModal })));
-
-interface MentionOption {
-  id: string;
-  label: string;
-  insertText: string;
-  sub: string;
-  isAi?: boolean;
-  isAll?: boolean;
-  online?: boolean;
-}
-
-interface PendingFile {
-  id: string;
-  file: File;
-  isImage: boolean;
-  previewUrl?: string;
-}
-
-const PICKER_EMOJIS = [
-  '😀', '😂', '🤣', '😅', '😊', '😍', '🥰', '😎',
-  '🤔', '😮', '😭', '😡', '🥳', '🤯', '😴', '🫡',
-  '👍', '👎', '👌', '👏', '🙏', '🤝', '💪', '🎉',
-  '🔥', '✨', '❤️', '💯', '🚀', '📌', '✅', '❌',
-  '⚡', '💡', '📅', '📝', '💻', '🐛', '☕', '🧋'
-];
 
 const ZH_GLASS_STRINGS: Partial<GlassStrings> = {
   close: '关闭',
@@ -152,57 +112,11 @@ const ZH_GLASS_STRINGS: Partial<GlassStrings> = {
   moreToolbarItems: '更多工具项'
 };
 
-function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
-  if (!dt) return false;
-  if (dt.types && Array.from(dt.types).includes('Files')) return true;
-  return Boolean(dt.files && dt.files.length > 0);
-}
-
-function isImageFileCandidate(file: File): boolean {
-  if (file.type && file.type.startsWith('image/')) return true;
-  return /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i.test(file.name || '');
-}
-
-function extractDroppedFiles(dt: DataTransfer | null | undefined): {
-  files: File[];
-  skippedDirectories: number;
-} {
-  if (!dt) return { files: [], skippedDirectories: 0 };
-  const files: File[] = [];
-  let skippedDirectories = 0;
-
-  if (dt.items && dt.items.length > 0) {
-    for (const item of Array.from(dt.items)) {
-      if (item.kind !== 'file') continue;
-      const entry =
-        typeof (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null })
-          .webkitGetAsEntry === 'function'
-          ? (item as DataTransferItem & { webkitGetAsEntry: () => { isDirectory?: boolean } | null }).webkitGetAsEntry()
-          : null;
-      if (entry?.isDirectory) {
-        skippedDirectories++;
-        continue;
-      }
-      const f = item.getAsFile();
-      if (f) files.push(f);
-    }
-    if (files.length > 0 || skippedDirectories > 0) {
-      return { files, skippedDirectories };
-    }
-  }
-
-  if (dt.files && dt.files.length > 0) {
-    for (const f of Array.from(dt.files)) {
-      files.push(f);
-    }
-  }
-  return { files, skippedDirectories };
-}
-
 function WorkbenchShell() {
   const token = useChatStore((s) => s.token);
   const currentUser = useChatStore((s) => s.currentUser);
   const conversations = useChatStore((s) => s.conversations);
+  const friends = useChatStore((s) => s.friends);
   const friendRequests = useChatStore((s) => s.friendRequests);
   const navTab = useChatStore((s) => s.navTab);
   const activeConvId = useChatStore((s) => s.activeConvId);
@@ -236,8 +150,6 @@ function WorkbenchShell() {
   const agentStreams = useChatStore((s) => s.agentStreams);
   const approvalCards = useChatStore((s) => s.approvalCards);
   const e2eeEnabledConvs = useChatStore((s) => s.e2eeEnabledConvs);
-  const myE2eeFingerprint = useChatStore((s) => s.myE2eeFingerprint);
-  const peerE2eeKeys = useChatStore((s) => s.peerE2eeKeys);
   const uploadProgress = useChatStore((s) => s.uploadProgress);
 
   const activeStreamsList = useMemo(
@@ -282,8 +194,8 @@ function WorkbenchShell() {
   const sendFileMessage = useChatStore((s) => s.sendFileMessage);
   const sendAudioMessage = useChatStore((s) => s.sendAudioMessage);
   const retryOutboxMessage = useChatStore((s) => s.retryOutboxMessage);
-  const toggleConvE2ee = useChatStore((s) => s.toggleConvE2ee);
   const selectConversation = useChatStore((s) => s.selectConversation);
+  const startDirect = useChatStore((s) => s.startDirect);
   const cancelAgentTask = useChatStore((s) => s.cancelAgentTask);
   const submitApproval = useChatStore((s) => s.submitApproval);
   const setDraftStore = useChatStore((s) => s.setDraft);
@@ -389,25 +301,55 @@ function WorkbenchShell() {
   );
 
   const [contactsMounted, setContactsMounted] = useState(() => navTab === 'contacts');
+  const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
+  const [isDesktopMaximized, setIsDesktopMaximized] = useState(false);
 
   useEffect(() => {
     if (navTab === 'contacts') {
       setContactsMounted(true);
+      setShowInspector(false);
     }
   }, [navTab]);
+
+  const selectedContact = useMemo<UserProfile | null>(() => {
+    if (friends.length === 0) return null;
+    if (selectedContactId) {
+      const found = friends.find((f) => String(f.id) === String(selectedContactId));
+      if (found) return found;
+    }
+    return friends[0];
+  }, [friends, selectedContactId]);
 
   const isDesktop = isTauriRuntime();
   const isLoggedIn = Boolean(token && currentUser);
   const prevLoggedInRef = useRef<boolean | null>(null);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenDesktopWindowMaximized((next) => {
+      if (active) setIsDesktopMaximized(next);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isDesktop]);
+
   useLayoutEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.toggle('is-auth-transparent-window', isDesktop && !isLoggedIn);
+      document.documentElement.classList.toggle('is-desktop-glass-window', isDesktop && isLoggedIn);
     }
     if (!isDesktop) return;
     if (prevLoggedInRef.current === isLoggedIn) return;
     prevLoggedInRef.current = isLoggedIn;
     if (isLoggedIn) {
-      void setDesktopMainWindowMode('workbench', { width: 1240, height: 820, recenter: true });
+      void setDesktopMainWindowMode('workbench', { width: 1260, height: 820, recenter: true });
     } else {
       void setDesktopMainWindowMode('auth', { width: 368, height: 508, recenter: true });
     }
@@ -417,6 +359,7 @@ function WorkbenchShell() {
     if (!token) {
       setFloatingWindows([]);
       setContactsMounted(false);
+      setSelectedContactId(null);
     }
   }, [token]);
 
@@ -437,25 +380,21 @@ function WorkbenchShell() {
     void syncDesktopUnreadCount(convUnread + reqUnread);
   }, [token, conversations, friendRequests]);
 
-  // 还原 v2.3 Vue <Transition name="drawer"> 的平滑弹出与收起生命周期
+  // 第 4 模块平滑弹出与收起生命周期（使用 16ms 定时触发，避免双层 rAF 在低帧率/后台被节流导致停留在初始宽）
   useEffect(() => {
     if (showInspector) {
       setInspectorMounted(true);
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          setInspectorVisible(true);
-        });
-      });
+      const timer = window.setTimeout(() => {
+        setInspectorVisible(true);
+      }, 16);
       return () => {
-        cancelAnimationFrame(raf1);
-        cancelAnimationFrame(raf2);
+        window.clearTimeout(timer);
       };
     }
     setInspectorVisible(false);
     const timer = window.setTimeout(() => {
       setInspectorMounted(false);
-    }, 340);
+    }, 300);
     return () => window.clearTimeout(timer);
   }, [showInspector]);
 
@@ -593,9 +532,48 @@ function WorkbenchShell() {
     },
     []
   );
-  const [pinsOpen, setPinsOpen] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
+  const [sendModeOpen, setSendModeOpen] = useState(false);
+  const [sendKeyMode, setSendKeyMode] = useState<'enter' | 'ctrlEnter'>(() => {
+    try {
+      return localStorage.getItem('pulseim_send_key_mode') === 'ctrlEnter' ? 'ctrlEnter' : 'enter';
+    } catch {
+      return 'enter';
+    }
+  });
+
+  const updateSendKeyMode = useCallback((mode: 'enter' | 'ctrlEnter') => {
+    setSendKeyMode(mode);
+    setSendModeOpen(false);
+    try {
+      localStorage.setItem('pulseim_send_key_mode', mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleStartCallForFriend = useCallback(
+    async (friend: UserProfile, callType: 'AUDIO' | 'VIDEO') => {
+      const existing = useChatStore
+        .getState()
+        .conversations.find((c) => c.type === 1 && String(c.peerUserId) === String(friend.id));
+      let convId = existing?.id || null;
+      if (!convId) {
+        await startDirect(friend.id);
+        convId = useChatStore.getState().activeConvId;
+      }
+      if (!convId) return;
+      startRtcCall({
+        conversationId: convId,
+        peerUserId: friend.id,
+        peerNickname: friend.nickname,
+        peerAvatar: friend.avatar || undefined,
+        callType
+      });
+    },
+    [startDirect, startRtcCall]
+  );
 
   const [draft, setDraft] = useState('');
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
@@ -608,9 +586,6 @@ function WorkbenchShell() {
   const [dragActive, setDragActive] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [scrolledUpFar, setScrolledUpFar] = useState(false);
-  const [isWrappedMultiline, setIsWrappedMultiline] = useState(false);
-  const [voiceRecording, setVoiceRecording] = useState(false);
-  const [recordingLockedExpanded, setRecordingLockedExpanded] = useState<boolean | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const msgViewportRef = useRef<HTMLDivElement | null>(null);
@@ -621,10 +596,11 @@ function WorkbenchShell() {
   const bottomVeilRef = useRef<HTMLDivElement | null>(null);
   const jumpOrbWrapRef = useRef<HTMLDivElement | null>(null);
   const topHeightRef = useRef(60);
-  const dockHeightRef = useRef(48);
+  const dockHeightRef = useRef(152);
   const atBottomRef = useRef(atBottom);
   atBottomRef.current = atBottom;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const dragDepthRef = useRef(0);
   const prevConvIdRef = useRef<string | null>(null);
@@ -772,7 +748,6 @@ function WorkbenchShell() {
     clearPendingFiles();
     setPendingAtIds([]);
     setMentionOpen(false);
-    setPinsOpen(false);
     setEmojiOpen(false);
     setAiMenuOpen(false);
     setAtBottom(true);
@@ -811,38 +786,17 @@ function WorkbenchShell() {
 
   const canSendComposer = draft.trim().length > 0 || pendingFiles.length > 0;
   const hasComposerExtras = Boolean(replyTarget || pendingFiles.length > 0 || uploadProgress);
-  const naturalComposerExpanded = hasComposerExtras || isWrappedMultiline || draft.includes('\n');
-  const isComposerExpanded =
-    voiceRecording && recordingLockedExpanded !== null
-      ? recordingLockedExpanded
-      : naturalComposerExpanded;
 
-  const handleVoiceRecordingChange = useCallback(
-    (recording: boolean) => {
-      setVoiceRecording(recording);
-      setRecordingLockedExpanded(recording ? naturalComposerExpanded : null);
-    },
-    [naturalComposerExpanded]
-  );
-
-  // 单 <textarea> 实例自适应高度 + 滞后防抖多行判定（单行分体 ↔ 多行一体液态融合）
+  // 卡片式大输入框自适应高度（基础舒适编辑高 54px，长文自动延展至 164px）
   useLayoutEffect(() => {
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = '0px';
-    const nextH = Math.max(24, Math.min(168, ta.scrollHeight));
+    const nextH = Math.max(54, Math.min(164, ta.scrollHeight));
     ta.style.height = `${nextH}px`;
-    if (voiceRecording) return;
-    setIsWrappedMultiline((prev) => {
-      if (draft.includes('\n')) return true;
-      if (!draft) return false;
-      if (ta.scrollHeight > 34) return true;
-      if (prev && ta.scrollHeight <= 28 && draft.length < 24) return false;
-      return prev;
-    });
-  }, [draft, activeConvId, voiceRecording, hasComposerExtras]);
+  }, [draft, activeConvId, hasComposerExtras]);
 
-  // 宽度变化时静默重新拟合 textarea 高度（不改动多行锁定态，杜绝展开回弹抖动）
+  // 宽度变化时静默重新拟合 textarea 高度
   useEffect(() => {
     const ta = textareaRef.current;
     if (!ta || typeof ResizeObserver === 'undefined') return;
@@ -856,7 +810,7 @@ function WorkbenchShell() {
       rafId = requestAnimationFrame(() => {
         if (!textareaRef.current) return;
         textareaRef.current.style.height = '0px';
-        const nextH = Math.max(24, Math.min(168, textareaRef.current.scrollHeight));
+        const nextH = Math.max(54, Math.min(164, textareaRef.current.scrollHeight));
         textareaRef.current.style.height = `${nextH}px`;
       });
     });
@@ -1054,7 +1008,6 @@ function WorkbenchShell() {
   const jumpToSeq = useCallback(
     async (seq: number) => {
       if (!seq || seq <= 0) return;
-      setPinsOpen(false);
       for (let i = 0; i < 3; i++) {
         const exists = useChatStore.getState().messages.some((m) => m.seq === seq);
         if (exists || !useChatStore.getState().hasMoreHistory) break;
@@ -1275,9 +1228,14 @@ function WorkbenchShell() {
         return;
       }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      void handleSend(false);
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      if (sendKeyMode === 'enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        void handleSend(false);
+      } else if (sendKeyMode === 'ctrlEnter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        void handleSend(false);
+      }
     }
   };
 
@@ -1455,25 +1413,28 @@ function WorkbenchShell() {
     void triggerAiSummary('SELECTED', { msgIds: selectedMsgIds });
   };
 
+  const handleQuickActionRef = useRef(handleQuickAction);
+  handleQuickActionRef.current = handleQuickAction;
+
   const aiQuickMenuItems = useMemo<GlassMenuItem[]>(
     () => [
       {
         key: 'sum',
         label: '总结最近聊天',
         icon: <Sparkles size={14} />,
-        onSelect: () => handleQuickAction('@AI 总结一下大家最近聊了什么', true)
+        onSelect: () => handleQuickActionRef.current('@AI 总结一下大家最近聊了什么', true)
       },
       {
         key: 'remind',
         label: '创建定时群提醒',
         icon: <Bell size={14} />,
-        onSelect: () => handleQuickAction('@AI 15秒后提醒大家代码评审', true)
+        onSelect: () => handleQuickActionRef.current('@AI 15秒后提醒大家代码评审', true)
       },
       {
         key: 'ask',
         label: '向 @AI 自由提问',
         icon: <AtSign size={14} />,
-        onSelect: () => handleQuickAction('@AI ', false)
+        onSelect: () => handleQuickActionRef.current('@AI ', false)
       }
     ],
     []
@@ -1496,34 +1457,29 @@ function WorkbenchShell() {
       activeConversation.peerUserId &&
       e2eeEnabledConvs[activeConversation.id]
   );
-  const activePeerE2eeKey =
-    activeConversation?.type === 1 && activeConversation.peerUserId
-      ? peerE2eeKeys[activeConversation.peerUserId]
-      : null;
+
+  const showContactsStage = navTab === 'contacts';
+  const showFourthModule = inspectorMounted && navTab === 'chats' && Boolean(activeConversation);
+  const windowControlsOnChatHeader = !(showFourthModule && inspectorVisible);
 
   return (
     <>
-      {/* 已登录工作台保持流体背景与桌面顶栏；未登录态使用紧凑高透原生登录窗（零外框、零双顶栏） */}
-      {isLoggedIn ? (
-        <>
-          <div className="liquid-bg" aria-hidden="true">
-            <div className="blob b1" />
-            <div className="blob b2" />
-            <div className="blob b3" />
-            <div className="blob b4" />
-            <div className="grain" />
-          </div>
-          <DesktopTitlebar loggedIn />
-        </>
+      {/* Web 端渲染冰川大气底衬，Tauri 桌面端完全透出原生亚克力/壁纸毛玻璃 */}
+      {isLoggedIn && !isDesktop ? (
+        <div className="liquid-bg" aria-hidden="true">
+          <div className="blob b1" />
+          <div className="blob b2" />
+        </div>
       ) : null}
 
       {!token || !currentUser ? (
         <AuthView />
       ) : (
         <div
-          className={`workbench${navTab === 'chats' && Boolean(activeConvId) ? ' mobile-in-chat' : ''}${
-            isDesktop ? ' has-desktop-titlebar' : ''
+          className={`workbench sc-glass-chassis${navTab === 'chats' && Boolean(activeConvId) ? ' mobile-in-chat' : ''}${
+            isDesktopMaximized ? ' is-maximized' : ''
           }`}
+          data-tauri-drag-region
         >
           <NavRail onOpenDevicesModal={() => setShowDevicesModal(true)} />
           <div className="nav-panel-slot">
@@ -1541,394 +1497,118 @@ function WorkbenchShell() {
                 aria-hidden={navTab !== 'contacts'}
               >
                 <Suspense fallback={null}>
-                  <ContactsPanel />
+                  <ContactsPanel
+                    selectedFriendId={selectedContact?.id ?? null}
+                    onSelectFriend={(f) => setSelectedContactId(f.id)}
+                  />
                 </Suspense>
               </div>
             ) : null}
           </div>
 
-          {/* 主聊天工作区（iOS 磨砂玻璃内容层 + 浮层液态玻璃控件） */}
+          {/* 主工作舞台（模块 3）：通讯录模式显示极简好友资料卡，消息模式显示聊天舞台 */}
           <MaterialView
             thickness="regular"
-            radius={24}
+            radius={20}
             className="pane-surface chat-stage"
             role="main"
-            onDragEnter={onDragEnter}
-            onDragLeave={onDragLeave}
-            onDragOver={onDragOver}
-            onDrop={onDrop}
+            onDragEnter={showContactsStage ? undefined : onDragEnter}
+            onDragLeave={showContactsStage ? undefined : onDragLeave}
+            onDragOver={showContactsStage ? undefined : onDragOver}
+            onDrop={showContactsStage ? undefined : onDrop}
           >
-            {dragActive ? (
-              <div className="drop-overlay">
-                <div className="drop-box">
-                  <Upload size={34} className="drop-icon" />
-                  <div>
-                    {activeConversation
-                      ? '释放文件到聊天框即可发送'
-                      : '请先在左侧选择一个会话'}
-                  </div>
-                  <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
-                    {activeConversation
-                      ? '支持拖拽桌面图片、音频、视频与大文档（最大 100MB，按 Enter 立即发送）'
-                      : '选中任意好友或群聊后即可拖拽本地文件发送'}
-                  </Text>
-                </div>
-              </div>
-            ) : null}
-
-            {/* 顶栏 + 置顶栏 + 提醒条：实时毛玻璃穿底浮层（消息上滑穿过顶栏时渐进模糊过渡） */}
-            {activeConversation ? (
-              <div className="chat-top-overlay">
-                <div ref={topOverlayRef} className="chat-top-overlay-content">
-                  <header className="chat-header">
-                  <div key={activeConversation.id} className="header-left chat-header-enter">
-                    <span className="mobile-back-btn">
-                      <GlassIconButton
-                        aria-label="返回会话列表"
-                        variant="glass"
-                        controlSize="small"
-                        onClick={() => {
-                          setActiveConvId(null);
-                          setShowInspector(false);
-                        }}
-                      >
-                        <ArrowLeft size={18} />
-                      </GlassIconButton>
-                    </span>
-
-                    {activeConversation.type === 1 && activeConversation.peerUserId ? (
-                      <button
-                        type="button"
-                        className="peer-title-btn"
-                        title="点击查看对方资料名片"
-                        onClick={() => void openProfile(activeConversation.peerUserId!)}
-                      >
-                        <UserAvatar
-                          name={activeConversation.title}
-                          src={activeConversation.peerAvatar}
-                          online={Boolean(activeConversation.peerOnline)}
-                          size="xs"
-                          clickable
-                        />
-                        <span className="conv-heading">{activeConversation.title}</span>
-                      </button>
-                    ) : (
-                      <h2 className="conv-heading">
-                        {activeConversation.groupRemark || activeConversation.title}
-                      </h2>
-                    )}
-
-                    {activeConversation.type === 1 ? (
-                      <span className={`presence-pill${activeConversation.peerOnline ? ' online' : ''}`}>
-                        <span className="dot" />
-                        <span>{activeConversation.peerOnline ? '在线' : '离线'}</span>
-                      </span>
-                    ) : null}
-
-                    {activeConversation.type === 1 && activeConversation.peerStatusText ? (
-                      <span className="peer-status-pill">
-                        {activeConversation.peerStatusEmoji} {activeConversation.peerStatusText}
-                      </span>
-                    ) : null}
-
-                    {typingHint ? (
-                      <span className="typing-pill">
-                        <span className="typing-dots">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                        <span>{typingHint}</span>
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="header-right">
-                    <StealthHeaderBanner
-                      visible={isStealthNow}
-                      hasUnread={hasUnreadForStealth}
-                      onMarkRead={() => void markConvAsReadManual(activeConversation.id)}
-                      onAdjustStealth={() => setShowPresenceModal(true)}
-                    />
-
-                    {syncNotice && (demoMode || syncNotice.includes('补齐')) ? (
-                      <GlassBadge tone="neutral">{syncNotice}</GlassBadge>
-                    ) : null}
-
-                    {/* 顶栏右侧通透液态玻璃悬浮胶囊（支持悬停跟手 + 可拖拽滑动折射透镜） */}
-                    <PearlGlassDock
-                      refraction={24}
-                      lensRefraction={32}
-                      className="header-dock-pill"
-                      syncKey={`${activeConversation.id}-${showInspector && currentDrawerTab === 'info' ? 'info' : 'none'}-${activeMembers.length}-${isE2eeActive ? 'e2ee' : 'std'}`}
-                      aria-label={activeConversation.type === 2 ? '群聊快捷操作' : '会话快捷操作'}
-                    >
-                      {activeConversation.type === 1 && activeConversation.peerUserId ? (
-                        <>
-                          {isE2eeActive ? (
-                            <Popover>
-                              <Tooltip content="端到端加密已开启（点击核对双方指纹或关闭）">
-                                <PopoverTrigger asChild>
-                                  <button
-                                    type="button"
-                                    data-dock-item
-                                    className="pearl-dock-icon-btn active"
-                                    aria-label="端到端加密已开启，核对指纹或关闭"
-                                  >
-                                    <Lock size={15} />
-                                  </button>
-                                </PopoverTrigger>
-                              </Tooltip>
-                              <PopoverContent align="end" sideOffset={10} className="e2ee-verify-popover">
-                                <div className="e2ee-verify-title">
-                                  <Lock size={14} /> 端到端私密加密已生效
-                                </div>
-                                <div className="e2ee-verify-desc">
-                                  消息在双方设备本地采用 ECDH-P256 + AES-256-GCM 加密，服务端与 AI 均不可见。请线下核对双方安全指纹以防中间人篡改：
-                                </div>
-                                <div className="e2ee-fp-row">
-                                  <span className="e2ee-fp-label">本机指纹</span>
-                                  <code className="e2ee-fp-code">{myE2eeFingerprint || '初始化中...'}</code>
-                                </div>
-                                <div className="e2ee-fp-row">
-                                  <span className="e2ee-fp-label">对方指纹</span>
-                                  <code className="e2ee-fp-code">
-                                    {peerE2eeKeys[activeConversation.peerUserId]?.fingerprint || '待获取'}
-                                  </code>
-                                </div>
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="e2ee-disable-btn"
-                                  onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
-                                >
-                                  关闭本会话端到端加密
-                                </Button>
-                              </PopoverContent>
-                            </Popover>
-                          ) : (
-                            <Tooltip content="开启单聊端到端私密加密（仅双方设备可解密）">
-                              <button
-                                type="button"
-                                data-dock-item
-                                className="pearl-dock-icon-btn"
-                                aria-label="开启端到端加密"
-                                onClick={() => void toggleConvE2ee(activeConversation.id, activeConversation.peerUserId!)}
-                              >
-                                <LockOpen size={15} />
-                              </button>
-                            </Tooltip>
-                          )}
-                          <Tooltip content="发起 1v1 语音通话">
-                            <button
-                              type="button"
-                              data-dock-item
-                              className="pearl-dock-icon-btn"
-                              aria-label="发起语音通话"
-                              onClick={() =>
-                                startRtcCall({
-                                  conversationId: activeConversation.id,
-                                  peerUserId: activeConversation.peerUserId!,
-                                  peerNickname: activeConversation.title,
-                                  peerAvatar: activeConversation.peerAvatar || undefined,
-                                  callType: 'AUDIO'
-                                })
-                              }
-                            >
-                              <Phone size={15} />
-                            </button>
-                          </Tooltip>
-                          <Tooltip content="发起 1v1 视频通话 / 共享屏幕（独立窗口）">
-                            <button
-                              type="button"
-                              data-dock-item
-                              className="pearl-dock-icon-btn"
-                              aria-label="发起视频通话"
-                              onClick={() =>
-                                startRtcCall({
-                                  conversationId: activeConversation.id,
-                                  peerUserId: activeConversation.peerUserId!,
-                                  peerNickname: activeConversation.title,
-                                  peerAvatar: activeConversation.peerAvatar || undefined,
-                                  callType: 'VIDEO'
-                                })
-                              }
-                            >
-                              <Video size={16} />
-                            </button>
-                          </Tooltip>
-                        </>
-                      ) : null}
-
-                      {activeConversation.type === 2 ? (
-                        <Tooltip content="查看群成员与群聊信息">
-                          <button
-                            type="button"
-                            data-dock-item
-                            className="pearl-dock-item pearl-dock-compact"
-                            aria-label={`群成员 ${activeMembers.length || activeConversation.memberCount || 2} 人`}
-                            onClick={() => toggleDrawerTab('info')}
-                          >
-                            <Users size={13} />
-                            <span className="tabular">{activeMembers.length || activeConversation.memberCount || 2}</span>
-                          </button>
-                        </Tooltip>
-                      ) : null}
-
-                      <span className="header-more-wrap">
-                        <Tooltip content={activeConversation.type === 2 ? '群聊信息' : '聊天信息'}>
-                          <button
-                            type="button"
-                            data-dock-item
-                            data-active={showInspector && currentDrawerTab === 'info' ? 'true' : undefined}
-                            className="pearl-dock-icon-btn"
-                            aria-label={activeConversation.type === 2 ? '群聊信息' : '聊天信息'}
-                            onClick={() => toggleDrawerTab('info')}
-                          >
-                            <MoreHorizontal size={17} />
-                          </button>
-                        </Tooltip>
-                        {activeConversation.type === 2 && (activeConversation.pendingJoinRequestCount || 0) > 0 ? (
-                          <span className="header-more-dot" />
-                        ) : null}
-                      </span>
-                    </PearlGlassDock>
-                  </div>
-                </header>
-
-                {/* 飞书式群置顶公告栏 */}
-                {latestPin ? (
-                  <div className="pin-banner">
-                    <button type="button" className="pin-main" onClick={() => void jumpToSeq(latestPin.seq)}>
-                      <Pin size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
-                      <Badge variant="primary">置顶</Badge>
-                      <strong style={{ flexShrink: 0, fontSize: 12, fontWeight: 600 }}>
-                        {latestPin.senderNickname}:
-                      </strong>
-                      <span className="pin-text">{latestPin.preview}</span>
-                    </button>
-
-                    <div className="pin-actions">
-                      {activePins.length > 1 ? (
-                        <Popover open={pinsOpen} onOpenChange={setPinsOpen}>
-                          <PopoverTrigger asChild>
-                            <Button variant="outline" size="sm">
-                              全部 {activePins.length} 条
-                            </Button>
-                          </PopoverTrigger>
-                          <PopoverContent align="end" className="w-[300px] p-2">
-                            <div className="px-2 py-1 text-[12px] font-semibold text-muted-foreground">
-                              全部 {activePins.length} 条置顶消息
-                            </div>
-                            <div className="mt-1 flex max-h-[260px] flex-col gap-1 overflow-y-auto">
-                              {activePins.map((p) => (
-                                <div
-                                  key={p.msgId}
-                                  className="flex items-center gap-2 rounded-[10px] px-2 py-1.5 transition-colors hover:bg-secondary"
-                                >
-                                  <button
-                                    type="button"
-                                    className="min-w-0 flex-1 cursor-pointer text-left"
-                                    onClick={() => {
-                                      setPinsOpen(false);
-                                      void jumpToSeq(p.seq);
-                                    }}
-                                  >
-                                    <div className="truncate text-[12px] font-semibold text-foreground">
-                                      {p.senderNickname}
-                                    </div>
-                                    <div className="truncate text-[12px] text-muted-foreground">{p.preview}</div>
-                                  </button>
-                                  <Button
-                                    variant="ghost"
-                                    size="iconSm"
-                                    aria-label="取消置顶"
-                                    onClick={() => void unpinMessage(p.msgId)}
-                                  >
-                                    <X size={13} />
-                                  </Button>
-                                </div>
-                              ))}
-                            </div>
-                          </PopoverContent>
-                        </Popover>
-                      ) : null}
-
-                      <Tooltip content="取消置顶">
-                        <Button
-                          variant="ghost"
-                          size="iconSm"
-                          aria-label="取消置顶"
-                          onClick={() => void unpinMessage(latestPin.msgId)}
-                        >
-                          <X size={13} />
-                        </Button>
-                      </Tooltip>
+            {showContactsStage ? (
+              <ContactDetailStage
+                friend={selectedContact}
+                onStartCall={handleStartCallForFriend}
+                onCleared={() => setSelectedContactId(null)}
+              />
+            ) : (
+              <>
+                {dragActive ? (
+                  <div className="drop-overlay">
+                    <div className="drop-box">
+                      <Upload size={34} className="drop-icon" />
+                      <div>
+                        {activeConversation
+                          ? '释放文件到聊天框即可发送'
+                          : '请先在左侧选择一个会话'}
+                      </div>
+                      <Text variant="footnote" tone="secondary" style={{ margin: 0 }}>
+                        {activeConversation
+                          ? '支持拖拽桌面图片、音频、视频与大文档（最大 100MB，按 Enter 立即发送）'
+                          : '选中任意好友或群聊后即可拖拽本地文件发送'}
+                      </Text>
                     </div>
                   </div>
                 ) : null}
 
-                {/* 悬浮提醒横幅区（AI 未读省流 / @我定位） */}
-                {(unreadDigestBanner && unreadDigestBanner.conversationId === activeConvId) ||
-                mentionJumpSeq ? (
-                  <div className="stage-banners">
-                    {unreadDigestBanner && unreadDigestBanner.conversationId === activeConvId ? (
-                      <Banner
-                        title={`有 ${unreadDigestBanner.count} 条未读消息`}
-                        message="让 AI 3 秒帮你省流总结重点"
-                        icon={<Sparkles size={15} />}
-                        tone="success"
-                        action={{
-                          label: summarizing ? '提炼中...' : '一键省流',
-                          onSelect: () =>
-                            void triggerAiSummary('UNREAD', { afterSeq: unreadDigestBanner.afterSeq })
-                        }}
-                        onDismiss={() => setUnreadDigestBanner(null)}
-                      />
-                    ) : null}
-
-                    {mentionJumpSeq ? (
-                      <Banner
-                        title="有人 @ 了你"
-                        icon={<AtSign size={15} />}
-                        tone="warning"
-                        action={{
-                          label: '定位原消息',
-                          onSelect: () => void jumpToSeq(mentionJumpSeq)
-                        }}
-                      />
-                    ) : null}
-                  </div>
+                {/* 顶栏 + 置顶栏 + 提醒条 */}
+                {activeConversation ? (
+                  <ChatStageHeader
+                    topOverlayRef={topOverlayRef}
+                    activeConversation={activeConversation}
+                    activeConvId={activeConvId}
+                    activeMembers={activeMembers}
+                    activePins={activePins}
+                    latestPin={latestPin}
+                    typingHint={typingHint}
+                    syncNotice={syncNotice}
+                    demoMode={demoMode}
+                    isStealthNow={isStealthNow}
+                    hasUnreadForStealth={hasUnreadForStealth}
+                    showInspector={showInspector}
+                    isDesktop={isDesktop}
+                    windowControlsOnChatHeader={windowControlsOnChatHeader}
+                    unreadDigestBanner={unreadDigestBanner}
+                    mentionJumpSeq={mentionJumpSeq}
+                    summarizing={summarizing}
+                    onBackMobile={() => {
+                      setActiveConvId(null);
+                      setShowInspector(false);
+                    }}
+                    onOpenProfile={(uid) => void openProfile(uid)}
+                    onToggleDrawerTab={toggleDrawerTab}
+                    onMarkReadManual={(cid) => void markConvAsReadManual(cid)}
+                    onOpenPresenceModal={() => setShowPresenceModal(true)}
+                    onJumpToSeq={(seq) => void jumpToSeq(seq)}
+                    onUnpinMessage={(msgId) => void unpinMessage(msgId)}
+                    onSummarizeUnread={(afterSeq) => void triggerAiSummary('UNREAD', { afterSeq })}
+                    onDismissUnreadDigest={() => setUnreadDigestBanner(null)}
+                  />
                 ) : null}
-                </div>
-                {/* 顶部渐进式柔化模糊过渡裙边 */}
-                <div className="chat-top-veil" aria-hidden="true" />
-              </div>
-            ) : null}
 
-            {/* 空状态水印 */}
+            {/* 空状态水印（含 60px 透明拖拽头与右上角内嵌窗口控制按钮） */}
             {!activeConversation ? (
               <div className="empty-stage">
-                <div className="empty-watermark">
-                  <svg width="86" height="86" viewBox="0 0 512 512" fill="none" aria-hidden="true">
-                    <path
-                      d="M156 112H356A72 72 0 0 1 428 184V290A72 72 0 0 1 356 362H224L148 420V362A56 56 0 0 1 84 306V184A72 72 0 0 1 156 112Z"
-                      fill="currentColor"
-                      fillOpacity="0.06"
-                      stroke="currentColor"
-                      strokeWidth="22"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M138 238H196L222 192L254 294L286 168L310 238H374"
-                      stroke="currentColor"
-                      strokeWidth="22"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span className="empty-brand-label">脉信</span>
+                <header
+                  className="sc-stage-bare-header"
+                  data-tauri-drag-region
+                  onDoubleClick={() => void toggleMaximizeDesktopWindow()}
+                >
+                  <WindowControls />
+                </header>
+                <div className="sc-empty-center">
+                  <div className="empty-watermark">
+                    <svg width="86" height="86" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+                      <path
+                        d="M156 112H356A72 72 0 0 1 428 184V290A72 72 0 0 1 356 362H224L148 420V362A56 56 0 0 1 84 306V184A72 72 0 0 1 156 112Z"
+                        fill="currentColor"
+                        fillOpacity="0.06"
+                        stroke="currentColor"
+                        strokeWidth="22"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M138 238H196L222 192L254 294L286 168L310 238H374"
+                        stroke="currentColor"
+                        strokeWidth="22"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span className="empty-brand-label">脉信</span>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -2121,459 +1801,64 @@ function WorkbenchShell() {
                       </GlassSurface>
                     </footer>
                   ) : (
-                    <footer ref={dockLayerRef} className="floating-dock-layer composer-area">
-                      <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileChange} />
-
-                      {/* @某人 联想浮层（自动锚定融合输入舱顶部） */}
-                      {mentionOpen && mentionOptions.length > 0 ? (
-                        <GlassSurface size="large" radius={20} refraction={22} className="mention-popover">
-                          <Text variant="caption2" tone="tertiary" style={{ margin: '2px 8px 6px' }}>
-                            选择要提醒的人（↑↓ 切换，Enter 确认）
-                          </Text>
-                          {mentionOptions.map((opt, idx) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              className={`mention-item${idx === mentionActiveIdx ? ' active' : ''}`}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                selectMentionOption(opt);
-                              }}
-                            >
-                              <UserAvatar
-                                name={opt.label}
-                                isAi={Boolean(opt.isAi)}
-                                isGroup={Boolean(opt.isAll)}
-                                online={opt.online && !opt.isAi && !opt.isAll}
-                                size="sm"
-                              />
-                              <div className="user-meta">
-                                <strong>{opt.label}</strong>
-                                <small>{opt.sub}</small>
-                              </div>
-                            </button>
-                          ))}
-                        </GlassSurface>
-                      ) : null}
-
-                      {/* 面试演练模式快捷操作条 */}
-                      {demoMode ? (
-                        <div className="toolbar-demo" style={{ justifyContent: 'flex-end' }}>
-                          <PearlGlassDock
-                            refraction={24}
-                            lensRefraction={32}
-                            className="demo-dock-pill"
-                            aria-label="面试演练快捷操作"
-                          >
-                            <button
-                              type="button"
-                              data-dock-item
-                              className="pearl-dock-item pearl-dock-compact"
-                              onClick={() =>
-                                handleQuickAction('@AI 用 Markdown 和 Java 代码详细讲解分布式 ID 与幂等设计', true)
-                              }
-                            >
-                              AI 长流式打断
-                            </button>
-                            <button
-                              type="button"
-                              data-dock-item
-                              className="pearl-dock-item pearl-dock-compact"
-                              onClick={() =>
-                                handleQuickAction('【幂等演练】同一 clientMsgId 双发去重测试', true, true)
-                              }
-                            >
-                              幂等重发测试
-                            </button>
-                          </PearlGlassDock>
-                        </div>
-                      ) : null}
-
-                      {/* 变体 1：三岛对称分体（48px 上下平齐）↔ 多行/引用/贴图一体液态融合玻璃卡（24px） */}
-                      <div
-                        className="morph-composer-root"
-                        data-expanded={isComposerExpanded ? 'true' : 'false'}
-                        data-has-content={canSendComposer ? 'true' : 'false'}
-                        data-recording={voiceRecording ? 'true' : 'false'}
-                      >
-                        {/* 左岛：独立语音液态玻璃圆球（保持驻留，展开时向内平滑潜入主玻璃卡，收起时弹性弹出） */}
-                        <div className="morph-left-orb-slot" aria-hidden={isComposerExpanded}>
-                          <VoiceRecorderButton
-                            variant="orb"
-                            tabIndex={isComposerExpanded ? -1 : 0}
-                            disabled={!activeConversation}
-                            onSendAudio={sendAudioMessage}
-                            onError={(msg) => pushToast(msg, 'error')}
-                            onRecordingChange={handleVoiceRecordingChange}
-                          />
-                        </div>
-
-                        {/* 中央液态玻璃主壳：renderer="css" 保留指针跟随高光边并彻底消除变形期间 SVG 逐帧重绘卡顿 */}
-                        <GlassSurface
-                          size="large"
-                          material="clear"
-                          renderer="css"
-                          radius={24}
-                          className="morph-center-glass crystal-glass-shell"
-                        >
-                          <div
-                            className="morph-center-inner"
-                            onClick={(e) => {
-                              const target = e.target as HTMLElement | null;
-                              if (!target?.closest('button, a, input, textarea, [role="menu"], [role="dialog"]')) {
-                                textareaRef.current?.focus();
-                              }
-                            }}
-                          >
-                            {/* 顶部内嵌附加区：引用条 / 贴图托盘 / 大文件上传进度 */}
-                            {hasComposerExtras ? (
-                              <div className="morph-extras-stack">
-                                {replyTarget ? (
-                                  (() => {
-                                    let replyThumb = '';
-                                    if (replyTarget.msgType === 'IMAGE' && replyTarget.status !== 2) {
-                                      if (replyTarget.extra) {
-                                        try {
-                                          const ex = JSON.parse(replyTarget.extra);
-                                          replyThumb = (ex?.thumbnailUrl || ex?.url || '').trim();
-                                        } catch {
-                                          // ignore
-                                        }
-                                      }
-                                      if (!replyThumb && replyTarget.content && replyTarget.content !== '[图片]') {
-                                        replyThumb = replyTarget.content.trim();
-                                      }
-                                    }
-                                    return (
-                                      <div className="morph-quote-strip">
-                                        <div className="reply-preview">
-                                          <strong>回复 {replyTarget.senderNickname}：</strong>
-                                          {replyThumb ? (
-                                            <img
-                                              src={resolveAssetUrl(replyThumb)}
-                                              alt="引用图片"
-                                              className="reply-preview-thumb"
-                                            />
-                                          ) : (
-                                            <span>
-                                              {replyTarget.msgType === 'IMAGE' ? '[图片]' : replyTarget.content}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <Button
-                                          variant="ghost"
-                                          size="iconSm"
-                                          className="size-6 shrink-0"
-                                          aria-label="取消引用"
-                                          onClick={() => setReplyTarget(null)}
-                                        >
-                                          <X size={13} />
-                                        </Button>
-                                      </div>
-                                    );
-                                  })()
-                                ) : null}
-
-                                {pendingFiles.length > 0 ? (
-                                  <div className="morph-staged-strip">
-                                    {pendingFiles.map((item) => (
-                                      <div key={item.id} className="staged-card">
-                                        {item.isImage && item.previewUrl ? (
-                                          <img
-                                            src={item.previewUrl}
-                                            alt={item.file.name}
-                                            className="staged-thumb"
-                                          />
-                                        ) : (
-                                          <div className="staged-file-ic">
-                                            <FileText size={16} />
-                                          </div>
-                                        )}
-                                        <div className="staged-info">
-                                          <div className="staged-name">{item.file.name}</div>
-                                          <small className="tabular">{formatFileSize(item.file.size)}</small>
-                                        </div>
-                                        <span className="staged-rm">
-                                          <Button
-                                            variant="ghost"
-                                            size="iconSm"
-                                            className="size-5"
-                                            aria-label="移除附件"
-                                            onClick={() => removePendingFile(item.id)}
-                                          >
-                                            <X size={12} />
-                                          </Button>
-                                        </span>
-                                      </div>
-                                    ))}
-                                    <span className="ml-auto inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                                      <span>按</span>
-                                      <Kbd keys="Enter" />
-                                      <span>发送</span>
-                                    </span>
-                                  </div>
-                                ) : null}
-
-                                {uploadProgress ? (
-                                  <div className="morph-upload-strip">
-                                    <div className="upload-progress-meta">
-                                      <span>正在上传：{uploadProgress.fileName}</span>
-                                      <strong className="tabular">{uploadProgress.percent}%</strong>
-                                    </div>
-                                    <div className="upload-progress-track">
-                                      <div
-                                        className="upload-progress-fill"
-                                        style={{
-                                          width: `${Math.max(4, Math.min(100, uploadProgress.percent))}%`
-                                        }}
-                                      />
-                                    </div>
-                                  </div>
-                                ) : null}
-                              </div>
-                            ) : null}
-
-                            {/* 核心输入行（同一 <textarea> 永不卸载，保持光标与中文输入法流畅） */}
-                            <div className="morph-input-row">
-                              <textarea
-                                ref={textareaRef}
-                                rows={1}
-                                aria-label="消息输入框"
-                                className="morph-textarea"
-                                placeholder={
-                                  isE2eeActive
-                                    ? '🔒 端到端私密加密已开启（仅双方设备可解密，服务端与 AI 不可见）'
-                                    : '发送消息（Enter 发送，Shift+Enter 展开多行，输入 @ 提醒）'
-                                }
-                                value={draft}
-                                onChange={handleComposerChange}
-                                onKeyDown={handleComposerKeyDown}
-                                onPaste={handlePaste}
-                              />
-
-                              {/* 单行态右侧内嵌轻量微工具（展开态平滑收折让出整行编辑宽） */}
-                              <div className="morph-inline-tools" aria-hidden={isComposerExpanded}>
-                                <Popover
-                                  open={!isComposerExpanded && emojiOpen}
-                                  onOpenChange={(next) => {
-                                    if (!isComposerExpanded) setEmojiOpen(next);
-                                  }}
-                                >
-                                  <PopoverTrigger asChild>
-                                    <button
-                                      type="button"
-                                      className="morph-micro-btn"
-                                      aria-label="选择表情"
-                                      title="常用表情"
-                                      tabIndex={isComposerExpanded ? -1 : 0}
-                                    >
-                                      <Smile size={17} />
-                                    </button>
-                                  </PopoverTrigger>
-                                  <PopoverContent side="top" align="end" sideOffset={12} className="w-auto p-2.5">
-                                    <div className="mb-1.5 text-[12px] font-semibold text-muted-foreground">
-                                      常用表情
-                                    </div>
-                                    <div className="emoji-grid">
-                                      {PICKER_EMOJIS.map((emo) => (
-                                        <button
-                                          key={emo}
-                                          type="button"
-                                          className="emoji-cell"
-                                          onClick={() => insertEmoji(emo)}
-                                        >
-                                          {emo}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  </PopoverContent>
-                                </Popover>
-
-                                <Tooltip content="发送图片、视频或大文档（最大 100MB，支持 Ctrl+V 粘贴与拖拽）">
-                                  <button
-                                    type="button"
-                                    className="morph-micro-btn"
-                                    aria-label="发送图片或文件"
-                                    tabIndex={isComposerExpanded ? -1 : 0}
-                                    onClick={() => fileInputRef.current?.click()}
-                                  >
-                                    <Paperclip size={16} />
-                                  </button>
-                                </Tooltip>
-
-                                <GlassMenu
-                                  open={!isComposerExpanded && aiMenuOpen}
-                                  onOpenChange={(next) => {
-                                    if (!isComposerExpanded) setAiMenuOpen(next);
-                                  }}
-                                  aria-label="AI 助手快捷功能"
-                                  align="end"
-                                  placement="above"
-                                  refraction={22}
-                                  items={aiQuickMenuItems}
-                                  trigger={
-                                    <button
-                                      type="button"
-                                      className="morph-micro-ai"
-                                      aria-label="AI 助手"
-                                      aria-expanded={!isComposerExpanded && aiMenuOpen}
-                                      tabIndex={isComposerExpanded ? -1 : 0}
-                                    >
-                                      <Sparkles size={13} />
-                                      <span>AI</span>
-                                    </button>
-                                  }
-                                />
-                              </div>
-                            </div>
-
-                            {/* 多行/引用展开态底部内栏（独立裁切层确保折叠态严格 0px 零残留，单行精准 48px 平齐） */}
-                            <div className="morph-expanded-bar-wrap" aria-hidden={!isComposerExpanded}>
-                              <div className="morph-expanded-bar-clip">
-                                <div className="morph-expanded-bar">
-                                  <div className="morph-expanded-tools">
-                                    <VoiceRecorderButton
-                                      variant="pill"
-                                      tabIndex={isComposerExpanded ? 0 : -1}
-                                      disabled={!activeConversation}
-                                      onSendAudio={sendAudioMessage}
-                                      onError={(msg) => pushToast(msg, 'error')}
-                                      onRecordingChange={handleVoiceRecordingChange}
-                                    />
-
-                                    <Popover
-                                      open={isComposerExpanded && emojiOpen}
-                                      onOpenChange={(next) => {
-                                        if (isComposerExpanded) setEmojiOpen(next);
-                                      }}
-                                    >
-                                      <PopoverTrigger asChild>
-                                        <button
-                                          type="button"
-                                          className="morph-expanded-tool"
-                                          aria-label="选择表情"
-                                          tabIndex={isComposerExpanded ? 0 : -1}
-                                        >
-                                          <Smile size={15} />
-                                          <span>表情</span>
-                                        </button>
-                                      </PopoverTrigger>
-                                      <PopoverContent side="top" align="start" sideOffset={12} className="w-auto p-2.5">
-                                        <div className="mb-1.5 text-[12px] font-semibold text-muted-foreground">
-                                          常用表情
-                                        </div>
-                                        <div className="emoji-grid">
-                                          {PICKER_EMOJIS.map((emo) => (
-                                            <button
-                                              key={emo}
-                                              type="button"
-                                              className="emoji-cell"
-                                              onClick={() => insertEmoji(emo)}
-                                            >
-                                              {emo}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      </PopoverContent>
-                                    </Popover>
-
-                                    <Tooltip content="发送图片、视频或大文档（最大 100MB，支持 Ctrl+V 粘贴与拖拽）">
-                                      <button
-                                        type="button"
-                                        className="morph-expanded-tool"
-                                        aria-label="发送图片或文件"
-                                        tabIndex={isComposerExpanded ? 0 : -1}
-                                        onClick={() => fileInputRef.current?.click()}
-                                      >
-                                        <Paperclip size={15} />
-                                        <span>附件</span>
-                                      </button>
-                                    </Tooltip>
-
-                                    <GlassMenu
-                                      open={isComposerExpanded && aiMenuOpen}
-                                      onOpenChange={(next) => {
-                                        if (isComposerExpanded) setAiMenuOpen(next);
-                                      }}
-                                      aria-label="AI 助手快捷功能"
-                                      align="start"
-                                      placement="above"
-                                      refraction={22}
-                                      items={aiQuickMenuItems}
-                                      trigger={
-                                        <button
-                                          type="button"
-                                          className="morph-expanded-tool is-ai"
-                                          aria-label="AI 助手"
-                                          aria-expanded={isComposerExpanded && aiMenuOpen}
-                                          tabIndex={isComposerExpanded ? 0 : -1}
-                                        >
-                                          <Sparkles size={14} />
-                                          <span>AI 助手</span>
-                                          <ChevronDown
-                                            size={12}
-                                            className={`dock-chevron${isComposerExpanded && aiMenuOpen ? ' is-open' : ''}`}
-                                          />
-                                        </button>
-                                      }
-                                    />
-                                  </div>
-
-                                  <div className="morph-expanded-actions">
-                                    <span className="morph-shortcut-hint">Enter 发送 · Shift+Enter 换行</span>
-                                    <button
-                                      type="button"
-                                      className="morph-send-cta"
-                                      tabIndex={isComposerExpanded ? 0 : -1}
-                                      disabled={!canSendComposer}
-                                      onClick={() => void handleSend(false)}
-                                    >
-                                      <Send size={13} />
-                                      <span>发送</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </GlassSurface>
-
-                        {/* 右岛：独立发送液态玻璃圆球（空态克制，有输入即弹性点亮为 #2f5bff，展开时向内潜入融合） */}
-                        <div className="morph-right-orb-slot" aria-hidden={isComposerExpanded}>
-                          <Tooltip content={canSendComposer ? '发送消息 (Enter)' : '输入消息后发送'}>
-                            <button
-                              type="button"
-                              className={`morph-glass-orb morph-send-orb${canSendComposer ? ' is-ready' : ''}`}
-                              aria-label="发送消息"
-                              tabIndex={isComposerExpanded ? -1 : 0}
-                              disabled={!canSendComposer}
-                              onClick={() => void handleSend(false)}
-                            >
-                              <ArrowUp size={19} />
-                            </button>
-                          </Tooltip>
-                        </div>
-                      </div>
-                    </footer>
+                    <ChatComposer
+                      dockLayerRef={dockLayerRef}
+                      fileInputRef={fileInputRef}
+                      imageInputRef={imageInputRef}
+                      textareaRef={textareaRef}
+                      activeConversation={activeConversation}
+                      draft={draft}
+                      isE2eeActive={isE2eeActive}
+                      demoMode={demoMode}
+                      hasComposerExtras={hasComposerExtras}
+                      replyTarget={replyTarget}
+                      pendingFiles={pendingFiles}
+                      uploadProgress={uploadProgress}
+                      mentionOpen={mentionOpen}
+                      mentionOptions={mentionOptions}
+                      mentionActiveIdx={mentionActiveIdx}
+                      emojiOpen={emojiOpen}
+                      aiMenuOpen={aiMenuOpen}
+                      aiQuickMenuItems={aiQuickMenuItems}
+                      canSendComposer={canSendComposer}
+                      sendModeOpen={sendModeOpen}
+                      sendKeyMode={sendKeyMode}
+                      onFileChange={handleFileChange}
+                      onSelectMentionOption={selectMentionOption}
+                      onQuickAction={handleQuickAction}
+                      onClearReplyTarget={() => setReplyTarget(null)}
+                      onRemovePendingFile={removePendingFile}
+                      onEmojiOpenChange={setEmojiOpen}
+                      onInsertEmoji={insertEmoji}
+                      onSendAudioMessage={sendAudioMessage}
+                      onAudioError={(msg) => pushToast(msg, 'error')}
+                      onAiMenuOpenChange={setAiMenuOpen}
+                      onStartRtcCall={startRtcCall}
+                      onComposerChange={handleComposerChange}
+                      onComposerKeyDown={handleComposerKeyDown}
+                      onPaste={handlePaste}
+                      onSend={(dup) => void handleSend(dup)}
+                      onSendModeOpenChange={setSendModeOpen}
+                      onUpdateSendKeyMode={updateSendKeyMode}
+                    />
                   )}
                 </div>
               </>
             )}
+              </>
+            )}
           </MaterialView>
 
-          {/* 右侧抽屉（保留最新液态玻璃内容，弹出与关闭动效 1:1 还原 v2.3 drawer 过渡） */}
-          {inspectorMounted ? (
+          {/* 右侧第 4 块独立磨砂玻璃模块（行为 A：窗口总宽保持稳定，模块 3 平滑让宽，窗口控制齐平衔接至模块 4 右上角） */}
+          {showFourthModule ? (
             <div className={`inspector-drawer-shell${inspectorVisible ? ' is-open' : ''}`}>
-              <Suspense fallback={null}>
-                <InspectorDrawer
-                  requestedTab={inspectorTabReq}
-                  requestNonce={inspectorReqNonce}
-                  onJumpToSeq={(seq) => void jumpToSeq(seq)}
-                  onOpenGroupModal={() => setShowGroupModal(true)}
-                  onEnterMultiSelect={() => enterMultiSelect()}
-                  onClose={() => setShowInspector(false)}
-                />
-              </Suspense>
+              <InspectorDrawer
+                requestedTab={inspectorTabReq}
+                requestNonce={inspectorReqNonce}
+                onJumpToSeq={(seq) => void jumpToSeq(seq)}
+                onEnterMultiSelect={() => enterMultiSelect()}
+                onClose={() => setShowInspector(false)}
+              />
             </div>
           ) : null}
         </div>

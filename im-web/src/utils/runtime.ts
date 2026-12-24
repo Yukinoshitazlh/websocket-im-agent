@@ -133,11 +133,19 @@ export function normalizeWsUrl(raw: string): string {
   return trimmed.replace(/\/+$/, '');
 }
 
+let lastRawServerUrl: string | null | undefined = undefined;
+let lastNormalizedServerUrl = '';
+
 export function getConfiguredServerBaseUrl(): string {
   if (typeof localStorage !== 'undefined') {
     const saved = localStorage.getItem(SERVER_URL_STORAGE_KEY);
     if (saved && saved.trim()) {
-      return normalizeBaseUrl(saved);
+      if (saved === lastRawServerUrl) {
+        return lastNormalizedServerUrl;
+      }
+      lastRawServerUrl = saved;
+      lastNormalizedServerUrl = normalizeBaseUrl(saved);
+      return lastNormalizedServerUrl;
     }
   }
   const envUrl = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
@@ -211,19 +219,156 @@ export function resolveApiUrl(path: string): string {
   return path.startsWith('/') ? `${base}${path}` : `${base}/${path}`;
 }
 
+const MAX_ASSET_URL_CACHE_ENTRIES = 256;
+// 与 serverBase 无关的绝对地址 / 拦截结果缓存（避免频繁触碰 localStorage）
+const staticAssetUrlCache = new Map<string, string>();
+// 依赖 serverBase 的相对路径缓存（按 base 自动失效）
+const relAssetUrlCache = new Map<string, string>();
+let assetUrlCacheBase = '';
+
+function putBoundedUrlCache(cache: Map<string, string>, key: string, val: string): void {
+  if (cache.size >= MAX_ASSET_URL_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, val);
+}
+
+function classifyAndResolveAssetUrl(
+  url: string,
+  getBase: () => string
+): { resolved: string; dependsOnBase: boolean } {
+  const trimmed = url.trim();
+  const len = trimmed.length;
+  if (len === 0) return { resolved: '', dependsOnBase: false };
+
+  // 单遍 charCode 扫描：拦截内嵌 ASCII 控制字符并定位首个 ':' 与是否含空白（零正则/零拷贝快路径）
+  let colonIdx = -1;
+  let hasWhitespace = false;
+  for (let i = 0; i < len; i++) {
+    const c = trimmed.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) {
+      return { resolved: '', dependsOnBase: false };
+    }
+    if (c === 0x20) {
+      hasWhitespace = true;
+    } else if (colonIdx === -1 && c === 58 /* ':' */) {
+      colonIdx = i;
+    }
+  }
+
+  // 协议相对链接直接拦截
+  if (trimmed.charCodeAt(0) === 47 /* '/' */ && len > 1 && trimmed.charCodeAt(1) === 47) {
+    return { resolved: '', dependsOnBase: false };
+  }
+
+  // 无冒号的纯路径：直接拼接基础地址（零协议正则开销）
+  if (colonIdx === -1) {
+    const base = getBase();
+    const resolved = !base
+      ? trimmed.charCodeAt(0) === 47
+        ? trimmed
+        : `/${trimmed}`
+      : trimmed.charCodeAt(0) === 47
+        ? `${base}${trimmed}`
+        : `${base}/${trimmed}`;
+    return { resolved, dependsOnBase: true };
+  }
+
+  // 含冒号时检查是否具有显式协议前缀 [A-Za-z][A-Za-z0-9+.-]*:
+  const schemeRaw = hasWhitespace ? trimmed.slice(0, colonIdx).replace(/\s+/g, '') : trimmed.slice(0, colonIdx);
+  let isExplicitScheme = schemeRaw.length > 0;
+  if (isExplicitScheme) {
+    const f0 = schemeRaw.charCodeAt(0);
+    isExplicitScheme = (f0 >= 65 && f0 <= 90) || (f0 >= 97 && f0 <= 122);
+    for (let i = 1; isExplicitScheme && i < schemeRaw.length; i++) {
+      const ch = schemeRaw.charCodeAt(i);
+      isExplicitScheme =
+        (ch >= 65 && ch <= 90) ||
+        (ch >= 97 && ch <= 122) ||
+        (ch >= 48 && ch <= 57) ||
+        ch === 43 ||
+        ch === 45 ||
+        ch === 46;
+    }
+  }
+
+  if (isExplicitScheme) {
+    const scheme = schemeRaw.toLowerCase();
+    if ((scheme === 'https' || scheme === 'http') && !hasWhitespace) {
+      if (trimmed.charCodeAt(colonIdx + 1) === 47 && trimmed.charCodeAt(colonIdx + 2) === 47) {
+        return { resolved: trimmed, dependsOnBase: false };
+      }
+      return { resolved: '', dependsOnBase: false };
+    }
+    if (scheme === 'data') {
+      const compact = hasWhitespace ? trimmed.replace(/\s+/g, '') : trimmed;
+      const lower = compact.toLowerCase();
+      if (lower.startsWith('data:image/') && !lower.startsWith('data:image/svg') && lower.indexOf(';', 11) > 11) {
+        return { resolved: trimmed, dependsOnBase: false };
+      }
+      return { resolved: '', dependsOnBase: false };
+    }
+    if (scheme === 'blob' && !hasWhitespace) {
+      const rest = trimmed.slice(colonIdx + 1).toLowerCase();
+      if (
+        (rest.startsWith('https://') && rest.length > 8) ||
+        (rest.startsWith('http://') && rest.length > 7) ||
+        (rest.startsWith('tauri://') && rest.length > 8)
+      ) {
+        return { resolved: trimmed, dependsOnBase: false };
+      }
+      return { resolved: '', dependsOnBase: false };
+    }
+    // 拦截其余显式未知/高危协议（javascript: / vbscript: / file: / ftp: 等）
+    return { resolved: '', dependsOnBase: false };
+  }
+
+  // 非协议冒号（例如带冒号的相对路径参数），按站内相对路径处理
+  const base = getBase();
+  const resolved = !base
+    ? trimmed.charCodeAt(0) === 47
+      ? trimmed
+      : `/${trimmed}`
+    : trimmed.charCodeAt(0) === 47
+      ? `${base}${trimmed}`
+      : `${base}/${trimmed}`;
+  return { resolved, dependsOnBase: true };
+}
+
 export function resolveAssetUrl(url?: string | null): string {
   if (!url) return '';
-  const trimmed = url.trim();
-  if (!trimmed) return '';
-  const compact = trimmed.replace(/[\u0000-\u001F\u007F\s]+/g, '');
-  if (/^(javascript:|vbscript:|data:text\/html)/i.test(compact)) {
-    return '';
+  if (url.length <= 2048) {
+    const staticHit = staticAssetUrlCache.get(url);
+    if (staticHit !== undefined) return staticHit;
   }
-  if (/^(https?:|data:image\/|blob:)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('//')) return '';
-  const base = getConfiguredServerBaseUrl();
-  if (!base) return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  return trimmed.startsWith('/') ? `${base}${trimmed}` : `${base}/${trimmed}`;
+  let baseLoaded = false;
+  let base = '';
+  const getBase = () => {
+    if (!baseLoaded) {
+      base = getConfiguredServerBaseUrl();
+      baseLoaded = true;
+      if (base !== assetUrlCacheBase) {
+        relAssetUrlCache.clear();
+        assetUrlCacheBase = base;
+      }
+    }
+    return base;
+  };
+  if (url.length <= 2048 && relAssetUrlCache.has(url)) {
+    getBase();
+    const relHit = relAssetUrlCache.get(url);
+    if (relHit !== undefined) return relHit;
+  }
+  const { resolved, dependsOnBase } = classifyAndResolveAssetUrl(url, getBase);
+  if (url.length <= 2048) {
+    if (dependsOnBase) {
+      putBoundedUrlCache(relAssetUrlCache, url, resolved);
+    } else {
+      putBoundedUrlCache(staticAssetUrlCache, url, resolved);
+    }
+  }
+  return resolved;
 }
 
 export function deriveWsUrlFromServerBase(serverBase: string): string {
@@ -551,6 +696,30 @@ export async function startDesktopWindowDragging(): Promise<void> {
   }
 }
 
+export async function listenDesktopWindowMaximized(
+  handler: (maximized: boolean) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const win = getCurrentWindow();
+    const report = async () => {
+      try {
+        handler(await win.isMaximized());
+      } catch {
+        // ignore
+      }
+    };
+    await report();
+    const unlisten = await win.onResized(() => {
+      void report();
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
 export async function setDesktopMainWindowMode(
   mode: 'auth' | 'workbench',
   opts?: { width?: number; height?: number; recenter?: boolean }
@@ -583,12 +752,18 @@ export async function setDesktopMainWindowMode(
         await win.center().catch(() => {});
       }
     } else {
-      const w = Math.max(920, Math.min(2400, Math.round(opts?.width ?? 1240)));
-      const h = Math.max(620, Math.min(1600, Math.round(opts?.height ?? 820)));
-      await win.clearEffects().catch(() => {});
+      const w = Math.max(960, Math.min(2400, Math.round(opts?.width ?? 1260)));
+      const h = Math.max(640, Math.min(1600, Math.round(opts?.height ?? 820)));
       await win.setResizable(true).catch(() => {});
-      await win.setMinSize(new LogicalSize(920, 620)).catch(() => {});
+      await win.setMinSize(new LogicalSize(960, 640)).catch(() => {});
       await win.setSize(new LogicalSize(w, h)).catch(() => {});
+      await win
+        .setEffects({
+          effects: [Effect.Acrylic, Effect.Mica, Effect.UnderWindowBackground],
+          state: EffectState.Active,
+          radius: 28
+        })
+        .catch(() => {});
       if (opts?.recenter !== false) {
         await win.center().catch(() => {});
       }
@@ -770,12 +945,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.2.2-web';
+  if (!isTauriRuntime()) return '4.3.0-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.2.2';
+    return '4.3.0';
   }
 }
 

@@ -37,7 +37,6 @@ import {
   usePull
 } from '@ttqtt/liquid-glass-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
 import {
   selectPendingFriendRequestCount,
@@ -49,6 +48,7 @@ import {
   isTauriRuntime
 } from '../utils/runtime';
 import { useDesktopUpdateStore } from '../stores/updater';
+import { BrandLogo } from './BrandLogo';
 import { UserAvatar } from './UserAvatar';
 
 type NavTabKey = 'chats' | 'contacts';
@@ -515,6 +515,11 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
       aria-label="主导航"
     >
       <div className="nav-rail-inner">
+        {/* 顶部脉信品牌标识（替代原顶部标题栏，支持桌面拖拽窗口） */}
+        <div className="nav-brand-badge" data-tauri-drag-region title="脉信 PulseIM">
+          <BrandLogo size={30} />
+        </div>
+
         {/* 顶部用户头像 */}
         <button
           type="button"
@@ -631,8 +636,18 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
           </button>
         </div>
 
-        {/* 底部设置入口（shadcn Popover + Switch，极简清晰且不改交互） */}
+        {/* 底部快捷主题切换与设置入口 */}
         <div className="nav-bottom">
+          <button
+            type="button"
+            className="nav-theme-btn"
+            aria-label={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
+            title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
+            onClick={() => toggleTheme()}
+          >
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
+
           <div className="nav-btn-wrap">
             <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
               <PopoverTrigger asChild>
@@ -651,76 +666,87 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                   <span className="nav-dock-label">设置</span>
                 </button>
               </PopoverTrigger>
-              <PopoverContent side="right" align="end" sideOffset={12} className="w-[268px] p-2">
-                <div className="px-2.5 py-1.5 text-[12px] font-semibold text-muted-foreground">
-                  设置与偏好
-                </div>
+              <PopoverContent side="right" align="end" sideOffset={14} className="sc-settings-popover">
+                <div className="sc-pop-caption">设置与偏好</div>
 
-                <div className="flex flex-col gap-0.5">
+                <div className="sc-pop-card">
                   <button
                     type="button"
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                    className="sc-pop-row"
                     onClick={() => {
                       setSettingsOpen(false);
                       openProfile();
                     }}
                   >
-                    <User size={15} className="text-muted-foreground" />
-                    <span className="flex-1 truncate">个人资料与状态</span>
-                    <ChevronRight size={14} className="text-muted-foreground" />
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        <User size={14} />
+                      </span>
+                      <span className="truncate">个人资料与状态</span>
+                    </span>
+                    <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
                   </button>
+
+                  <div className="sc-pop-sep" />
 
                   <button
                     type="button"
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                    className="sc-pop-row"
                     onClick={() => {
                       setSettingsOpen(false);
                       setShowPresenceModal(true);
                     }}
                   >
-                    {presenceSettings.mode === 'NONE' ? (
-                      <MoonStar size={15} className="text-muted-foreground" />
-                    ) : presenceSettings.mode !== 'ALL' ? (
-                      <EyeOff size={15} className="text-muted-foreground" />
-                    ) : (
-                      <Radio size={15} className="text-muted-foreground" />
-                    )}
-                    <span className="flex-1 truncate">在线状态与隐身</span>
-                    <span className="max-w-[78px] truncate text-[12px] text-muted-foreground">
-                      {presenceSummaryText}
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        {presenceSettings.mode === 'NONE' ? (
+                          <MoonStar size={14} />
+                        ) : presenceSettings.mode !== 'ALL' ? (
+                          <EyeOff size={14} />
+                        ) : (
+                          <Radio size={14} />
+                        )}
+                      </span>
+                      <span className="truncate">在线状态与隐身</span>
                     </span>
-                    <ChevronRight size={14} className="text-muted-foreground" />
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-muted-foreground">
+                      <span className="max-w-[74px] truncate">{presenceSummaryText}</span>
+                      <ChevronRight size={14} />
+                    </span>
                   </button>
 
                   {onOpenDevicesModal ? (
-                    <button
-                      type="button"
-                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
-                      onClick={() => {
-                        setSettingsOpen(false);
-                        onOpenDevicesModal();
-                      }}
-                    >
-                      <Laptop size={15} className="text-muted-foreground" />
-                      <span className="flex-1 truncate">登录设备</span>
-                      {devices.length > 0 ? (
-                        <span className="tabular text-[12px] text-muted-foreground">{devices.length} 台</span>
-                      ) : null}
-                      <ChevronRight size={14} className="text-muted-foreground" />
-                    </button>
+                    <>
+                      <div className="sc-pop-sep" />
+                      <button
+                        type="button"
+                        className="sc-pop-row"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          onOpenDevicesModal();
+                        }}
+                      >
+                        <span className="sc-pop-row-left">
+                          <span className="sc-pop-row-ic">
+                            <Laptop size={14} />
+                          </span>
+                          <span className="truncate">登录设备</span>
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-muted-foreground">
+                          {devices.length > 0 ? <span className="tabular">{devices.length} 台</span> : null}
+                          <ChevronRight size={14} />
+                        </span>
+                      </button>
+                    </>
                   ) : null}
                 </div>
 
-                <Separator className="my-1.5" />
-
-                <div className="flex flex-col gap-0.5">
-                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
-                    <span className="inline-flex items-center gap-2.5">
-                      {theme === 'dark' ? (
-                        <Moon size={15} className="text-muted-foreground" />
-                      ) : (
-                        <Sun size={15} className="text-muted-foreground" />
-                      )}
+                <div className="sc-pop-card">
+                  <div className="sc-pop-row is-static">
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        {theme === 'dark' ? <Moon size={14} /> : <Sun size={14} />}
+                      </span>
                       <span>深色外观</span>
                     </span>
                     <Switch
@@ -730,13 +756,13 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
-                    <span className="inline-flex items-center gap-2.5">
-                      {soundEnabled ? (
-                        <Volume2 size={15} className="text-muted-foreground" />
-                      ) : (
-                        <VolumeX size={15} className="text-muted-foreground" />
-                      )}
+                  <div className="sc-pop-sep" />
+
+                  <div className="sc-pop-row is-static">
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                      </span>
                       <span>新消息提示音</span>
                     </span>
                     <Switch
@@ -746,9 +772,13 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
-                    <span className="inline-flex items-center gap-2.5">
-                      <SmilePlus size={15} className="text-muted-foreground" />
+                  <div className="sc-pop-sep" />
+
+                  <div className="sc-pop-row is-static">
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        <SmilePlus size={14} />
+                      </span>
                       <span>消息悬停表态栏</span>
                     </span>
                     <Switch
@@ -758,13 +788,13 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
-                    <span className="inline-flex items-center gap-2.5">
-                      {desktopNotifyEnabled ? (
-                        <Bell size={15} className="text-muted-foreground" />
-                      ) : (
-                        <BellOff size={15} className="text-muted-foreground" />
-                      )}
+                  <div className="sc-pop-sep" />
+
+                  <div className="sc-pop-row is-static">
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        {desktopNotifyEnabled ? <Bell size={14} /> : <BellOff size={14} />}
+                      </span>
                       <span>{isTauriRuntime() ? '系统桌面通知' : '浏览器桌面通知'}</span>
                     </span>
                     <Switch
@@ -777,70 +807,92 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
                   </div>
 
                   {!isTauriRuntime() && authConfig.showDemoMode ? (
-                    <div className="flex items-center justify-between gap-2.5 rounded-[10px] px-2.5 py-2 text-[14px] text-foreground">
-                      <span className="inline-flex items-center gap-2.5">
-                        <FlaskConical size={15} className="text-muted-foreground" />
-                        <span>面试演练模式</span>
-                      </span>
-                      <Switch
-                        aria-label="面试演练模式"
-                        checked={demoMode}
-                        onCheckedChange={() => toggleDemoMode()}
-                      />
-                    </div>
+                    <>
+                      <div className="sc-pop-sep" />
+                      <div className="sc-pop-row is-static">
+                        <span className="sc-pop-row-left">
+                          <span className="sc-pop-row-ic">
+                            <FlaskConical size={14} />
+                          </span>
+                          <span>面试演练模式</span>
+                        </span>
+                        <Switch
+                          aria-label="面试演练模式"
+                          checked={demoMode}
+                          onCheckedChange={() => toggleDemoMode()}
+                        />
+                      </div>
+                    </>
                   ) : null}
                 </div>
 
-                <Separator className="my-1.5" />
-
-                <div className="flex flex-col gap-0.5">
+                <div className="sc-pop-card">
                   {isTauriRuntime() ? (
-                    <button
-                      type="button"
-                      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
-                      onClick={() => {
-                        setSettingsOpen(false);
-                        void handleCheckUpdate();
-                      }}
-                    >
-                      <DownloadCloud size={15} className="text-muted-foreground" />
-                      <span className="flex-1 truncate">
-                        {checkingUpdate
-                          ? '正在检查更新...'
-                          : availableUpdate?.available
-                            ? '发现新版本'
-                            : '检查客户端更新'}
-                      </span>
-                      {availableUpdate?.available && availableUpdate.version ? (
-                        <span className="nav-update-pill tabular">v{availableUpdate.version}</span>
-                      ) : null}
-                      <ChevronRight size={14} className="text-muted-foreground" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="sc-pop-row"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          void handleCheckUpdate();
+                        }}
+                      >
+                        <span className="sc-pop-row-left">
+                          <span className="sc-pop-row-ic">
+                            <DownloadCloud size={14} />
+                          </span>
+                          <span className="truncate">
+                            {checkingUpdate
+                              ? '正在检查更新...'
+                              : availableUpdate?.available
+                                ? '发现新版本'
+                                : '检查客户端更新'}
+                          </span>
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          {availableUpdate?.available && availableUpdate.version ? (
+                            <span className="nav-update-pill tabular">v{availableUpdate.version}</span>
+                          ) : null}
+                          <ChevronRight size={14} className="text-muted-foreground" />
+                        </span>
+                      </button>
+                      <div className="sc-pop-sep" />
+                    </>
                   ) : null}
 
                   <button
                     type="button"
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] text-foreground transition-colors hover:bg-secondary"
+                    className="sc-pop-row"
                     onClick={() => {
                       setSettingsOpen(false);
                       void handleExportLogs();
                     }}
                   >
-                    <FileCode2 size={15} className="text-muted-foreground" />
-                    <span className="flex-1 truncate">导出诊断日志</span>
-                    <ChevronRight size={14} className="text-muted-foreground" />
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        <FileCode2 size={14} />
+                      </span>
+                      <span className="truncate">导出诊断日志</span>
+                    </span>
+                    <ChevronRight size={14} className="shrink-0 text-muted-foreground" />
                   </button>
+
+                  <div className="sc-pop-sep" />
 
                   <button
                     type="button"
-                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[14px] font-semibold text-destructive-ink transition-colors hover:bg-destructive-subtle"
+                    className="sc-pop-row is-danger"
                     onClick={() => {
                       setSettingsOpen(false);
                       logout();
                     }}
                   >
-                    <LogOut size={15} />
-                    <span className="flex-1 truncate">退出登录</span>
+                    <span className="sc-pop-row-left">
+                      <span className="sc-pop-row-ic">
+                        <LogOut size={14} />
+                      </span>
+                      <span className="truncate">退出登录</span>
+                    </span>
                   </button>
                 </div>
               </PopoverContent>

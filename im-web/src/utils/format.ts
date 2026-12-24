@@ -32,12 +32,26 @@ export function formatTimeShort(ts?: number | null): string {
   return `${hh}:${mm}`;
 }
 
+let cachedTodayStart = 0;
+let cachedTomorrowStart = 0;
+
+function getLocalTodayStartMs(): number {
+  const nowMs = Date.now();
+  if (nowMs >= cachedTodayStart && nowMs < cachedTomorrowStart) {
+    return cachedTodayStart;
+  }
+  const now = new Date(nowMs);
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  cachedTodayStart = start;
+  cachedTomorrowStart = start + 86_400_000;
+  return start;
+}
+
 export function formatDateDivider(ts: number): string {
   const d = new Date(ts);
-  const now = new Date();
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const todayStart = getLocalTodayStartMs();
   const yesterdayStart = todayStart - 86_400_000;
   if (ts >= todayStart) {
     return `${hh}:${mm}`;
@@ -58,7 +72,7 @@ export function formatFileSize(bytes?: number | null): string {
 }
 
 export function parseFileMeta(extra?: string | null): FileMeta | null {
-  if (!extra) return null;
+  if (!extra || extra.charCodeAt(0) !== 123 /* '{' */) return null;
   try {
     const parsed = JSON.parse(extra);
     if (parsed && typeof parsed.url === 'string') {
@@ -71,7 +85,7 @@ export function parseFileMeta(extra?: string | null): FileMeta | null {
 }
 
 export function parseForwardBundle(extra?: string | null): ForwardBundleMeta | null {
-  if (!extra) return null;
+  if (!extra || extra.charCodeAt(0) !== 123 /* '{' */) return null;
   try {
     const parsed = JSON.parse(extra);
     if (parsed && Array.isArray(parsed.items)) {
@@ -99,7 +113,7 @@ export function formatCallDuration(totalSec?: number | null): string {
 }
 
 export function parseCallRecordMeta(extra?: string | null): CallRecordMeta | null {
-  if (!extra) return null;
+  if (!extra || extra.charCodeAt(0) !== 123 /* '{' */) return null;
   try {
     const parsed = JSON.parse(extra);
     if (parsed && typeof parsed.callStatus === 'string') {

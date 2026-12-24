@@ -216,6 +216,8 @@ export interface ReactionGroup {
   count: number;
   reactedByMe: boolean;
   users: string[];
+  /** 可选：按用户 ID 追踪表态成员，兼容无 userIds 的旧服务端载荷 */
+  userIds?: string[];
 }
 
 export interface PinnedMessage {

@@ -113,6 +113,18 @@ export async function cacheConversationMessages(
   pendingCacheWrites.set(key, { timer, userId, conversationId, messages });
 }
 
+/** 登出或切换账号时取消全部未刷盘的防抖缓存写入，防止旧账号数据串写与内存滞留 */
+export function cancelAllPendingCacheWrites(): void {
+  for (const item of pendingCacheWrites.values()) {
+    clearTimeout(item.timer);
+  }
+  pendingCacheWrites.clear();
+}
+
+export function getPendingCacheWriteCount(): number {
+  return pendingCacheWrites.size;
+}
+
 export async function loadCachedMessages(
   userId: string,
   conversationId: string

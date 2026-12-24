@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Send, X } from 'lucide-react';
+import { AudioLines, Mic, Send, X } from 'lucide-react';
 import { Tooltip } from '@ttqtt/liquid-glass-react';
 
 interface VoiceRecorderButtonProps {
   disabled?: boolean;
-  variant?: 'orb' | 'pill';
+  variant?: 'orb' | 'toolbar';
   tabIndex?: number;
   onSendAudio: (blob: Blob, durationSec: number, transcript?: string) => Promise<void>;
   onError: (msg: string) => void;
@@ -29,7 +29,7 @@ function pickAudioMimeType(): string {
 
 export function VoiceRecorderButton({
   disabled,
-  variant = 'pill',
+  variant = 'toolbar',
   tabIndex,
   onSendAudio,
   onError,
@@ -264,17 +264,16 @@ export function VoiceRecorderButton({
   }
 
   return (
-    <Tooltip content="录制并发送语音消息（最长 60 秒）">
+    <Tooltip content={sending ? '正在发送语音...' : '录制并发送语音消息（最长 60 秒）'}>
       <button
         type="button"
-        className="morph-expanded-tool"
+        className="sc-tool-btn"
         aria-label="录制语音消息"
         tabIndex={tabIndex}
         disabled={disabled || sending}
         onClick={() => void startRecording()}
       >
-        <AudioLines size={15} />
-        <span>{sending ? '发送中' : '语音'}</span>
+        <Mic size={17} />
       </button>
     </Tooltip>
   );

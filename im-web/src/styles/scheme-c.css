@@ -1,0 +1,1693 @@
+/* ==========================================================================
+   PulseIM Scheme C — Glacial Liquid Glass (冰川液态)
+   - Unified protruding translucent frosted-glass baseplate connecting all modules
+     (both Light and Dark modes keep the outer glass chassis crystal-transparent)
+   - No full-width top window bar; circular glass orb window controls embedded
+     flush inside the rightmost module's 60px top-right header
+   - Spacious card-style composer (Image 3 style) with split Send | ⌄ pill
+   - Independent 4th pop-out frosted module on the far right (Behavior A)
+   - Revised Contacts module (collapsible New Friends, A-Z rail, clean Profile Stage)
+   ========================================================================== */
+
+:root,
+[data-lg-theme='light'] {
+  --sc-chassis-bg: rgba(236, 245, 255, 0.34);
+  --sc-chassis-border: rgba(255, 255, 255, 0.84);
+  --sc-chassis-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.96),
+    inset 0 -1.5px 3px rgba(147, 197, 253, 0.36);
+  --sc-chassis-sheen: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(191, 219, 254, 0.12) 38%,
+    rgba(255, 255, 255, 0) 76%
+  );
+
+  --sc-nav-bg: rgba(255, 255, 255, 0.72);
+  --sc-side-bg: rgba(255, 255, 255, 0.78);
+  --sc-chat-bg: rgba(255, 255, 255, 0.84);
+  --sc-mod4-bg: rgba(255, 255, 255, 0.82);
+  --sc-mod-border: rgba(255, 255, 255, 0.90);
+  --sc-mod-shadow:
+    0 8px 24px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+
+  --sc-header-bg: rgba(255, 255, 255, 0.64);
+  --sc-hairline: rgba(205, 214, 226, 0.52);
+  --sc-divider: rgba(173, 184, 200, 0.62);
+
+  --sc-win-bg: rgba(255, 255, 255, 0.74);
+  --sc-win-border: rgba(205, 214, 226, 0.76);
+  --sc-win-icon: #334155;
+  --sc-win-hover: rgba(255, 255, 255, 0.96);
+  --sc-win-close-bg: rgba(255, 235, 240, 0.86);
+  --sc-win-close-border: rgba(239, 77, 114, 0.28);
+  --sc-win-close-icon: #c11717;
+  --sc-win-close-hover: #ef4444;
+
+  --sc-composer-bg: rgba(255, 255, 255, 0.92);
+  --sc-composer-border: rgba(255, 255, 255, 0.98);
+  --sc-composer-shadow:
+    0 14px 32px rgba(15, 23, 42, 0.09),
+    0 2px 6px rgba(47, 91, 255, 0.06),
+    inset 0 1px 0 #ffffff;
+
+  --sc-dcard-bg: rgba(246, 250, 254, 0.78);
+  --sc-dcard-border: rgba(205, 214, 226, 0.56);
+  --sc-dcard-inset: rgba(255, 255, 255, 0.90);
+  --sc-dic-bg: rgba(255, 255, 255, 0.92);
+  --sc-dic-border: rgba(205, 214, 226, 0.55);
+  --sc-dfield-bg: rgba(255, 255, 255, 0.86);
+  --sc-danger-bg: rgba(255, 235, 240, 0.86);
+  --sc-danger-border: rgba(239, 77, 114, 0.24);
+  --sc-danger-ink: #c11717;
+  --sc-back-bg: rgba(235, 243, 255, 0.88);
+  --sc-back-border: rgba(47, 91, 255, 0.20);
+  --sc-back-ink: #2f5bff;
+
+  --sc-ai-bg: rgba(235, 255, 255, 0.92);
+  --sc-ai-border: rgba(16, 158, 122, 0.26);
+  --sc-ai-ink: #027e46;
+}
+
+:root[data-theme='dark'] {
+  /* Dark mode outer frosted-glass chassis MUST stay crystal-transparent */
+  --sc-chassis-bg: rgba(210, 232, 255, 0.11);
+  --sc-chassis-border: rgba(255, 255, 255, 0.34);
+  --sc-chassis-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.40),
+    inset 0 -1.5px 3px rgba(186, 224, 255, 0.22);
+  --sc-chassis-sheen: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(180, 220, 255, 0.07) 36%,
+    rgba(255, 255, 255, 0.01) 76%
+  );
+
+  --sc-nav-bg: rgba(13, 18, 30, 0.66);
+  --sc-side-bg: rgba(15, 20, 34, 0.70);
+  --sc-chat-bg: rgba(13, 18, 30, 0.74);
+  --sc-mod4-bg: rgba(15, 20, 34, 0.72);
+  --sc-mod-border: rgba(255, 255, 255, 0.16);
+  --sc-mod-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+
+  --sc-header-bg: rgba(20, 26, 42, 0.56);
+  --sc-hairline: rgba(255, 255, 255, 0.08);
+  --sc-divider: rgba(255, 255, 255, 0.16);
+
+  --sc-win-bg: rgba(255, 255, 255, 0.07);
+  --sc-win-border: rgba(255, 255, 255, 0.13);
+  --sc-win-icon: #dbe4f2;
+  --sc-win-hover: rgba(255, 255, 255, 0.15);
+  --sc-win-close-bg: rgba(239, 77, 114, 0.18);
+  --sc-win-close-border: rgba(255, 119, 155, 0.30);
+  --sc-win-close-icon: #ff8aa8;
+  --sc-win-close-hover: #e11d48;
+
+  --sc-composer-bg: rgba(26, 33, 52, 0.90);
+  --sc-composer-border: rgba(255, 255, 255, 0.13);
+  --sc-composer-shadow:
+    0 16px 34px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+
+  --sc-dcard-bg: rgba(255, 255, 255, 0.045);
+  --sc-dcard-border: rgba(255, 255, 255, 0.09);
+  --sc-dcard-inset: rgba(255, 255, 255, 0.06);
+  --sc-dic-bg: rgba(255, 255, 255, 0.07);
+  --sc-dic-border: rgba(255, 255, 255, 0.10);
+  --sc-dfield-bg: rgba(255, 255, 255, 0.055);
+  --sc-danger-bg: rgba(133, 0, 0, 0.34);
+  --sc-danger-border: rgba(255, 119, 155, 0.28);
+  --sc-danger-ink: #ff8aa8;
+  --sc-back-bg: rgba(47, 91, 255, 0.22);
+  --sc-back-border: rgba(141, 188, 255, 0.30);
+  --sc-back-ink: #9cc4ff;
+
+  --sc-ai-bg: rgba(0, 45, 23, 0.82);
+  --sc-ai-border: rgba(94, 238, 218, 0.26);
+  --sc-ai-ink: #5eeeda;
+}
+
+/* ==========================================================================
+   1. Desktop Transparent Glass Window & Web Ambient Backdrop
+   ========================================================================== */
+html.is-desktop-glass-window,
+html.is-desktop-glass-window body,
+html.is-desktop-glass-window #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+/* Web browser subtle glacial ambient sky so the protruding glass baseplate & gaps read cleanly */
+html:not(.is-desktop-glass-window) .liquid-bg {
+  background:
+    radial-gradient(62% 58% at 14% 12%, rgba(147, 197, 253, 0.42), transparent 64%),
+    radial-gradient(54% 52% at 88% 18%, rgba(165, 243, 252, 0.34), transparent 62%),
+    radial-gradient(56% 50% at 78% 88%, rgba(196, 181, 253, 0.30), transparent 64%),
+    radial-gradient(48% 48% at 18% 86%, rgba(186, 230, 253, 0.32), transparent 62%),
+    linear-gradient(140deg, #dbeafe 0%, #eff6ff 48%, #e0e7ff 100%);
+}
+html:not(.is-desktop-glass-window)[data-theme='dark'] .liquid-bg,
+html:not(.is-desktop-glass-window) [data-lg-theme='dark'] .liquid-bg {
+  background:
+    radial-gradient(58% 54% at 16% 16%, rgba(56, 114, 255, 0.24), transparent 62%),
+    radial-gradient(52% 48% at 86% 20%, rgba(16, 158, 122, 0.16), transparent 60%),
+    radial-gradient(56% 52% at 74% 88%, rgba(109, 74, 232, 0.20), transparent 64%),
+    linear-gradient(145deg, #0b1120 0%, #111a2e 52%, #0a0f1d 100%);
+}
+html:not(.is-desktop-glass-window) .liquid-bg .blob {
+  display: none;
+}
+
+/* ==========================================================================
+   2. Unified Protruding Frosted-Glass Baseplate (.workbench)
+   ========================================================================== */
+.workbench.sc-glass-chassis {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  padding: 16px !important;
+  gap: 12px !important;
+  background: var(--sc-chassis-bg);
+  -webkit-backdrop-filter: blur(26px) saturate(210%);
+  backdrop-filter: blur(26px) saturate(210%);
+  border: 1.5px solid var(--sc-chassis-border);
+  box-shadow: var(--sc-chassis-shadow);
+  overflow: hidden;
+  border-radius: 0;
+}
+html.is-desktop-glass-window .workbench.sc-glass-chassis:not(.is-maximized) {
+  border-radius: 26px;
+}
+.workbench.sc-glass-chassis.is-maximized {
+  border-radius: 0;
+}
+:root[data-theme='dark'] .workbench.sc-glass-chassis {
+  -webkit-backdrop-filter: blur(20px) saturate(210%);
+  backdrop-filter: blur(20px) saturate(210%);
+}
+.workbench.sc-glass-chassis::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--sc-chassis-sheen);
+  pointer-events: none;
+  z-index: 0;
+}
+.workbench.sc-glass-chassis > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ==========================================================================
+   3. Shared Module Glass Cards (Modules 1, 2, 3, 4)
+   ========================================================================== */
+.sc-glass-chassis .nav-rail.crystal-glass-shell {
+  width: 66px !important;
+  flex-shrink: 0;
+  border-radius: 20px !important;
+  background: var(--sc-nav-bg) !important;
+  border: 1px solid var(--sc-mod-border) !important;
+  box-shadow: var(--sc-mod-shadow) !important;
+  -webkit-backdrop-filter: blur(18px) !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+.sc-glass-chassis .nav-panel-slot {
+  width: 274px;
+  flex-shrink: 0;
+}
+
+.sc-glass-chassis .sidebar-pane.lg-material-view,
+.sc-glass-chassis .contacts-pane.lg-material-view {
+  border-radius: 20px !important;
+  background: var(--sc-side-bg) !important;
+  border: 1px solid var(--sc-mod-border) !important;
+  box-shadow: var(--sc-mod-shadow) !important;
+  -webkit-backdrop-filter: blur(18px) !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+.sc-glass-chassis .chat-stage.lg-material-view {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 20px !important;
+  background: var(--sc-chat-bg) !important;
+  border: 1px solid var(--sc-mod-border) !important;
+  box-shadow: var(--sc-mod-shadow) !important;
+  -webkit-backdrop-filter: blur(18px) !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+/* ==========================================================================
+   4. Module 1: NavRail Enhancements (BrandLogo + Theme Toggle + Clean Popover)
+   ========================================================================== */
+.sc-glass-chassis .nav-rail-inner {
+  padding: 14px 0 12px;
+  gap: 0;
+}
+
+.nav-brand-badge {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+  cursor: default;
+}
+
+.sc-glass-chassis .nav-avatar-btn {
+  margin-bottom: 16px;
+}
+
+.sc-glass-chassis .nav-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.nav-theme-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.46);
+  color: var(--color-text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+.nav-theme-btn:hover {
+  background: rgba(255, 255, 255, 0.84);
+  color: var(--color-text);
+  border-color: var(--sc-hairline);
+}
+.nav-theme-btn:active {
+  transform: scale(0.95);
+}
+:root[data-theme='dark'] .nav-theme-btn {
+  background: rgba(255, 255, 255, 0.06);
+  color: #b4c0d4;
+}
+:root[data-theme='dark'] .nav-theme-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #f6fafe;
+}
+
+/* Settings Popover — Glacial Frosted Cards (NO top user status banner) */
+.sc-settings-popover {
+  width: 282px !important;
+  padding: 10px !important;
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.88) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(185%) !important;
+  backdrop-filter: blur(24px) saturate(185%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  box-shadow:
+    0 22px 52px rgba(15, 23, 42, 0.16),
+    0 4px 12px rgba(47, 91, 255, 0.07),
+    inset 0 1px 0 #ffffff !important;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+:root[data-theme='dark'] .sc-settings-popover {
+  background: rgba(18, 24, 40, 0.88) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+}
+
+.sc-pop-caption {
+  padding: 2px 6px 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  letter-spacing: 0.01em;
+}
+
+.sc-pop-card {
+  border-radius: 13px;
+  background: var(--sc-dcard-bg);
+  border: 1px solid var(--sc-dcard-border);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sc-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out);
+}
+.sc-pop-row:hover {
+  background: color-mix(in srgb, var(--color-action) 8%, transparent);
+}
+.sc-pop-row.is-static {
+  cursor: default;
+}
+.sc-pop-row.is-static:hover {
+  background: transparent;
+}
+.sc-pop-row.is-danger {
+  color: var(--sc-danger-ink);
+  font-weight: 600;
+}
+.sc-pop-row.is-danger:hover {
+  background: var(--sc-danger-bg);
+}
+
+.sc-pop-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.sc-pop-row-ic {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--sc-dic-bg);
+  border: 1px solid var(--sc-dic-border);
+  color: var(--color-text-secondary);
+}
+.sc-pop-row.is-danger .sc-pop-row-ic {
+  background: var(--sc-danger-bg);
+  border-color: var(--sc-danger-border);
+  color: var(--sc-danger-ink);
+}
+.sc-pop-sep {
+  height: 1px;
+  background: var(--sc-hairline);
+  margin: 1px 8px;
+}
+
+/* ==========================================================================
+   5. Module 2: Sidebar Glass Refinements
+   ========================================================================== */
+.sc-glass-chassis .search-row {
+  padding: 13px 11px 10px;
+  border-bottom: 1px solid var(--sc-hairline);
+}
+.sc-glass-chassis .conv-item {
+  border-radius: 13px;
+  padding: 9px 10px;
+}
+.sc-glass-chassis .conv-item.pinned:not(.active) {
+  background: rgba(255, 255, 255, 0.42);
+}
+:root[data-theme='dark'] .sc-glass-chassis .conv-item.pinned:not(.active) {
+  background: rgba(255, 255, 255, 0.035);
+}
+.sc-glass-chassis .conv-item.active {
+  background: rgba(47, 91, 255, 0.12) !important;
+  border-color: rgba(47, 91, 255, 0.26) !important;
+  box-shadow: none !important;
+}
+.sc-glass-chassis .conv-item.active::before {
+  display: none;
+}
+.sc-glass-chassis .conv-item.active .conv-title {
+  color: #0c33ee;
+}
+:root[data-theme='dark'] .sc-glass-chassis .conv-item.active {
+  background: rgba(47, 91, 255, 0.24) !important;
+  border-color: rgba(141, 188, 255, 0.34) !important;
+}
+:root[data-theme='dark'] .sc-glass-chassis .conv-item.active .conv-title {
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   6. Circular Glass Orb Window Controls & Flush 60px Headers
+   ========================================================================== */
+.sc-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sc-win-btn {
+  width: 29px;
+  height: 29px;
+  border-radius: 999px;
+  border: 1px solid var(--sc-win-border);
+  background: var(--sc-win-bg);
+  color: var(--sc-win-icon);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    transform 110ms var(--ease-out);
+}
+.sc-win-btn:hover {
+  background: var(--sc-win-hover);
+  transform: translateY(-0.5px);
+}
+.sc-win-btn:active {
+  transform: scale(0.94);
+}
+.sc-win-btn.is-close {
+  background: var(--sc-win-close-bg);
+  border-color: var(--sc-win-close-border);
+  color: var(--sc-win-close-icon);
+}
+.sc-win-btn.is-close:hover {
+  background: var(--sc-win-close-hover);
+  border-color: var(--sc-win-close-hover);
+  color: #ffffff;
+}
+
+.sc-hdr-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--sc-divider);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+.sc-hdr-icon-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out);
+}
+.sc-hdr-icon-btn:hover {
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+  color: var(--color-text);
+}
+.sc-hdr-icon-btn.is-active {
+  background: rgba(47, 91, 255, 0.14);
+  color: #2f5bff;
+  border-color: rgba(47, 91, 255, 0.28);
+}
+:root[data-theme='dark'] .sc-hdr-icon-btn.is-active {
+  background: rgba(47, 91, 255, 0.28);
+  color: #9cc4ff;
+  border-color: rgba(141, 188, 255, 0.38);
+}
+
+.sc-group-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  border: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(47, 91, 255, 0.12);
+  color: #2f5bff;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out);
+}
+.sc-group-count-pill:hover {
+  background: rgba(47, 91, 255, 0.20);
+}
+:root[data-theme='dark'] .sc-group-count-pill {
+  background: rgba(47, 91, 255, 0.22);
+  color: #9cc4ff;
+}
+
+/* Flush 60px Chat Header */
+.sc-glass-chassis .chat-header {
+  height: 60px;
+  min-height: 60px;
+  padding: 0 16px 0 20px;
+  background: var(--sc-header-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
+  border-bottom: 1px solid var(--sc-hairline);
+}
+.sc-glass-chassis .chat-top-veil {
+  height: 22px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 100%);
+}
+:root[data-theme='dark'] .sc-glass-chassis .chat-top-veil {
+  background: linear-gradient(180deg, rgba(13, 18, 30, 0.48) 0%, rgba(13, 18, 30, 0) 100%);
+}
+.sc-glass-chassis .chat-bottom-veil {
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 100%) !important;
+}
+:root[data-theme='dark'] .sc-glass-chassis .chat-bottom-veil {
+  background: linear-gradient(0deg, rgba(13, 18, 30, 0.66) 0%, rgba(13, 18, 30, 0) 100%) !important;
+}
+
+/* Empty Stage Top Bar (hosts window controls + drag region cleanly) */
+.sc-stage-bare-header {
+  height: 60px;
+  min-height: 60px;
+  padding: 0 16px 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  width: 100%;
+}
+.sc-glass-chassis .empty-stage {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  justify-content: flex-start !important;
+  padding: 0 !important;
+  pointer-events: auto !important;
+  height: 100%;
+  width: 100%;
+}
+.sc-empty-center {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding-bottom: 48px;
+  pointer-events: none;
+}
+
+/* ==========================================================================
+   7. Spacious Card-Style Composer (Scheme C · Image 3 Style)
+   ========================================================================== */
+.sc-glass-chassis .floating-dock-layer.composer-area {
+  left: 16px;
+  right: 16px;
+  bottom: 14px;
+}
+
+.sc-composer-card {
+  width: 100%;
+  min-height: 146px;
+  border-radius: 19px;
+  background: var(--sc-composer-bg);
+  border: 1px solid var(--sc-composer-border);
+  box-shadow: var(--sc-composer-shadow);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition:
+    border-color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+.sc-composer-card:focus-within {
+  border-color: color-mix(in srgb, var(--color-action) 42%, var(--sc-composer-border));
+  box-shadow:
+    var(--sc-composer-shadow),
+    0 0 0 3px color-mix(in srgb, var(--color-action) 10%, transparent);
+}
+
+.sc-composer-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 2px;
+}
+
+.sc-composer-toolbar {
+  height: 42px;
+  padding: 2px 12px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sc-toolbar-left,
+.sc-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sc-tool-btn {
+  width: 31px;
+  height: 31px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+.sc-tool-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+  color: var(--color-text);
+}
+.sc-tool-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.sc-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sc-toolbar-vsep {
+  width: 1px;
+  height: 15px;
+  background: var(--sc-divider);
+  margin: 0 4px;
+}
+
+.sc-tool-ai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--sc-ai-bg);
+  color: var(--sc-ai-ink);
+  border: 1px solid var(--sc-ai-border);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    filter 140ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+.sc-tool-ai-chip:hover {
+  filter: brightness(0.96);
+}
+:root[data-theme='dark'] .sc-tool-ai-chip:hover {
+  filter: brightness(1.12);
+}
+.sc-tool-ai-chip:active {
+  transform: scale(0.97);
+}
+
+.sc-composer-body {
+  flex: 1 1 auto;
+  padding: 2px 16px 4px;
+  display: flex;
+  min-height: 54px;
+}
+
+.sc-composer-textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 164px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  padding: 2px 0;
+  overflow-y: auto;
+}
+.sc-composer-textarea:focus,
+.sc-composer-textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.sc-composer-textarea::placeholder {
+  color: var(--color-text-muted);
+}
+
+.sc-composer-footer {
+  height: 46px;
+  padding: 0 13px 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+/* Split Blue Send Pill (发送 | ⌄) */
+.sc-send-split {
+  height: 33px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #2f5bff 0%, #244ee8 100%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: stretch;
+  box-shadow:
+    0 6px 16px rgba(47, 91, 255, 0.30),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 110ms var(--ease-out),
+    box-shadow 150ms var(--ease-out);
+}
+.sc-send-split.is-disabled {
+  opacity: 0.48;
+  box-shadow: none;
+}
+.sc-send-main {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 15px 0 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 140ms var(--ease-out);
+}
+.sc-send-main:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+}
+.sc-send-main:disabled {
+  cursor: not-allowed;
+}
+.sc-send-split-line {
+  width: 1px;
+  align-self: center;
+  height: 14px;
+  background: rgba(255, 255, 255, 0.30);
+}
+.sc-send-caret {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 11px 0 8px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out);
+}
+.sc-send-caret:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.sc-send-mode-popover {
+  width: 224px !important;
+  padding: 6px !important;
+  border-radius: 14px !important;
+  background: rgba(255, 255, 255, 0.94) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(175%) !important;
+  backdrop-filter: blur(20px) saturate(175%) !important;
+}
+:root[data-theme='dark'] .sc-send-mode-popover {
+  background: rgba(18, 24, 40, 0.94) !important;
+}
+.sc-send-mode-opt {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text);
+  cursor: pointer;
+  text-align: left;
+}
+.sc-send-mode-opt:hover {
+  background: color-mix(in srgb, var(--color-action) 10%, transparent);
+}
+.sc-send-mode-opt.is-selected {
+  color: var(--color-action-ink);
+  font-weight: 600;
+}
+
+/* Inline recording chip inside composer toolbar */
+.sc-composer-toolbar .voice-rec-active {
+  height: 29px;
+  padding: 0 8px 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+}
+
+/* ==========================================================================
+   8. Module 4: Independent Far-Right Frosted Glass Module (Behavior A)
+   Sits flush alongside Modules 1-3 on the SAME outer glass baseplate!
+   ========================================================================== */
+.sc-glass-chassis .inspector-drawer-shell {
+  position: relative !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  z-index: 2 !important;
+  width: 0 !important;
+  min-width: 0;
+  margin-left: -12px !important;
+  height: 100% !important;
+  flex-shrink: 0;
+  border-radius: 20px !important;
+  overflow: hidden;
+  opacity: 0;
+  transform: translate3d(18px, 0, 0);
+  pointer-events: none;
+  will-change: width, margin-left, transform, opacity;
+  transition:
+    width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms var(--ease-out);
+}
+.sc-glass-chassis .inspector-drawer-shell.is-open {
+  width: 324px !important;
+  min-width: 324px !important;
+  margin-left: 0 !important;
+  opacity: 1 !important;
+  transform: translate3d(0, 0, 0) !important;
+  pointer-events: auto !important;
+}
+
+.sc-glass-chassis .inspector-pane.lg-material-view {
+  width: 324px !important;
+  min-width: 324px !important;
+  height: 100%;
+  border-radius: 20px !important;
+  background: var(--sc-mod4-bg) !important;
+  -webkit-backdrop-filter: blur(18px) !important;
+  backdrop-filter: blur(18px) !important;
+  border: 1px solid var(--sc-mod-border) !important;
+  box-shadow: var(--sc-mod-shadow) !important;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sc-mod4-header {
+  height: 60px;
+  min-height: 60px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--sc-hairline);
+  background: var(--sc-header-bg);
+  flex-shrink: 0;
+}
+.sc-mod4-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sc-mod4-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sc-mod4-head-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sc-back-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 10px 4px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--sc-back-border);
+  background: var(--sc-back-bg);
+  color: var(--sc-back-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 140ms var(--ease-out);
+}
+.sc-back-pill:hover {
+  filter: brightness(0.95);
+}
+
+.sc-mod4-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 11px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+/* Frosted Grouping Cards inside Module 4 */
+.sc-d-card {
+  border-radius: 15px;
+  background: var(--sc-dcard-bg);
+  border: 1px solid var(--sc-dcard-border);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  box-shadow: inset 0 1px 0 var(--sc-dcard-inset);
+}
+.sc-d-card.is-flush {
+  padding: 4px;
+  gap: 2px;
+}
+
+/* Merged Direct Chat Top Peer Hero Card */
+.sc-peer-hero-card {
+  width: 100%;
+  border-radius: 16px;
+  background: var(--sc-dcard-bg);
+  border: 1px solid var(--sc-dcard-border);
+  padding: 13px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 var(--sc-dcard-inset);
+  transition:
+    background 150ms var(--ease-out),
+    border-color 150ms var(--ease-out);
+}
+.sc-peer-hero-card:hover {
+  border-color: color-mix(in srgb, var(--color-action) 34%, var(--sc-dcard-border));
+}
+.sc-peer-hero-card .u-avatar {
+  border-radius: 999px !important;
+}
+.sc-peer-hero-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sc-peer-hero-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.sc-peer-hero-top strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-peer-hero-sub {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-d-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out);
+}
+.sc-d-row:hover {
+  background: color-mix(in srgb, var(--color-action) 7%, transparent);
+}
+.sc-d-row.is-static {
+  cursor: default;
+}
+.sc-d-row.is-static:hover {
+  background: transparent;
+}
+.sc-d-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.sc-d-row-ic {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--sc-dic-bg);
+  border: 1px solid var(--sc-dic-border);
+  color: var(--color-text-secondary);
+}
+.sc-d-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.sc-d-sep {
+  height: 1px;
+  background: var(--sc-hairline);
+  margin: 2px 9px;
+}
+
+.sc-d-field-btn {
+  width: 100%;
+  border-radius: 10px;
+  background: var(--sc-dfield-bg);
+  border: 1px solid var(--sc-dcard-border);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out);
+}
+.sc-d-field-btn:hover {
+  border-color: color-mix(in srgb, var(--color-action) 34%, var(--sc-dcard-border));
+}
+.sc-d-field-label {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+.sc-d-field-val {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.sc-d-field-val.is-muted {
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.sc-danger-soft-btn {
+  margin-top: auto;
+  width: 100%;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--sc-danger-bg);
+  border: 1px solid var(--sc-danger-border);
+  color: var(--sc-danger-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: filter 140ms var(--ease-out), transform 100ms var(--ease-out);
+}
+.sc-danger-soft-btn:hover {
+  filter: brightness(0.95);
+}
+.sc-danger-soft-btn:active {
+  transform: scale(0.985);
+}
+
+/* Search Subview Filter Chips & Hit Cards */
+.sc-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sc-filter-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--sc-dcard-bg);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--sc-dcard-border);
+  cursor: pointer;
+  transition: background 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.sc-filter-chip.is-on {
+  background: var(--sc-back-bg);
+  color: var(--sc-back-ink);
+  border-color: var(--sc-back-border);
+}
+
+.sc-search-hit-card {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--sc-dcard-bg);
+  border: 1px solid var(--sc-dcard-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms var(--ease-out), background 150ms var(--ease-out);
+}
+.sc-search-hit-card:hover {
+  background: var(--sc-dfield-bg);
+  border-color: rgba(47, 91, 255, 0.34);
+}
+.sc-search-mark {
+  background: rgba(47, 91, 255, 0.15);
+  color: #0c33ee;
+  font-weight: 600;
+  padding: 0 3px;
+  border-radius: 4px;
+}
+:root[data-theme='dark'] .sc-search-mark {
+  background: rgba(47, 91, 255, 0.28);
+  color: #9cc4ff;
+}
+
+/* ==========================================================================
+   9. Contacts Panel (Revised Segmented Bar, Collapsible New Friends, A-Z Rail)
+   ========================================================================== */
+.sc-contacts-head {
+  padding: 14px 12px 10px;
+  border-bottom: 1px solid var(--sc-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex-shrink: 0;
+}
+.sc-contacts-head input {
+  font-size: 13px !important;
+}
+
+.sc-contacts-seg {
+  padding: 3px;
+  border-radius: 11px;
+  background: rgba(205, 214, 226, 0.34);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+}
+:root[data-theme='dark'] .sc-contacts-seg {
+  background: rgba(255, 255, 255, 0.06);
+}
+.sc-contacts-seg-btn {
+  border: 0;
+  background: transparent;
+  padding: 5px 4px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
+}
+.sc-contacts-seg-btn.is-on {
+  background: rgba(255, 255, 255, 0.94);
+  color: #2f5bff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme='dark'] .sc-contacts-seg-btn.is-on {
+  background: rgba(47, 91, 255, 0.28);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.sc-glass-chassis .contacts-scroll {
+  padding: 10px 30px 14px 10px !important;
+}
+
+/* Collapsible New Friends Accordion */
+.sc-nf-accordion {
+  border-radius: 14px;
+  background: rgba(235, 243, 255, 0.62);
+  border: 1px solid rgba(47, 91, 255, 0.18);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 6px;
+}
+:root[data-theme='dark'] .sc-nf-accordion {
+  background: rgba(47, 91, 255, 0.13);
+  border-color: rgba(141, 188, 255, 0.24);
+}
+.sc-nf-head {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.sc-nf-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0c33ee;
+}
+:root[data-theme='dark'] .sc-nf-head-left {
+  color: #9cc4ff;
+}
+.sc-nf-chev {
+  display: inline-flex;
+  transition: transform 180ms var(--ease-out);
+}
+.sc-nf-chev.is-collapsed {
+  transform: rotate(-90deg);
+}
+.sc-nf-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.sc-nf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sc-nf-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.90);
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+:root[data-theme='dark'] .sc-nf-item {
+  background: rgba(15, 20, 34, 0.72);
+}
+.sc-nf-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  cursor: pointer;
+}
+.sc-nf-meta strong {
+  font-size: 12.5px;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-nf-meta small {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-nf-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.sc-nf-ok {
+  border: 0;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #2f5bff;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sc-nf-ok:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.sc-nf-no {
+  border: 1px solid var(--sc-dcard-border);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--sc-dfield-bg);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sc-nf-no:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sc-glass-chassis .friend-item {
+  border-radius: 12px;
+  border: 1px solid transparent;
+}
+.sc-glass-chassis .friend-item.is-selected {
+  background: rgba(47, 91, 255, 0.12);
+  border-color: rgba(47, 91, 255, 0.26);
+}
+.sc-glass-chassis .friend-item.is-selected .friend-name {
+  color: #0c33ee;
+}
+:root[data-theme='dark'] .sc-glass-chassis .friend-item.is-selected {
+  background: rgba(47, 91, 255, 0.24);
+  border-color: rgba(141, 188, 255, 0.34);
+}
+:root[data-theme='dark'] .sc-glass-chassis .friend-item.is-selected .friend-name {
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   10. Centered Editorial Minimal Friend Profile Stage (Contacts Right Pane)
+   ========================================================================== */
+.sc-profile-stage-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+}
+.sc-profile-stage-body {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 0 36px 44px;
+  overflow-y: auto;
+}
+.sc-profile-glass-sheet {
+  position: relative;
+  width: min(440px, 100%);
+  border-radius: 28px;
+  padding: 36px 34px 26px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 20px 54px rgba(15, 23, 42, 0.08),
+    0 4px 14px rgba(47, 91, 255, 0.05),
+    inset 0 1.5px 0 #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+}
+:root[data-theme='dark'] .sc-profile-glass-sheet {
+  background: rgba(22, 29, 48, 0.84);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+.sc-ps-ambient {
+  position: absolute;
+  top: -48px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 300px;
+  height: 150px;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle,
+    rgba(47, 91, 255, 0.15) 0%,
+    rgba(56, 189, 248, 0.10) 45%,
+    transparent 75%
+  );
+  pointer-events: none;
+}
+.sc-ps-hero {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  width: 100%;
+}
+.sc-ps-avatar-ring {
+  position: relative;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 12px 28px rgba(47, 91, 255, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+  margin-bottom: 16px;
+}
+:root[data-theme='dark'] .sc-ps-avatar-ring {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.44);
+}
+.sc-ps-avatar-ring .u-avatar.sz-xl {
+  width: 84px;
+  height: 84px;
+  font-size: 32px;
+  border-radius: 999px !important;
+}
+.sc-ps-name-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.sc-ps-name-line h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--color-text);
+  letter-spacing: -0.02em;
+}
+.sc-ps-handle-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  margin-bottom: 14px;
+}
+.sc-ps-status-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--sc-dcard-bg);
+  border: 1px solid var(--sc-dcard-border);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+.sc-ps-signature {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.65;
+  max-width: 340px;
+}
+.sc-ps-divider {
+  width: 100%;
+  height: 1px;
+  background: var(--sc-hairline);
+  margin: 22px 0 18px;
+}
+.sc-ps-cta-main {
+  width: 100%;
+  height: 44px;
+  border: 0;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #2f5bff 0%, #244ee8 100%);
+  color: #ffffff;
+  font-size: 14.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  margin-bottom: 10px;
+  box-shadow: 0 10px 24px rgba(47, 91, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transition: filter 150ms var(--ease-out), transform 110ms var(--ease-out);
+}
+.sc-ps-cta-main:hover {
+  filter: brightness(1.05);
+}
+.sc-ps-cta-main:active {
+  transform: scale(0.985);
+}
+.sc-ps-actions-sub {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.sc-ps-cta-sub {
+  height: 40px;
+  border-radius: 13px;
+  background: var(--sc-dcard-bg);
+  border: 1px solid var(--sc-dcard-border);
+  color: var(--color-text);
+  font-size: 13.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.sc-ps-cta-sub:hover {
+  background: var(--sc-dfield-bg);
+  border-color: color-mix(in srgb, var(--color-action) 34%, var(--sc-dcard-border));
+}
+.sc-ps-footer-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 12.5px;
+}
+.sc-ps-link {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  font-size: 12.5px;
+  transition: background 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+.sc-ps-link:hover {
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+  color: var(--color-text);
+}
+.sc-ps-link.is-danger {
+  color: var(--sc-danger-ink);
+  font-weight: 600;
+}
+.sc-ps-link.is-danger:hover {
+  background: var(--sc-danger-bg);
+}
+.sc-ps-foot-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--sc-divider);
+}
+
+/* ==========================================================================
+   11. Centered Profile Modal & Dialog Glacial Polish
+   ========================================================================== */
+.lg-dialog-backdrop {
+  -webkit-backdrop-filter: blur(8px) !important;
+  backdrop-filter: blur(8px) !important;
+}
+html.is-desktop-glass-window .lg-dialog-backdrop {
+  border-radius: 26px;
+}
+
+/* ==========================================================================
+   12. Responsive Safeguard (Narrow / Mobile Viewports)
+   ========================================================================== */
+@media (max-width: 768px) {
+  .workbench.sc-glass-chassis {
+    padding: 0 !important;
+    gap: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+  .sc-glass-chassis .nav-rail.crystal-glass-shell,
+  .sc-glass-chassis .sidebar-pane.lg-material-view,
+  .sc-glass-chassis .contacts-pane.lg-material-view,
+  .sc-glass-chassis .chat-stage.lg-material-view {
+    border-radius: 0 !important;
+    border: none !important;
+  }
+  .sc-glass-chassis .nav-brand-badge,
+  .sc-glass-chassis .nav-theme-btn {
+    display: none;
+  }
+  .sc-glass-chassis .nav-bottom {
+    flex-direction: row;
+    width: auto;
+  }
+  .sc-glass-chassis .inspector-drawer-shell {
+    position: fixed !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: min(324px, 100vw) !important;
+    margin-left: 0 !important;
+    z-index: 40 !important;
+    transform: translate3d(100%, 0, 0);
+  }
+  .sc-glass-chassis .inspector-drawer-shell.is-open {
+    width: min(324px, 100vw) !important;
+    transform: translate3d(0, 0, 0);
+  }
+  .sc-glass-chassis .floating-dock-layer.composer-area {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+  }
+}

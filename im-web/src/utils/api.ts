@@ -119,6 +119,7 @@ function sendXhrOnce<T>(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', resolveApiUrl(path), true);
+    xhr.timeout = 120_000;
     if (token) {
       xhr.setRequestHeader('Authorization', 'Bearer ' + token);
     }
@@ -141,6 +142,8 @@ function sendXhrOnce<T>(
       }
     };
     xhr.onerror = () => reject(new Error('网络异常，文件上传失败'));
+    xhr.onabort = () => reject(new Error('文件上传已取消'));
+    xhr.ontimeout = () => reject(new Error('文件上传超时，请检查网络后重试'));
     xhr.send(form);
   });
 }

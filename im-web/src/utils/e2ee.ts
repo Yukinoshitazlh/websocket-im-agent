@@ -29,22 +29,49 @@ export interface E2eeEnvelope {
 
 const KEYPAIR_PREFIX = 'pulseim_e2ee_kp_v1_';
 const PINNED_KEYS_PREFIX = 'pulseim_e2ee_pinned_v1_';
+const MAX_PEER_KEY_CACHE = 128;
+const MAX_DERIVED_AES_CACHE = 64;
+const MAX_PARSED_JWK_CACHE = 64;
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+const HKDF_ZERO_SALT = new Uint8Array(16);
+const HKDF_INFO_V1 = TEXT_ENCODER.encode('pulseim-e2ee-v1');
+const HKDF_INFO_V2 = TEXT_ENCODER.encode('pulseim-e2ee-v2');
 const peerKeyCache = new Map<string, E2eeKeyInfo>();
 const derivedAesCache = new Map<string, CryptoKey>();
 const memoryKeyPairCache = new Map<string, StoredKeyPair>();
+const pinnedPeerMapCache = new Map<string, Record<string, string>>();
+const parsedPubJwkCache = new Map<string, { jwk: JsonWebKey; thumb: string }>();
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  while (cache.size > maxSize) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
 
 function toBase64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
+  const CHUNK = 0x2000;
+  if (bytes.length <= CHUNK) {
+    return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
   }
-  return btoa(bin);
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK) as unknown as number[]));
+  }
+  return btoa(parts.join(''));
 }
 
 function fromBase64(b64: string): Uint8Array {
   const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
+  const len = bin.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
     out[i] = bin.charCodeAt(i);
   }
   return out;
@@ -55,10 +82,21 @@ function jwkThumbIdentity(jwk?: JsonWebKey | null): string {
   return `${jwk.crv || 'P-256'}:${jwk.x}:${jwk.y}`;
 }
 
+function getParsedPubJwk(jwkStr: string): { jwk: JsonWebKey; thumb: string } {
+  const hit = parsedPubJwkCache.get(jwkStr);
+  if (hit) return hit;
+  const jwk = JSON.parse(jwkStr) as JsonWebKey;
+  const entry = { jwk, thumb: jwkThumbIdentity(jwk) };
+  setBoundedCache(parsedPubJwkCache, jwkStr, entry, MAX_PARSED_JWK_CACHE);
+  return entry;
+}
+
 export function clearE2eeRuntimeCaches(): void {
   peerKeyCache.clear();
   derivedAesCache.clear();
   memoryKeyPairCache.clear();
+  pinnedPeerMapCache.clear();
+  parsedPubJwkCache.clear();
 }
 
 export function isWebCryptoE2eeSupported(): boolean {
@@ -138,18 +176,26 @@ async function getOrCreateLocalKeyPair(userId: string): Promise<StoredKeyPair> {
 }
 
 function getPinnedPeerMap(myUserId: string): Record<string, string> {
+  const cached = pinnedPeerMapCache.get(myUserId);
+  if (cached) return cached;
   try {
     const raw = localStorage.getItem(`${PINNED_KEYS_PREFIX}${myUserId}`);
-    if (!raw) return {};
+    if (!raw) {
+      const empty: Record<string, string> = {};
+      setBoundedCache(pinnedPeerMapCache, myUserId, empty, 4);
+      return empty;
+    }
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    const map = parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+    setBoundedCache(pinnedPeerMapCache, myUserId, map, 4);
+    return map;
   } catch {
     return {};
   }
 }
 
-function pinPeerPublicKey(myUserId: string, peerUserId: string, jwk: JsonWebKey): void {
-  const thumb = jwkThumbIdentity(jwk);
+function pinPeerPublicKey(myUserId: string, peerUserId: string, jwk: JsonWebKey, precomputedThumb?: string): void {
+  const thumb = precomputedThumb || jwkThumbIdentity(jwk);
   if (!thumb) return;
   try {
     const map = getPinnedPeerMap(myUserId);
@@ -172,7 +218,7 @@ export async function ensureAndPublishMyE2eeKey(userId: string, token: string): 
         publicKeyJwk: JSON.stringify(kp.publicJwk)
       })
     });
-    peerKeyCache.set(userId, info);
+    setBoundedCache(peerKeyCache, userId, info, MAX_PEER_KEY_CACHE);
     return info;
   } catch {
     return null;
@@ -191,7 +237,7 @@ export async function fetchPeerE2eeKey(
   try {
     const info = await apiRequest<E2eeKeyInfo | null>(`/api/e2ee/keys/${encodeURIComponent(peerUserId)}`, token);
     if (info) {
-      peerKeyCache.set(peerUserId, info);
+      setBoundedCache(peerKeyCache, peerUserId, info, MAX_PEER_KEY_CACHE);
     }
     return info;
   } catch {
@@ -220,26 +266,25 @@ async function deriveAesGcmKey(myPrivateJwk: JsonWebKey, otherPublicJwk: JsonWeb
   );
   const sharedBits = await crypto.subtle.deriveBits({ name: 'ECDH', public: pubKey }, privKey, 256);
   const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
-  const infoText = version === 2 ? 'pulseim-e2ee-v2' : 'pulseim-e2ee-v1';
   const aesKey = await crypto.subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
-      salt: new Uint8Array(16),
-      info: new TextEncoder().encode(infoText)
+      salt: HKDF_ZERO_SALT,
+      info: version === 2 ? HKDF_INFO_V2 : HKDF_INFO_V1
     },
     hkdfKey,
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
   );
-  derivedAesCache.set(cacheKey, aesKey);
+  setBoundedCache(derivedAesCache, cacheKey, aesKey, MAX_DERIVED_AES_CACHE);
   return aesKey;
 }
 
 function buildV2Aad(convId: string, senderId: string, senderPub: JsonWebKey, peerPub: JsonWebKey): Uint8Array {
   const aadStr = `v2|${convId}|${senderId}|${jwkThumbIdentity(senderPub)}|${jwkThumbIdentity(peerPub)}`;
-  return new TextEncoder().encode(aadStr);
+  return TEXT_ENCODER.encode(aadStr);
 }
 
 export async function encryptE2eeMessage(
@@ -249,14 +294,14 @@ export async function encryptE2eeMessage(
   conversationId = ''
 ): Promise<string> {
   const kp = await getOrCreateLocalKeyPair(myUserId);
-  const peerPub = JSON.parse(peerPublicJwkStr) as JsonWebKey;
+  const { jwk: peerPub } = getParsedPubJwk(peerPublicJwkStr);
   const aesKey = await deriveAesGcmKey(kp.privateJwk, peerPub, 2);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const aad = buildV2Aad(conversationId, String(myUserId), kp.publicJwk, peerPub);
   const encrypted = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: aad as unknown as BufferSource },
     aesKey,
-    new TextEncoder().encode(plaintext)
+    TEXT_ENCODER.encode(plaintext)
   );
   const envelope: E2eeEnvelope = {
     v: 2,
@@ -285,6 +330,12 @@ export async function decryptE2eeMessage(
     if (!env || (env.v !== 1 && env.v !== 2) || !env.iv || !env.ct || !env.senderPub || !env.peerPub) {
       return '🔒 端到端加密信封格式异常（已拦截未加密或被篡改内容）';
     }
+    if (env.convId && options?.conversationId && String(env.convId) !== String(options.conversationId)) {
+      return '🔒 端到端加密校验失败：消息会话标识不匹配（已拦截跨会话重放）';
+    }
+    if (env.v === 2 && env.senderId && String(env.senderId) !== String(senderId)) {
+      return '⚠️ 端到端加密校验失败：发送方身份与信封声明不一致';
+    }
     const kp = await getOrCreateLocalKeyPair(myUserId);
     const isSelfSender = String(senderId) === String(myUserId);
     const otherPub = isSelfSender ? env.peerPub : env.senderPub;
@@ -298,11 +349,11 @@ export async function decryptE2eeMessage(
       const expectedStr = options?.expectedPeerPubJwk || peerKeyCache.get(String(senderId))?.publicKeyJwk || null;
       if (expectedStr) {
         try {
-          const expectedThumb = jwkThumbIdentity(JSON.parse(expectedStr) as JsonWebKey);
+          const { thumb: expectedThumb } = getParsedPubJwk(expectedStr);
           if (expectedThumb && expectedThumb !== otherThumb) {
             return '⚠️ 端到端加密校验失败：发送方公钥与已注册公钥不匹配（可能被篡改或对方更换了设备）';
           }
-          pinPeerPublicKey(myUserId, String(senderId), otherPub);
+          pinPeerPublicKey(myUserId, String(senderId), otherPub, otherThumb);
         } catch {
           // ignore parse error on cached key
         }
@@ -311,7 +362,7 @@ export async function decryptE2eeMessage(
         if (pinned && pinned !== otherThumb) {
           return '⚠️ 端到端加密校验失败：发送方公钥与历史信任指纹不一致';
         }
-        pinPeerPublicKey(myUserId, String(senderId), otherPub);
+        pinPeerPublicKey(myUserId, String(senderId), otherPub, otherThumb);
       }
     }
 
@@ -336,7 +387,7 @@ export async function decryptE2eeMessage(
           };
 
     const plainBuf = await crypto.subtle.decrypt(decryptParams, aesKey, ctBytes.buffer as ArrayBuffer);
-    return new TextDecoder().decode(plainBuf);
+    return TEXT_DECODER.decode(plainBuf);
   } catch {
     return '🔒 该消息由其他设备密钥端到端加密，或校验未通过，当前设备无法解密';
   }
