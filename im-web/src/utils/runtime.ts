@@ -730,17 +730,49 @@ export async function syncDesktopWindowTheme(theme: 'light' | 'dark'): Promise<v
   }
 }
 
+export type DesktopResizeDirection =
+  | 'East'
+  | 'North'
+  | 'NorthEast'
+  | 'NorthWest'
+  | 'South'
+  | 'SouthEast'
+  | 'SouthWest'
+  | 'West';
+
+export async function startDesktopWindowResize(direction: DesktopResizeDirection): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().startResizeDragging(direction);
+  } catch {
+    // ignore
+  }
+}
+
 export async function setDesktopMainWindowMode(
   mode: 'auth' | 'workbench',
   opts?: { width?: number; height?: number; recenter?: boolean }
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
-    const { Effect, EffectState, getCurrentWindow, LogicalSize } = await import('@tauri-apps/api/window');
+    const { getCurrentWindow, LogicalSize } = await import('@tauri-apps/api/window');
     const win = getCurrentWindow();
+    const currentTheme =
+      typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
+        ? 'dark'
+        : 'light';
+
+    // 关闭 Windows 原生 DWM 阴影与固定 8px Acrylic 雾化层，使底层透明玻璃自由呈现 32px 大圆角与真实清透桌面穿透感
+    await win.setShadow(false).catch(() => {});
+    await win.clearEffects().catch(() => {});
+    await win.setTheme(currentTheme).catch(() => {});
+
     if (mode === 'auth') {
-      const w = Math.max(340, Math.min(520, Math.round(opts?.width ?? 368)));
-      const h = Math.max(440, Math.min(760, Math.round(opts?.height ?? 508)));
+      // 预留四周 12px 透明阴影安全区（共 +24px），确保 28px 大圆角登录窗柔和投影不被裁切
+      const halo = 24;
+      const w = Math.max(340, Math.min(520, Math.round(opts?.width ?? 368))) + halo;
+      const h = Math.max(440, Math.min(760, Math.round(opts?.height ?? 508))) + halo;
       try {
         if (await win.isMaximized()) {
           await win.unmaximize();
@@ -748,42 +780,20 @@ export async function setDesktopMainWindowMode(
       } catch {
         // ignore
       }
-      await win.setMinSize(new LogicalSize(340, 440)).catch(() => {});
+      await win.setMinSize(new LogicalSize(340 + halo, 440 + halo)).catch(() => {});
       await win.setResizable(false).catch(() => {});
       await win.setSize(new LogicalSize(w, h)).catch(() => {});
-      const currentTheme =
-        typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
-          ? 'dark'
-          : 'light';
-      await win.setTheme(currentTheme).catch(() => {});
-      await win
-        .setEffects({
-          effects: [Effect.Acrylic, Effect.Mica, Effect.UnderWindowBackground],
-          state: EffectState.Active,
-          radius: 10
-        })
-        .catch(() => {});
       if (opts?.recenter !== false) {
         await win.center().catch(() => {});
       }
     } else {
-      const w = Math.max(960, Math.min(2400, Math.round(opts?.width ?? 1260)));
-      const h = Math.max(640, Math.min(1600, Math.round(opts?.height ?? 820)));
+      // 预留四周 14px 透明阴影安全区（共 +28px），保证 32px 大圆角透明底盘完整悬浮
+      const halo = 28;
+      const w = Math.max(960, Math.min(2400, Math.round(opts?.width ?? 1260))) + halo;
+      const h = Math.max(640, Math.min(1600, Math.round(opts?.height ?? 820))) + halo;
       await win.setResizable(true).catch(() => {});
-      await win.setMinSize(new LogicalSize(960, 640)).catch(() => {});
+      await win.setMinSize(new LogicalSize(960 + halo, 640 + halo)).catch(() => {});
       await win.setSize(new LogicalSize(w, h)).catch(() => {});
-      const currentTheme =
-        typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
-          ? 'dark'
-          : 'light';
-      await win.setTheme(currentTheme).catch(() => {});
-      await win
-        .setEffects({
-          effects: [Effect.Acrylic, Effect.Mica, Effect.UnderWindowBackground],
-          state: EffectState.Active,
-          radius: 10
-        })
-        .catch(() => {});
       if (opts?.recenter !== false) {
         await win.center().catch(() => {});
       }
@@ -965,12 +975,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.3.1-web';
+  if (!isTauriRuntime()) return '4.3.2-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.3.1';
+    return '4.3.2';
   }
 }
 

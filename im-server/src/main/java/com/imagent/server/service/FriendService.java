@@ -45,6 +45,19 @@ public class FriendService {
 
     public static final int STATUS_FRIEND = 1;
     public static final int STATUS_BLOCKED = 2;
+    /** 拉黑原好友（保留原好友标记，解除拉黑且对方未删好友时自动恢复通讯录好友关系） */
+    public static final int STATUS_BLOCKED_FRIEND = 3;
+    private static final List<Integer> BLOCKED_STATUSES = List.of(STATUS_BLOCKED, STATUS_BLOCKED_FRIEND);
+
+    private static boolean isBlockedStatus(Integer status) {
+        return Integer.valueOf(STATUS_BLOCKED).equals(status)
+                || Integer.valueOf(STATUS_BLOCKED_FRIEND).equals(status);
+    }
+
+    private static boolean hasFriendTie(Integer status) {
+        return Integer.valueOf(STATUS_FRIEND).equals(status)
+                || Integer.valueOf(STATUS_BLOCKED_FRIEND).equals(status);
+    }
 
     private final ImFriendshipMapper friendshipMapper;
     private final ImFriendRequestMapper friendRequestMapper;
@@ -71,6 +84,15 @@ public class FriendService {
         Map<Long, Boolean> onlineMap = presenceService != null
                 ? presenceService.resolveVisibleOnlineMap(userId, friendIds)
                 : resolveOnlineFlags(friendIds);
+        // 若对方已拉黑我，隐去对方的在线绿点避免泄露在线状态
+        Set<Long> blockedBySet = friendshipMapper.selectList(
+                        new LambdaQueryWrapper<ImFriendship>()
+                                .in(ImFriendship::getUserId, friendIds)
+                                .eq(ImFriendship::getFriendId, userId)
+                                .in(ImFriendship::getStatus, BLOCKED_STATUSES))
+                .stream()
+                .map(ImFriendship::getUserId)
+                .collect(Collectors.toSet());
 
         String kw = keyword == null ? "" : keyword.trim().toLowerCase();
         List<UserProfileVO> result = new ArrayList<>();
@@ -87,7 +109,8 @@ public class FriendService {
                     continue;
                 }
             }
-            result.add(toProfileVO(u, onlineMap.getOrDefault(fid, false), "FRIEND", null));
+            boolean visibleOnline = !blockedBySet.contains(fid) && Boolean.TRUE.equals(onlineMap.getOrDefault(fid, false));
+            result.add(toProfileVO(u, visibleOnline, "FRIEND", null));
         }
         // 在线好友优先展示
         result.sort((a, b) -> Boolean.compare(Boolean.TRUE.equals(b.getOnline()), Boolean.TRUE.equals(a.getOnline())));
@@ -101,7 +124,7 @@ public class FriendService {
         List<ImFriendship> edges = friendshipMapper.selectList(
                 new LambdaQueryWrapper<ImFriendship>()
                         .eq(ImFriendship::getUserId, userId)
-                        .eq(ImFriendship::getStatus, STATUS_BLOCKED)
+                        .in(ImFriendship::getStatus, BLOCKED_STATUSES)
                         .orderByDesc(ImFriendship::getUpdatedAt));
         if (edges.isEmpty()) {
             return Collections.emptyList();
@@ -297,7 +320,7 @@ public class FriendService {
     }
 
     /**
-     * 删除好友（解除双向好友关系，历史记录保留但禁止继续私聊）
+     * 删除好友（解除双向好友关系，历史记录保留但禁止继续私聊；若对方正在拉黑自己则降级其拉黑标记，防止解除拉黑后复活好友）
      */
     @Transactional(rollbackFor = Exception.class)
     public void deleteFriend(Long userId, Long friendId) {
@@ -305,26 +328,42 @@ public class FriendService {
                 .eq(ImFriendship::getUserId, userId)
                 .eq(ImFriendship::getFriendId, friendId)
                 .eq(ImFriendship::getStatus, STATUS_FRIEND));
-        friendshipMapper.delete(new LambdaQueryWrapper<ImFriendship>()
-                .eq(ImFriendship::getUserId, friendId)
-                .eq(ImFriendship::getFriendId, userId)
-                .eq(ImFriendship::getStatus, STATUS_FRIEND));
+        ImFriendship peerEdge = findEdge(friendId, userId);
+        if (peerEdge != null) {
+            if (Integer.valueOf(STATUS_FRIEND).equals(peerEdge.getStatus())) {
+                friendshipMapper.deleteById(peerEdge.getId());
+            } else if (Integer.valueOf(STATUS_BLOCKED_FRIEND).equals(peerEdge.getStatus())) {
+                peerEdge.setStatus(STATUS_BLOCKED);
+                friendshipMapper.updateById(peerEdge);
+            }
+        }
         pushFriendEvent(friendId, "FRIEND_REMOVED", userId, "", "");
     }
 
     /**
-     * 拉黑用户（置本人侧为 BLOCKED，移除对方侧好友关系并拒绝待处理申请）
+     * 拉黑用户（原好友记为 STATUS_BLOCKED_FRIEND 且保留对方侧关系，解除拉黑时自动恢复通讯录；非好友记为 STATUS_BLOCKED）
      */
     @Transactional(rollbackFor = Exception.class)
     public void blockUser(Long userId, Long targetUserId) {
         if (userId.equals(targetUserId)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不能拉黑自己");
         }
-        upsertFriendship(userId, targetUserId, STATUS_BLOCKED);
-        friendshipMapper.delete(new LambdaQueryWrapper<ImFriendship>()
-                .eq(ImFriendship::getUserId, targetUserId)
-                .eq(ImFriendship::getFriendId, userId)
-                .eq(ImFriendship::getStatus, STATUS_FRIEND));
+        ImFriendship myEdge = findEdge(userId, targetUserId);
+        ImFriendship peerEdge = findEdge(targetUserId, userId);
+        boolean wasFriend = myEdge != null && hasFriendTie(myEdge.getStatus())
+                && peerEdge != null && hasFriendTie(peerEdge.getStatus());
+        int nextStatus = wasFriend ? STATUS_BLOCKED_FRIEND : STATUS_BLOCKED;
+        if (myEdge != null) {
+            myEdge.setStatus(nextStatus);
+            friendshipMapper.updateById(myEdge);
+        } else {
+            ImFriendship edge = new ImFriendship();
+            edge.setUserId(userId);
+            edge.setFriendId(targetUserId);
+            edge.setStatus(nextStatus);
+            edge.setRemarkName("");
+            friendshipMapper.insert(edge);
+        }
 
         List<ImFriendRequest> pending = friendRequestMapper.selectList(
                 new LambdaQueryWrapper<ImFriendRequest>()
@@ -338,17 +377,31 @@ public class FriendService {
             r.setHandledAt(LocalDateTime.now());
             friendRequestMapper.updateById(r);
         }
-        pushFriendEvent(targetUserId, "FRIEND_REMOVED", userId, "", "");
+        pushFriendEvent(targetUserId, "FRIEND_BLOCKED", userId, "", "");
     }
 
     /**
-     * 解除拉黑
+     * 解除拉黑（原好友且对方未删除时自动恢复为好友并回到通讯录；非好友或已被对方删除则移除记录）
      */
+    @Transactional(rollbackFor = Exception.class)
     public void unblockUser(Long userId, Long targetUserId) {
-        friendshipMapper.delete(new LambdaQueryWrapper<ImFriendship>()
-                .eq(ImFriendship::getUserId, userId)
-                .eq(ImFriendship::getFriendId, targetUserId)
-                .eq(ImFriendship::getStatus, STATUS_BLOCKED));
+        ImFriendship myEdge = findEdge(userId, targetUserId);
+        if (myEdge == null || !isBlockedStatus(myEdge.getStatus())) {
+            return;
+        }
+        ImFriendship peerEdge = findEdge(targetUserId, userId);
+        boolean restoreFriend =
+                (Integer.valueOf(STATUS_BLOCKED_FRIEND).equals(myEdge.getStatus())
+                        && peerEdge != null && hasFriendTie(peerEdge.getStatus()))
+                || (Integer.valueOf(STATUS_BLOCKED).equals(myEdge.getStatus())
+                        && peerEdge != null && Integer.valueOf(STATUS_FRIEND).equals(peerEdge.getStatus()));
+        if (restoreFriend) {
+            myEdge.setStatus(STATUS_FRIEND);
+            friendshipMapper.updateById(myEdge);
+            pushFriendEvent(targetUserId, "FRIEND_UNBLOCKED", userId, "", "");
+        } else {
+            friendshipMapper.deleteById(myEdge.getId());
+        }
     }
 
     /**
@@ -361,10 +414,10 @@ public class FriendService {
         ImFriendship myEdge = findEdge(senderId, peerId);
         ImFriendship peerEdge = findEdge(peerId, senderId);
 
-        if (myEdge != null && Integer.valueOf(STATUS_BLOCKED).equals(myEdge.getStatus())) {
+        if (myEdge != null && isBlockedStatus(myEdge.getStatus())) {
             throw new BizException(ErrorCode.FORBIDDEN, "你已将对方加入黑名单，请先解除拉黑");
         }
-        if (peerEdge != null && Integer.valueOf(STATUS_BLOCKED).equals(peerEdge.getStatus())) {
+        if (peerEdge != null && isBlockedStatus(peerEdge.getStatus())) {
             throw new BizException(ErrorCode.FORBIDDEN, "消息已发出，但被对方拒收");
         }
         boolean mutualFriend = myEdge != null && Integer.valueOf(STATUS_FRIEND).equals(myEdge.getStatus())
@@ -461,9 +514,9 @@ public class FriendService {
             }
             Integer mySt = myEdges.get(vo.getId());
             Integer peerSt = peerEdges.get(vo.getId());
-            if (Integer.valueOf(STATUS_BLOCKED).equals(mySt)) {
+            if (isBlockedStatus(mySt)) {
                 vo.setRelationStatus("BLOCKED");
-            } else if (Integer.valueOf(STATUS_BLOCKED).equals(peerSt)) {
+            } else if (isBlockedStatus(peerSt)) {
                 vo.setRelationStatus("BLOCKED_BY");
             } else if (Integer.valueOf(STATUS_FRIEND).equals(mySt) && Integer.valueOf(STATUS_FRIEND).equals(peerSt)) {
                 vo.setRelationStatus("FRIEND");
@@ -487,7 +540,7 @@ public class FriendService {
 
     public boolean isBlockedBy(Long userId, Long potentialBlockerId) {
         ImFriendship edge = findEdge(potentialBlockerId, userId);
-        return edge != null && Integer.valueOf(STATUS_BLOCKED).equals(edge.getStatus());
+        return edge != null && isBlockedStatus(edge.getStatus());
     }
 
     private ImFriendship findEdge(Long userId, Long friendId) {

@@ -68,7 +68,10 @@ export function createChatSocialSlice(
         return;
       }
       if (inflightContactsLoad) {
-        return inflightContactsLoad;
+        if (!force) {
+          return inflightContactsLoad;
+        }
+        await inflightContactsLoad;
       }
       inflightContactsLoad = (async () => {
         try {
@@ -156,12 +159,13 @@ export function createChatSocialSlice(
       await apiRequest<void>(`/api/friends/${encodeURIComponent(targetUserId)}/block`, get().token, {
         method: 'DELETE'
       });
-      await get().loadContactsData();
+      await get().loadContactsData({ force: true });
       const vp = get().viewingProfile;
       if (vp && String(vp.id) === String(targetUserId)) {
         await get().openProfile(targetUserId);
       }
-      get().pushToast('已移出黑名单', 'success');
+      const restored = get().friends.some((f) => String(f.id) === String(targetUserId));
+      get().pushToast(restored ? '已解除拉黑，好友已恢复至通讯录' : '已移出黑名单', 'success');
     },
 
     loadMyLlmConfig: async () => {

@@ -178,6 +178,78 @@ class V21ProductFeaturesTest {
         mutual2.setStatus(FriendService.STATUS_FRIEND);
         when(friendshipMapper.selectOne(any())).thenReturn(mutual1, mutual2);
         service.assertCanDirectChat(1L, 2L);
+
+        // 4. 拉黑原好友（STATUS_BLOCKED_FRIEND）同样拦截双方私聊
+        ImFriendship blockedFriendEdge = new ImFriendship();
+        blockedFriendEdge.setStatus(FriendService.STATUS_BLOCKED_FRIEND);
+        when(friendshipMapper.selectOne(any())).thenReturn(blockedFriendEdge, mutual2);
+        BizException selfBlocked = assertThrows(BizException.class, () -> service.assertCanDirectChat(1L, 2L));
+        assertTrue(selfBlocked.getMessage().contains("黑名单"));
+
+        when(friendshipMapper.selectOne(any())).thenReturn(mutual1, blockedFriendEdge);
+        BizException peerBlockedFriend = assertThrows(BizException.class, () -> service.assertCanDirectChat(1L, 2L));
+        assertTrue(peerBlockedFriend.getMessage().contains("拒收"));
+    }
+
+    @Test
+    void blockAndUnblockFriendShouldRestoreContactsWhileStrangerStaysRemoved() {
+        FriendService service = new FriendService(
+                friendshipMapper, friendRequestMapper, userMapper, redisTemplate, messagePushHelper, mockPresenceService);
+
+        // 1. 拉黑原好友：保留对方侧关系，本人侧标记为 STATUS_BLOCKED_FRIEND
+        ImFriendship myEdge = new ImFriendship();
+        myEdge.setId(101L);
+        myEdge.setUserId(1L);
+        myEdge.setFriendId(2L);
+        myEdge.setStatus(FriendService.STATUS_FRIEND);
+
+        ImFriendship peerEdge = new ImFriendship();
+        peerEdge.setId(102L);
+        peerEdge.setUserId(2L);
+        peerEdge.setFriendId(1L);
+        peerEdge.setStatus(FriendService.STATUS_FRIEND);
+
+        when(friendshipMapper.selectOne(any())).thenReturn(myEdge, peerEdge);
+        when(friendRequestMapper.selectList(any())).thenReturn(List.of());
+        service.blockUser(1L, 2L);
+
+        assertEquals(FriendService.STATUS_BLOCKED_FRIEND, myEdge.getStatus());
+        verify(friendshipMapper).updateById(myEdge);
+        verify(friendshipMapper, never()).delete(any());
+
+        // 2. 解除拉黑且对方未删好友：自动恢复为 STATUS_FRIEND 回到通讯录
+        when(friendshipMapper.selectOne(any())).thenReturn(myEdge, peerEdge);
+        service.unblockUser(1L, 2L);
+
+        assertEquals(FriendService.STATUS_FRIEND, myEdge.getStatus());
+        verify(friendshipMapper, never()).deleteById(101L);
+
+        // 3. 拉黑陌生人后解除：直接删除拉黑记录，不误加好友
+        ImFriendship strangerBlocked = new ImFriendship();
+        strangerBlocked.setId(201L);
+        strangerBlocked.setUserId(1L);
+        strangerBlocked.setFriendId(3L);
+        strangerBlocked.setStatus(FriendService.STATUS_BLOCKED);
+
+        when(friendshipMapper.selectOne(any())).thenReturn(strangerBlocked, (ImFriendship) null);
+        service.unblockUser(1L, 3L);
+        verify(friendshipMapper).deleteById(201L);
+
+        // 4. 被拉黑期间对方主动删好友：对方侧降级为 STATUS_BLOCKED，日后解除拉黑不复活已删好友
+        ImFriendship blockerEdge = new ImFriendship();
+        blockerEdge.setId(301L);
+        blockerEdge.setUserId(1L);
+        blockerEdge.setFriendId(4L);
+        blockerEdge.setStatus(FriendService.STATUS_BLOCKED_FRIEND);
+
+        when(friendshipMapper.selectOne(any())).thenReturn(blockerEdge);
+        service.deleteFriend(4L, 1L);
+        assertEquals(FriendService.STATUS_BLOCKED, blockerEdge.getStatus());
+        verify(friendshipMapper).updateById(blockerEdge);
+
+        when(friendshipMapper.selectOne(any())).thenReturn(blockerEdge, (ImFriendship) null);
+        service.unblockUser(1L, 4L);
+        verify(friendshipMapper).deleteById(301L);
     }
 
     @Test

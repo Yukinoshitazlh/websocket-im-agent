@@ -10,11 +10,17 @@
     <script>
       (function () {
         try {
+          var isDesktop = Boolean(window.__TAURI_INTERNALS__);
+          if (isDesktop) {
+            document.documentElement.style.background = 'transparent';
+          }
           var t = localStorage.getItem('im_theme');
           if (t === 'dark' || t === 'light') {
             document.documentElement.setAttribute('data-theme', t);
             document.documentElement.setAttribute('data-lg-theme', t);
-            document.documentElement.style.colorScheme = t;
+            if (!isDesktop) {
+              document.documentElement.style.colorScheme = t;
+            }
           }
         } catch (e) {}
       })();

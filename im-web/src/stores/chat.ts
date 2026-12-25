@@ -1360,7 +1360,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }
         root.setAttribute('data-theme', next);
         root.setAttribute('data-lg-theme', next);
-        root.style.colorScheme = next;
+        // 透明桌面主窗不在 html 根元素上写 color-scheme: dark，避免 Chromium/WebView2 在透明圆角外填充不透明暗黑画布底色
+        root.style.colorScheme = isTauriRuntime() && !getPopoutConversationIdFromUrl() ? '' : next;
         if (isTauriRuntime() && !getPopoutConversationIdFromUrl()) {
           void syncDesktopWindowTheme(next);
           if (isSwitching) {

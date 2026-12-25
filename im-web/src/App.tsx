@@ -66,8 +66,10 @@ import {
   openDesktopRtcWindow,
   resolveAssetUrl,
   setDesktopMainWindowMode,
+  startDesktopWindowResize,
   syncDesktopUnreadCount,
-  toggleMaximizeDesktopWindow
+  toggleMaximizeDesktopWindow,
+  type DesktopResizeDirection
 } from './utils/runtime';
 import { AuthView } from './components/AuthView';
 import { ChatComposer, type MentionOption } from './components/ChatComposer';
@@ -111,6 +113,17 @@ const ZH_GLASS_STRINGS: Partial<GlassStrings> = {
   morePathLevels: '更多路径层级',
   moreToolbarItems: '更多工具项'
 };
+
+const DESKTOP_RESIZE_HANDLES: Array<{ dir: DesktopResizeDirection; cls: string }> = [
+  { dir: 'North', cls: 'edge-n' },
+  { dir: 'South', cls: 'edge-s' },
+  { dir: 'East', cls: 'edge-e' },
+  { dir: 'West', cls: 'edge-w' },
+  { dir: 'NorthWest', cls: 'corner-nw' },
+  { dir: 'NorthEast', cls: 'corner-ne' },
+  { dir: 'SouthWest', cls: 'corner-sw' },
+  { dir: 'SouthEast', cls: 'corner-se' }
+];
 
 function WorkbenchShell() {
   const token = useChatStore((s) => s.token);
@@ -339,6 +352,12 @@ function WorkbenchShell() {
       unlisten?.();
     };
   }, [isDesktop]);
+
+  useLayoutEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('is-desktop-maximized', isDesktop && isDesktopMaximized);
+    }
+  }, [isDesktop, isDesktopMaximized]);
 
   useLayoutEffect(() => {
     if (typeof document !== 'undefined') {
@@ -1863,6 +1882,24 @@ function WorkbenchShell() {
           ) : null}
         </div>
       )}
+
+      {/* Tauri 无边框透明窗口八方向边缘缩放热区（最大化时自动隐藏） */}
+      {token && currentUser && isDesktop && !isDesktopMaximized ? (
+        <div className="sc-win-resize-layer" aria-hidden="true">
+          {DESKTOP_RESIZE_HANDLES.map((h) => (
+            <div
+              key={h.dir}
+              className={`sc-win-resize-edge ${h.cls}`}
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                void startDesktopWindowResize(h.dir);
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
 
       {/* Web 端多会话悬浮小窗与右下角最小化胶囊坞（Tauri 桌面端自动走原生系统独立子窗） */}
       {token && currentUser && !isDesktop && floatingWindows.length > 0 ? (

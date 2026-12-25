@@ -14,7 +14,7 @@ public class ImFriendship {
     private Long id;
     private Long userId;
     private Long friendId;
-    /** 1 = 正常好友, 2 = 已拉黑 */
+    /** 1 = 正常好友, 2 = 已拉黑（非好友）, 3 = 已拉黑（原好友，解除后可恢复好友关系） */
     private Integer status;
     private String remarkName;
     private LocalDateTime createdAt;
