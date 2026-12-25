@@ -2983,16 +2983,16 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
         window.addEventListener('online', () => {
           triggerImmediateReconnectIfNeeded(true);
         });
-        // 系统休眠唤醒时钟漂移检测（每 5 秒检测一次，若跃迁 > 12 秒说明发生过系统挂起/休眠）
+        // 系统休眠唤醒时钟漂移检测（每 15 秒检测一次，跃迁 > 25 秒说明发生过系统挂起/休眠，大幅降低后台唤醒频率）
         let lastWakeCheck = Date.now();
         window.setInterval(() => {
           const now = Date.now();
           const drift = now - lastWakeCheck;
           lastWakeCheck = now;
-          if (drift > 12000) {
+          if (drift > 25_000) {
             triggerImmediateReconnectIfNeeded(true);
           }
-        }, 5000);
+        }, 15_000);
       }
     }
 
@@ -3071,8 +3071,11 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       if (!sig?.signalType) return;
       useChatStore.getState().sendRtcSignal(sig);
     });
-    // 主窗隐藏到系统托盘时立即裁剪后台会话内存缓存，显著降低常驻内存
+    // 主窗隐藏到系统托盘时立即切入低功耗静止态并裁剪后台会话内存缓存，显著降低常驻 CPU 与内存
     void listenDesktopEvent<boolean>('pulseim:window-hidden', () => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.add('is-window-inactive');
+      }
       if (backgroundTrimTimer !== null && typeof window !== 'undefined') {
         window.clearTimeout(backgroundTrimTimer);
         backgroundTrimTimer = null;

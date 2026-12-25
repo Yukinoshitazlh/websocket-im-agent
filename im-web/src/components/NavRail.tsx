@@ -7,6 +7,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bell,
   BellOff,
@@ -45,6 +46,7 @@ import {
 } from '../stores/chat';
 import {
   exportDiagnosticLogs,
+  getDesktopAppVersion,
   isTauriRuntime
 } from '../utils/runtime';
 import { useDesktopUpdateStore } from '../stores/updater';
@@ -198,6 +200,8 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const logout = useChatStore((s) => s.logout);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState('');
+  const [brandTipPos, setBrandTipPos] = useState<{ left: number; top: number } | null>(null);
   const availableUpdate = useDesktopUpdateStore((s) => s.availableUpdate);
   const checkingUpdate = useDesktopUpdateStore((s) => s.checking);
   const checkDesktopUpdateNow = useDesktopUpdateStore((s) => s.checkUpdate);
@@ -259,7 +263,14 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   };
 
   useEffect(() => {
+    let active = true;
+    void getDesktopAppVersion().then((raw) => {
+      if (!active || !raw) return;
+      const clean = raw.replace(/-web$/i, '');
+      setAppVersion(raw.endsWith('-web') ? `v${clean} Web` : `v${clean}`);
+    });
     return () => {
+      active = false;
       clearDwellTimer();
       if (hoverLightRafRef.current) cancelAnimationFrame(hoverLightRafRef.current);
     };
@@ -515,10 +526,33 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
       aria-label="主导航"
     >
       <div className="nav-rail-inner">
-        {/* 顶部脉信品牌标识（替代原顶部标题栏，支持桌面拖拽窗口） */}
-        <div className="nav-brand-badge" data-tauri-drag-region title="脉信 PulseIM">
+        {/* 顶部脉信品牌标识（替代原顶部标题栏，支持桌面拖拽窗口；悬停在右侧弹出冰川玻璃版本胶囊并触发单次心电脉动） */}
+        <div
+          className="nav-brand-badge"
+          data-tauri-drag-region
+          aria-label={appVersion ? `脉信 PulseIM ${appVersion}` : '脉信 PulseIM'}
+          onMouseEnter={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setBrandTipPos({ left: rect.right + 12, top: rect.top + rect.height / 2 });
+          }}
+          onMouseLeave={() => setBrandTipPos(null)}
+          onMouseDown={() => setBrandTipPos(null)}
+        >
           <BrandLogo size={30} />
         </div>
+        {brandTipPos && typeof document !== 'undefined'
+          ? createPortal(
+              <div
+                className="sc-brand-ver-tip"
+                role="tooltip"
+                style={{ left: `${brandTipPos.left}px`, top: `${brandTipPos.top}px` }}
+              >
+                <span className="sc-brand-ver-name">脉信 PulseIM</span>
+                {appVersion ? <span className="sc-brand-ver-pill tabular">{appVersion}</span> : null}
+              </div>,
+              document.body
+            )
+          : null}
 
         {/* 顶部用户头像 */}
         <button

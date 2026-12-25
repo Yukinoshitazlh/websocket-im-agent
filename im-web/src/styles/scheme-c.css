@@ -271,6 +271,16 @@ html.is-desktop-glass-window[data-theme='dark'] .workbench.sc-glass-chassis::bef
     ),
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='96' height='96' filter='url(%23n)' opacity='0.11'/%3E%3C/svg%3E");
 }
+/* 桌面端 4 大整屏模块关闭冗余 backdrop-filter：WebView2 无法模糊外部桌面壁纸，关闭后可直省 ~100 万 px² 高斯模糊与显存占用 */
+html.is-desktop-glass-window .sc-glass-chassis .nav-rail.crystal-glass-shell,
+html.is-desktop-glass-window .sc-glass-chassis .nav-rail > .lg-decoration > .lg-backdrop,
+html.is-desktop-glass-window .sc-glass-chassis .sidebar-pane.lg-material-view,
+html.is-desktop-glass-window .sc-glass-chassis .contacts-pane.lg-material-view,
+html.is-desktop-glass-window .sc-glass-chassis .chat-stage.lg-material-view,
+html.is-desktop-glass-window .sc-glass-chassis .inspector-pane.lg-material-view {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
 html.is-desktop-glass-window .sc-glass-chassis .nav-rail.crystal-glass-shell {
   background: rgba(255, 255, 255, 0.88) !important;
 }
@@ -442,6 +452,68 @@ html.is-desktop-glass-window[data-theme='dark'] .sc-glass-chassis .inspector-pan
   margin-bottom: 12px;
   flex-shrink: 0;
   cursor: default;
+}
+
+/* 左上角 Logo 悬停右侧版本胶囊（仅悬停挂载，零空闲开销，不遮挡头像与左边界） */
+.sc-brand-ver-tip {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 8px 0 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 8px 24px rgba(15, 23, 42, 0.12),
+    0 2px 6px rgba(47, 91, 255, 0.08),
+    inset 0 1px 0 #ffffff;
+  transform: translate3d(0, -50%, 0);
+  animation: sc-brand-tip-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  white-space: nowrap;
+}
+:root[data-theme='dark'] .sc-brand-ver-tip {
+  background: rgba(20, 27, 44, 0.94);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.sc-brand-ver-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+  letter-spacing: 0.01em;
+}
+.sc-brand-ver-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(47, 91, 255, 0.11);
+  border: 1px solid rgba(47, 91, 255, 0.22);
+  color: #244ee8;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+:root[data-theme='dark'] .sc-brand-ver-pill {
+  background: rgba(56, 114, 255, 0.22);
+  border-color: rgba(141, 188, 255, 0.32);
+  color: #a6cbff;
+}
+@keyframes sc-brand-tip-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-5px, -50%, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0) scale(1);
+  }
 }
 
 .sc-glass-chassis .nav-avatar-btn {
@@ -744,8 +816,8 @@ html.is-desktop-glass-window[data-theme='dark'] .sc-glass-chassis .inspector-pan
   min-height: 60px;
   padding: 0 16px 0 20px;
   background: var(--sc-header-bg);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  backdrop-filter: blur(10px) saturate(135%);
   border-bottom: 1px solid var(--sc-hairline);
 }
 .sc-glass-chassis .chat-top-veil {
@@ -807,14 +879,19 @@ html.is-desktop-glass-window[data-theme='dark'] .sc-glass-chassis .inspector-pan
   background: var(--sc-composer-bg);
   border: 1px solid var(--sc-composer-border);
   box-shadow: var(--sc-composer-shadow);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  backdrop-filter: blur(18px) saturate(165%);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   transition:
     border-color 180ms var(--ease-out),
     box-shadow 180ms var(--ease-out);
+}
+
+/* 列表项布局/样式隔离，避免局部输入或微交互触发整页重排 */
+.sc-glass-chassis .msg-item-wrap,
+.sc-glass-chassis .conv-item,
+.sc-glass-chassis .sc-friend-row {
+  contain: layout style;
 }
 .sc-composer-card:focus-within {
   border-color: color-mix(in srgb, var(--color-action) 42%, var(--sc-composer-border));
@@ -1070,7 +1147,6 @@ html.is-desktop-glass-window[data-theme='dark'] .sc-glass-chassis .inspector-pan
   opacity: 0;
   transform: translate3d(18px, 0, 0);
   pointer-events: none;
-  will-change: width, margin-left, transform, opacity;
   transition:
     width 280ms cubic-bezier(0.22, 1, 0.36, 1),
     margin-left 280ms cubic-bezier(0.22, 1, 0.36, 1),

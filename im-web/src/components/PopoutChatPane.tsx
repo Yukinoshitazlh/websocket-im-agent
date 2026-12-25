@@ -159,7 +159,7 @@ export function PopoutChatPane({
 
   useEffect(() => {
     if (!hasRecallableOwnMessage) return;
-    const t = window.setInterval(() => setNowMs(Date.now()), 5000);
+    const t = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => window.clearInterval(t);
   }, [hasRecallableOwnMessage]);
 

@@ -1711,14 +1711,21 @@ html.is-theme-switching .liquid-bg {
   display: block;
   flex-shrink: 0;
 }
+/* 静止态保持精致清晰脉动图形，零主线程 SVG 重绘；仅悬停时播放一次脉动反馈 */
 .brand-pulse {
   stroke-dasharray: 420;
   stroke-dashoffset: 0;
-  animation: brand-pulse-draw 3.2s ease-in-out infinite;
 }
 .brand-dot {
   transform-origin: 352px 240px;
-  animation: brand-dot-blink 3.2s ease-in-out infinite;
+}
+.nav-brand-badge:hover .brand-pulse,
+.auth-brand-logo:hover .brand-pulse {
+  animation: brand-pulse-draw 1.4s ease-in-out 1;
+}
+.nav-brand-badge:hover .brand-dot,
+.auth-brand-logo:hover .brand-dot {
+  animation: brand-dot-blink 1.4s ease-in-out 1;
 }
 
 /* ==========================================================
@@ -1768,15 +1775,9 @@ html.is-theme-switching .liquid-bg {
   height: 11px;
   border-radius: 50%;
   background: #1fc46a;
-  box-shadow: 0 0 0 2px var(--surface-strong);
-}
-.online-dot::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: #1fc46a;
-  animation: ping 2.2s var(--ease-out) infinite;
+  box-shadow:
+    0 0 0 2px var(--surface-strong),
+    0 0 6px rgba(31, 196, 106, 0.42);
 }
 
 /* ==========================================================
@@ -3868,14 +3869,7 @@ html.is-auth-transparent-window #root {
 }
 .presence-pill.online .dot {
   background: #1fc46a;
-}
-.presence-pill.online .dot::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: #1fc46a;
-  animation: ping 2s var(--ease-out) infinite;
+  box-shadow: 0 0 0 2px rgba(31, 196, 106, 0.22);
 }
 
 .peer-status-pill {
@@ -4284,8 +4278,6 @@ html.is-auth-transparent-window #root {
   position: relative;
   background: rgba(255, 255, 255, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.76);
-  -webkit-backdrop-filter: blur(18px) saturate(165%);
-  backdrop-filter: blur(18px) saturate(165%);
   color: var(--ink);
   border-radius: 20px 20px 20px 6px;
   padding: var(--space-2) var(--space-4);
@@ -4391,8 +4383,6 @@ html.is-auth-transparent-window #root {
   border: 1px solid rgba(15, 23, 42, 0.05);
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.055);
-  -webkit-backdrop-filter: blur(12px) saturate(150%);
-  backdrop-filter: blur(12px) saturate(150%);
   color: var(--ink-muted);
   font-size: 12.5px;
   line-height: 1.45;
@@ -5898,12 +5888,19 @@ html.is-auth-transparent-window #root {
    Multi-Device Sessions, Global Search, Voice/Video & WebRTC
    ========================================================== */
 
-/* 1. 窗口失焦 / 最小化后台 GPU 降频节电 */
+/* 1. 窗口失焦 / 最小化后台 GPU & CPU 降频节电：暂停所有装饰与瞬态循环动画 */
 html.is-window-inactive .liquid-bg .blob,
 html.is-window-inactive .brand-pulse,
 html.is-window-inactive .brand-dot,
+html.is-window-inactive .online-dot::after,
 html.is-window-inactive .presence-pill.online .dot::after,
-html.is-window-inactive .radar-sweep-beam {
+html.is-window-inactive .typing-dots span,
+html.is-window-inactive .voice-wave-bar,
+html.is-window-inactive .radar-sweep-beam,
+html.is-window-inactive .radar-stage .ring,
+html.is-window-inactive .rtc-ripple,
+html.is-window-inactive .update-modal-orb.is-pulsing,
+html.is-window-inactive .spin {
   animation-play-state: paused !important;
 }
 html.is-window-inactive .liquid-bg {

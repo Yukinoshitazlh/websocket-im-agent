@@ -684,7 +684,7 @@ function WorkbenchShell() {
 
   useEffect(() => {
     if (!hasRecallableOwnMessage) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 5000);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
     return () => window.clearInterval(timer);
   }, [hasRecallableOwnMessage]);
 

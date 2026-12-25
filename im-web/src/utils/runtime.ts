@@ -975,12 +975,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.3.2-web';
+  if (!isTauriRuntime()) return '4.3.3-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.3.2';
+    return '4.3.3';
   }
 }
 
