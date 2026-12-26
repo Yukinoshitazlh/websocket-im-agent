@@ -10,7 +10,9 @@ import java.util.Locale;
 
 /**
  * 统一出网 URL 安全校验器（防 SSRF / 云元数据探测 / DNS Rebinding）：
- * - 严格剥离 IPv6 方括号，校验所有保留网段（Loopback、RFC1918、Link-Local、CGNAT 100.64.0.0/10、IPv6 ULA/Mapped-IPv4）；
+ * - 严格剥离 IPv6 方括号，校验所有 RFC 6890 保留网段（Loopback、RFC1918、Link-Local、CGNAT 100.64.0.0/10、
+ *   TEST-NET-1/2/3、IPv6 ULA/NAT64/6to4/Teredo/Doc/Discard/Mapped-IPv4/IPv4-translated）；
+ * - 纯字符零正则零数组拷贝快路径解析标准 IPv4 与混合进制/十六进制字面量；
  * - 支持区分「配置保存期校验」（不因离线环境 DNS 失败阻断合法外网域名）与「发请求前强校验」（强制解析并校验全部目标 IP）。
  */
 public final class OutboundUrlGuard {
@@ -47,7 +49,8 @@ public final class OutboundUrlGuard {
             throw new IllegalArgumentException("目标 URL 格式不合法");
         }
 
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String rawScheme = uri.getScheme();
+        String scheme = rawScheme == null ? "" : toLowerAsciiIfNeeded(rawScheme);
         if (requireHttps) {
             if (!"https".equals(scheme)) {
                 throw new IllegalArgumentException("出于安全防护，外部接口仅支持 https 协议");
@@ -81,7 +84,8 @@ public final class OutboundUrlGuard {
         } catch (Exception e) {
             throw new IllegalArgumentException("Web Push endpoint 格式不合法");
         }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String rawScheme = uri.getScheme();
+        String scheme = rawScheme == null ? "" : toLowerAsciiIfNeeded(rawScheme);
         if (!"https".equals(scheme) || uri.getRawUserInfo() != null) {
             throw new IllegalArgumentException("Web Push endpoint 必须使用安全的 https 地址");
         }
@@ -109,26 +113,38 @@ public final class OutboundUrlGuard {
         if (rawHost == null || rawHost.isBlank()) {
             throw new IllegalArgumentException("目标 URL 缺少合法主机名");
         }
-        String host = rawHost.trim().toLowerCase(Locale.ROOT);
-        if (host.startsWith("[") && host.endsWith("]")) {
-            host = host.substring(1, host.length() - 1);
+        String host = toLowerAsciiIfNeeded(rawHost.trim());
+        int len = host.length();
+        if (len >= 2 && host.charAt(0) == '[' && host.charAt(len - 1) == ']') {
+            host = host.substring(1, len - 1);
+            len -= 2;
         }
         if (host.indexOf('%') >= 0) {
             throw new IllegalArgumentException("出于 SSRF 安全防护，禁止访问带网卡 Zone ID 的本地地址");
         }
-        while (host.endsWith(".")) {
-            host = host.substring(0, host.length() - 1);
+        int end = len;
+        while (end > 0 && host.charAt(end - 1) == '.') {
+            end--;
         }
-        if (host.isEmpty()) {
+        if (end == 0) {
             throw new IllegalArgumentException("目标 URL 缺少合法主机名");
         }
-        return host;
+        return end == len ? host : host.substring(0, end);
     }
 
     private static void validateHostAndIps(String host, boolean enforceDnsFail) {
         if (isBlockedHostname(host)) {
             throw new IllegalArgumentException("出于 SSRF 安全防护，禁止访问本机、内网或云元数据地址");
         }
+        // 零分配快路径：标准四段十进制 IPv4（无前导零）直接原位解析并判定网段，跳过正则与 InetAddress 分配
+        int canonicalIpv4 = checkCanonicalIpv4Literal(host);
+        if (canonicalIpv4 == 1) {
+            throw new IllegalArgumentException("出于 SSRF 安全防护，禁止访问私网或保留 IP 地址");
+        }
+        if (canonicalIpv4 == 0) {
+            return;
+        }
+
         if (looksLikeNumericOrHexIpLiteral(host)) {
             try {
                 InetAddress addr = InetAddress.getByName(host);
@@ -163,6 +179,51 @@ public final class OutboundUrlGuard {
         }
     }
 
+    /**
+     * 零分配解析标准四段十进制 IPv4（不允许前导零以防误放行八进制混淆如 0177.0.0.1）：
+     * @return 1 = 合法标准 IPv4 且属私网/保留段；0 = 合法标准公网 IPv4；-1 = 非标准四段十进制 IPv4
+     */
+    private static int checkCanonicalIpv4Literal(String host) {
+        int len = host.length();
+        if (len < 7 || len > 15) {
+            return -1;
+        }
+        int b0 = 0, b1 = 0, b2 = 0;
+        int part = 0;
+        int val = 0;
+        int digits = 0;
+        for (int i = 0; i < len; i++) {
+            char c = host.charAt(i);
+            if (c == '.') {
+                if (digits == 0 || part >= 3) {
+                    return -1;
+                }
+                if (part == 0) b0 = val;
+                else if (part == 1) b1 = val;
+                else b2 = val;
+                part++;
+                val = 0;
+                digits = 0;
+            } else if (c >= '0' && c <= '9') {
+                if (digits == 1 && val == 0) {
+                    // 含前导零（如 0177.0.0.1），交由后续混淆 IP 路径处理
+                    return -1;
+                }
+                val = val * 10 + (c - '0');
+                if (val > 255) {
+                    return -1;
+                }
+                digits++;
+            } else {
+                return -1;
+            }
+        }
+        if (part != 3 || digits == 0) {
+            return -1;
+        }
+        return isPrivateOrReservedIpv4(b0, b1, b2) ? 1 : 0;
+    }
+
     private static boolean isBlockedHostname(String host) {
         if ("localhost".equals(host)
                 || "ip6-localhost".equals(host)
@@ -177,32 +238,67 @@ public final class OutboundUrlGuard {
                 || host.endsWith(".internal")
                 || host.endsWith(".lan")
                 || host.endsWith(".home.arpa")
-                || !host.contains(".") && !host.contains(":");
+                || (host.indexOf('.') < 0 && host.indexOf(':') < 0);
     }
 
+    /**
+     * 零正则零分配扫描：识别 IPv6 字面量、纯十进制/十六进制整型 IP 及 2~4 段十进制/八进制/混合十六进制 IPv4 字面量
+     */
     private static boolean looksLikeNumericOrHexIpLiteral(String host) {
-        if (host.contains(":")) {
+        if (host.indexOf(':') >= 0) {
             return true;
         }
-        if (host.matches("^[0-9]+$") || host.matches("^0[xX][0-9a-fA-F]+$")) {
-            return true;
-        }
-        // 识别全十进制、八进制及混合十六进制（如 127.0x0.0.1 / 0177.0.0.1 / 127.1）IPv4 字面量
-        String[] parts = host.split("\\.", -1);
-        if (parts.length >= 2 && parts.length <= 4) {
-            for (String p : parts) {
-                if (p.isEmpty()) {
+        int len = host.length();
+        int segStart = 0;
+        int segments = 0;
+        for (int i = 0; i <= len; i++) {
+            if (i == len || host.charAt(i) == '.') {
+                if (!isDecOrHexToken(host, segStart, i)) {
                     return false;
                 }
-                boolean isDec = p.matches("^[0-9]+$");
-                boolean isHex = p.matches("^0[xX][0-9a-fA-F]+$");
-                if (!isDec && !isHex) {
+                segments++;
+                if (segments > 4) {
+                    return false;
+                }
+                segStart = i + 1;
+            }
+        }
+        return segments >= 1;
+    }
+
+    private static boolean isDecOrHexToken(String s, int start, int end) {
+        int tokenLen = end - start;
+        if (tokenLen <= 0) {
+            return false;
+        }
+        if (tokenLen >= 3 && s.charAt(start) == '0' && (s.charAt(start + 1) == 'x' || s.charAt(start + 1) == 'X')) {
+            for (int i = start + 2; i < end; i++) {
+                char c = s.charAt(i);
+                boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) {
                     return false;
                 }
             }
             return true;
         }
-        return false;
+        for (int i = start; i < end; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String toLowerAsciiIfNeeded(String s) {
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || c > 0x7F) {
+                return s.toLowerCase(Locale.ROOT);
+            }
+        }
+        return s;
     }
 
     public static boolean isPrivateOrReservedAddress(InetAddress addr) {
@@ -287,11 +383,10 @@ public final class OutboundUrlGuard {
                     if (b[8] == (byte) 0xFF && b[9] == (byte) 0xFF && b[10] == 0 && b[11] == 0) {
                         return true;
                     }
-                    // IPv4-mapped ::ffff:0:0/96 或 IPv4-compatible ::/96
+                    // IPv4-mapped ::ffff:0:0/96 或 IPv4-compatible ::/96（零数组分配直接检查末四字节）
                     if (b[8] == 0 && b[9] == 0
                             && ((b[10] == (byte) 0xFF && b[11] == (byte) 0xFF) || (b[10] == 0 && b[11] == 0))) {
-                        byte[] v4 = new byte[]{b[12], b[13], b[14], b[15]};
-                        return isPrivateOrReservedIpv4(v4);
+                        return isPrivateOrReservedIpv4(b[12] & 0xFF, b[13] & 0xFF, b[14] & 0xFF);
                     }
                 }
             }
@@ -303,9 +398,10 @@ public final class OutboundUrlGuard {
         if (b == null || b.length != 4) {
             return true;
         }
-        int b0 = b[0] & 0xFF;
-        int b1 = b[1] & 0xFF;
-        int b2 = b[2] & 0xFF;
+        return isPrivateOrReservedIpv4(b[0] & 0xFF, b[1] & 0xFF, b[2] & 0xFF);
+    }
+
+    private static boolean isPrivateOrReservedIpv4(int b0, int b1, int b2) {
         // 0.0.0.0/8 (this network)
         if (b0 == 0) return true;
         // 10.0.0.0/8 (RFC 1918)

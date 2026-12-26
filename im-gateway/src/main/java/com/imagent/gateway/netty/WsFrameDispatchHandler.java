@@ -117,7 +117,7 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
                 return;
             }
 
-            if (deviceId != null && !deviceId.isBlank()) {
+            if (deviceId != null && !deviceId.isBlank() && channelManager.shouldRenewRoute(ctx.channel())) {
                 businessExecutor.execute(() -> channelManager.renewRoute(userId, deviceId));
             }
 

@@ -132,7 +132,11 @@ public class LlmStreamClient {
             body.put("tools", buildOpenAiToolsSpec(tools));
         }
 
-        URI endpointUri = URI.create(baseUrl.replaceAll("/+$", "") + "/chat/completions");
+        int baseEnd = baseUrl.length();
+        while (baseEnd > 0 && baseUrl.charAt(baseEnd - 1) == '/') {
+            baseEnd--;
+        }
+        URI endpointUri = URI.create(baseUrl.substring(0, baseEnd) + "/chat/completions");
 
         // Netty NIO 线程仅将 SSE 原始数据入队，所有解析、Redis/DB/MQ 推送全部在当前虚拟工作线程顺序执行：
         // 1. 绝不阻塞 Reactor Netty EventLoop；2. 消除 StringBuilder 跨线程数据竞争。

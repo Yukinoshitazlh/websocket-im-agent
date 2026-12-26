@@ -186,10 +186,21 @@ public final class FileMediaValidator {
         if (raw == null || raw.isBlank()) {
             return "file_" + System.currentTimeMillis();
         }
-        // 纯字符串提取基名，避免 Windows Path.of 在含 < > : * ? | \0 等非法字符时抛出 InvalidPathException
+        // 纯字符串扫描提取基名并替换控制字符/非法文件名字符（零正则编译、避免 Windows Path.of 异常）
         int lastSlash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
-        String base = lastSlash >= 0 ? raw.substring(lastSlash + 1) : raw;
-        String cleaned = base.replaceAll("[\\x00-\\x1F\\x7F\\\\/:*?\"<>|]", "_").trim();
+        int start = lastSlash >= 0 ? lastSlash + 1 : 0;
+        int len = raw.length();
+        StringBuilder sb = new StringBuilder(len - start);
+        for (int i = start; i < len; i++) {
+            char c = raw.charAt(i);
+            if (c < 0x20 || c == 0x7F || c == '\\' || c == '/' || c == ':'
+                    || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                sb.append('_');
+            } else {
+                sb.append(c);
+            }
+        }
+        String cleaned = sb.toString().trim();
         if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
             return "file_" + System.currentTimeMillis();
         }
@@ -201,11 +212,19 @@ public final class FileMediaValidator {
             return "";
         }
         int idx = fileName.lastIndexOf('.');
-        if (idx > 0 && idx < fileName.length() - 1) {
-            String ext = fileName.substring(idx).toLowerCase(Locale.ROOT);
-            if (ext.length() <= 10 && ext.matches("\\.[a-z0-9]+")) {
-                return ext;
+        int len = fileName.length();
+        if (idx > 0 && idx < len - 1 && (len - idx) <= 10) {
+            boolean needsLower = false;
+            for (int i = idx + 1; i < len; i++) {
+                char c = fileName.charAt(i);
+                if (c >= 'A' && c <= 'Z') {
+                    needsLower = true;
+                } else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+                    return "";
+                }
             }
+            String ext = fileName.substring(idx);
+            return needsLower ? ext.toLowerCase(Locale.ROOT) : ext;
         }
         return "";
     }

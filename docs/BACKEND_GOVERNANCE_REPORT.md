@@ -133,3 +133,36 @@
 | `BUG-8` | `im-agent`: `LlmStreamClient` | 有界队列（2048）饱和时 `offer(SSE_END_MARKER)` 返回 `false` 丢弃终止信号致消费线程假性超时 | 引入 `AtomicBoolean streamEnded` + 200ms 有界轮询切片 + `cancelHandle` 清队唤醒，满队列排空后零超时无损结束 | `AgentInvariantsProbeTest`（2500 分片实测） |
 
 - **回归验证**：`mvn test -o -B` 全 4 模块 **85/85 全绿（0 失败，0 错误，24.63 s）**。
+
+---
+
+## Stage 6：极限压缩资源（先内存，后性能；优先低延迟与 P99 尾延迟）
+
+### 6.1 核心优化项（零安全性妥协、零公共 API 变更）
+
+1. **`JwtTokenUtil`**：构造期预构建不可变 `JwtParser`，并为标准无压缩 HMAC JWT（HS256/HS384/HS512）增加零中间缓冲快路径（精确匹配算法头防 `alg=none`/算法混淆 + 线程局部预初始化 `Mac` 常量时间验签 + 零拷贝 Base64URL 解码 + 扁平 JSON 解析与 `exp`/`nbf` 校验 + 常用 Claim 直存对象字段的 `FastClaims`）；任意签名错误、过期、非标准头或嵌套 Claim 一律回退完整 `JwtParser` 保持 100% 异常与行为等价。
+2. **`SecretCryptoUtil`**：引入单槽零分配快路径 + 有界（上限 64 条）HKDF/SHA-256 派生密钥缓存，复用线程局部 `Cipher` / `Mac` / `MessageDigest` 与 12B/32B 暂存区，加密单缓冲区直出避免 `ByteBuffer` 与二次数组拷贝。
+3. **`OutboundUrlGuard`**：消除热路径全部动态正则编译与 `String.split`，新增无前导零标准四段 IPv4 零分配原位解析快路径，以及零分配 ASCII 小写检测与 IPv6-mapped 四字节直检。
+4. **`RedisKeys` + `MessagePushHelper`**：`RedisKeys` 改用原始 `longValue()` 消除 `StringConcatFactory` 对装箱 `Long` 的临时 `Long.toString()` 分配（100 成员立省 ~4.8 KB/op）；`MessagePushHelper` 消除 `Stream`、`split(",")`、`LinkedHashSet` 与二次 `ArrayList` 拷贝，改用平铺小数组 + `regionMatches` 实现零 `substring` 节点分组与 `O(1)` 队尾去重。
+5. **`LocalChannelManager` + `WsFrameDispatchHandler`**：在 Netty EventLoop 新增零分配零 I/O 预检 `shouldRenewRoute(channel)`，15 秒节流窗内直接跳过虚拟线程派发，消除每条上行帧空转虚拟线程开销。
+6. **`FileMediaValidator` + `MessageAttachmentHelper` + `LlmStreamClient`**：消除 `sanitizeFileName`/`extractExtension`/`resignSingleMediaUrl`/`baseUrl` 尾斜杠剥离中的重复正则编译。
+
+### 6.2 实测前后对比（Temurin JDK 21, `ThreadMXBean.getThreadAllocatedBytes`）
+
+| 热路径基准项 | Stage 1 基线 (Avg / P99 / 堆分配) | Stage 6 同口径 JUnit (Avg / P99 / 堆分配) | Stage 6 稳态 C2 实测 (Avg / P99 / 堆分配) | 实测提升幅度 |
+| :--- | :--- | :--- | :--- | :--- |
+| `JwtTokenUtil.parseAndValidate` (HS384) | `31.96 us` / `178.90 us` / **`41,534 B`** | `11.76 us` / `124.50 us` / **`344 B`**（冷启动 `118.5 ms → 46.2 ms`） | **`1.74 us` / `5.70 us` / `344 B`**（HS256: `0.76 us / 0.80 us`） | **内存 120.7x↓｜稳态 Avg 18.4x↑｜P99 31.4x↑** |
+| `SecretCrypto.atRestRoundtrip` | `25.69 us` / `130.60 us` / **`18,692 B`** | `10.94 us` / `36.60 us` / **`4,098 B`**（冷启动 `56.6 ms → 0.21 ms`） | **`2.32 us` / `4.80 us` / `3,800 B`** | **内存 4.6x~4.9x↓｜稳态 Avg 11.1x↑｜P99 27.2x↑** |
+| `SecretCrypto.hmacSha256Hex` | `1.41 us` / `2.90 us` / **`1,392 B`** | `1.33 us` / `2.90 us` / **`352 B`** | **`0.37 us` / `0.90 us` / `352 B`** | **内存 4.0x↓｜稳态 Avg 3.8x↑｜P99 3.2x↑** |
+| `OutboundUrlGuard.literalIpCheck` | `7.75 us` / `21.30 us` / **`5,896 B`**（Stage 5: `15,688 B`） | `4.13 us` / `10.00 us` / **`2,424 B`** | 拦截 `1.48 us / 2.90 us / 1,048 B`；放行 `0.63 us / 0.80 us / 304 B` | **内存 2.4x~6.5x↓（放行 19.4x↓）｜P99 7.3x↑** |
+| `MessagePushHelper.pushSync(100u)` | `17.91 us` / `54.90 us` / **`26,329 B`** | **`9.79 us` / `13.10 us` / `8,136 B`** | 同左（含 100 条 Redis 键刚性下界 ~6.4 KB） | **内存 3.24x↓｜Avg 1.83x↑｜P99 4.19x↑** |
+| `LocalChannelManager.renewThrottle` | `0.12 us` / `0.30 us` / **`24 B`** | `0.12 us` / `0.30 us` / **`24 B`** + EventLoop `shouldRenewRoute` | 15 秒节流窗内每帧 0 虚拟线程创建 | **消除 >99% 冗余虚拟线程分配** |
+
+### 6.3 权衡对比与理论/框架天花板说明（为什么不是全部达到 100x）
+
+- **权衡取舍（低延迟/P99 优先 + 严控内存上限）**：每工作线程常驻约 `~2.2 KB` 固定暂存区（`SIGN_INPUT`/`PAYLOAD`/`SIG`/`MAC`/`IV`/`HASH32`）与全局上限 64 条的 HKDF 密钥缓存（总计 `< 8 KB`），换取热路径单次堆分配下降 **3.2x ~ 120.7x**、显著降低 Young GC 压力与 P99 尾延迟，且冷启动同步变快、无峰值内存回归。
+- **实际天花板**：
+  1. `SecretCrypto.atRestRoundtrip`（`~3.8 KB/op`, `2.32 us`）：OpenJDK SunJCE `GaloisCounterMode.init` 每次为新随机 IV 分配内部 `GCTR`/`GHASH` 状态（加密+解密两次约 `2.4 KB`）及不可变 `String`/Base64 输出，在不弱化 AES-256-GCM 安全性或不复用 IV 的红线下已逼近 JCA 下界。
+  2. `OutboundUrlGuard.literalIpCheck`（拦截 `1,048 B` / 放行 `304 B`）：放行路径的 `304 B` 为返回 `java.net.URI` 实例下界；拦截路径额外 `~740 B` 与 `~0.85 us` 来自 `IllegalArgumentException.fillInStackTrace()`，按红线不可牺牲可观测性与异常栈。
+  3. `MessagePushHelper.pushSync(100u)`（`8,136 B/op`）：`StringRedisTemplate.opsForValue().multiGet(List<String>)` 强制构造 100 个 Redis 键字符串（约 `6.4 KB` 刚性下界），其余路由聚合与事件对象总分配已压至 `~1.7 KB`。
+- **回归验证**：`mvn test -o -B` 全 4 模块 **86/86 全绿（0 失败，0 错误，33.81 s）**。

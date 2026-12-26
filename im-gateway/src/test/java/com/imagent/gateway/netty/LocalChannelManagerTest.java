@@ -94,9 +94,13 @@ class LocalChannelManagerTest {
     void shouldThrottleRouteRenewalWithinFifteenSeconds() {
         EmbeddedChannel ch = createChannel(3003L, "dev-throttle", "WEB");
         manager.bind(3003L, ch);
-        // bind 触发 1 次 upsertDeviceRoute，紧接着 15 秒内调用 renewRoute 应被节流跳过
+        // bind 触发 1 次 upsertDeviceRoute，紧接着 15 秒内 shouldRenewRoute 应返回 false 且 renewRoute 被节流跳过
+        assertFalse(manager.shouldRenewRoute(ch));
         manager.renewRoute(3003L, "dev-throttle");
         manager.renewRoute(3003L, "dev-throttle");
+        // 超过 15 秒节流窗后 shouldRenewRoute 返回 true
+        ch.attr(LocalChannelManager.ATTR_LAST_RENEW_MS).set(System.currentTimeMillis() - 16_000L);
+        assertTrue(manager.shouldRenewRoute(ch));
 
         verify(redisTemplate, times(1)).execute(
                 any(RedisScript.class), anyList(),

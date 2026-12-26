@@ -10,12 +10,12 @@ public final class RedisKeys {
 
     /** 在线用户网关路由聚合：im:route:user:{userId} -> 逗号分隔活跃 gatewayNodeId（单端/多端向后兼容） */
     public static String userRoute(Long userId) {
-        return "im:route:user:" + userId;
+        return userId == null ? "im:route:user:null" : ("im:route:user:" + userId.longValue());
     }
 
     /** 多端设备在线路由 Hash：im:route:devices:{userId} (field=deviceId, value="nodeId|platform|deviceName|connectedAtMs") */
     public static String userDeviceRoutes(Long userId) {
-        return "im:route:devices:" + userId;
+        return userId == null ? "im:route:devices:null" : ("im:route:devices:" + userId.longValue());
     }
 
     /** 单设备吊销标记（踢下线单台设备后立即拦截该设备旧 AccessToken，TTL 与短效 Token 一致） */
@@ -45,7 +45,7 @@ public final class RedisKeys {
 
     /** 会话级严格递增序列号：im:seq:conv:{conversationId} */
     public static String conversationSeq(Long conversationId) {
-        return "im:seq:conv:" + conversationId;
+        return conversationId == null ? "im:seq:conv:null" : ("im:seq:conv:" + conversationId.longValue());
     }
 
     /** 会话 seq 冷启动初始化分布式锁：im:lock:seq:init:{conversationId} */
@@ -60,7 +60,7 @@ public final class RedisKeys {
 
     /** 用户会话未读数 Hash：im:unread:{userId} (field=convId, value=count) */
     public static String userUnreadHash(Long userId) {
-        return "im:unread:" + userId;
+        return userId == null ? "im:unread:null" : ("im:unread:" + userId.longValue());
     }
 
     /** Agent 短期滑动窗口记忆：im:agent:ctx:{conversationId} */
@@ -80,22 +80,22 @@ public final class RedisKeys {
 
     /** 会话成员缓存 Set：im:conv:members:{conversationId} */
     public static String conversationMembers(Long conversationId) {
-        return "im:conv:members:" + conversationId;
+        return conversationId == null ? "im:conv:members:null" : ("im:conv:members:" + conversationId.longValue());
     }
 
     /** 用户昵称缓存：im:user:nick:{userId} */
     public static String userNickname(Long userId) {
-        return "im:user:nick:" + userId;
+        return userId == null ? "im:user:nick:null" : ("im:user:nick:" + userId.longValue());
     }
 
     /** 用户头像缓存：im:user:avatar:{userId} */
     public static String userAvatar(Long userId) {
-        return "im:user:avatar:" + userId;
+        return userId == null ? "im:user:avatar:null" : ("im:user:avatar:" + userId.longValue());
     }
 
     /** 普通消息发送限流键 */
     public static String chatRateLimit(Long userId) {
-        return "im:rl:chat:" + userId;
+        return userId == null ? "im:rl:chat:null" : ("im:rl:chat:" + userId.longValue());
     }
 
     /** Agent 短周期令牌桶限流键 */
@@ -120,17 +120,17 @@ public final class RedisKeys {
 
     /** 会话成员已读水位 Hash：im:conv:readseq:{convId} (field=userId, value=lastReadSeq) */
     public static String conversationReadSeqHash(Long conversationId) {
-        return "im:conv:readseq:" + conversationId;
+        return conversationId == null ? "im:conv:readseq:null" : ("im:conv:readseq:" + conversationId.longValue());
     }
 
     /** 用户会话被 @ 提醒水位 Hash：im:unread:at:{userId} (field=convId, value=firstAtSeq) */
     public static String userMentionHash(Long userId) {
-        return "im:unread:at:" + userId;
+        return userId == null ? "im:unread:at:null" : ("im:unread:at:" + userId.longValue());
     }
 
     /** 用户当前有效 JWT 版本号缓存：im:auth:tv:{userId} -> "{tokenVersion}:{status}" */
     public static String userTokenVersion(Long userId) {
-        return "im:auth:tv:" + userId;
+        return userId == null ? "im:auth:tv:null" : ("im:auth:tv:" + userId.longValue());
     }
 
     /** 一次性 WebSocket 握手票据（30s TTL，GETDEL 原子消费）：im:auth:ws-ticket:{ticket} -> userId */

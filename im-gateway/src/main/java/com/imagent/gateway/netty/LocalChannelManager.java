@@ -262,6 +262,17 @@ public class LocalChannelManager {
                 userId, finalDeviceId, finalPlatform, properties.getNodeId(), activeCount[0]);
     }
 
+    /**
+     * EventLoop 零分配零 I/O 预检：15 秒节流窗内直接跳过虚拟线程派发，消除每帧空转虚拟线程开销
+     */
+    public boolean shouldRenewRoute(Channel channel) {
+        if (!isBindable(channel)) {
+            return false;
+        }
+        Long lastRenew = channel.attr(ATTR_LAST_RENEW_MS).get();
+        return lastRenew == null || (System.currentTimeMillis() - lastRenew) >= MIN_RENEW_INTERVAL_MS;
+    }
+
     public void renewRoute(Long userId) {
         renewRoute(userId, null);
     }

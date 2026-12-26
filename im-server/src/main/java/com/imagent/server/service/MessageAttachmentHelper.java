@@ -11,6 +11,7 @@ import com.imagent.server.entity.ImMessage;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 消息预览、@提及扩展元数据与媒体附件 URL 重签助手（从 MessageService 拆分的单一职责协作者）
@@ -18,6 +19,7 @@ import java.util.List;
 public class MessageAttachmentHelper {
 
     private static final List<String> MEDIA_URL_FIELDS = List.of("url", "thumbnailUrl");
+    private static final Pattern LOCAL_UPLOAD_PATH_PATTERN = Pattern.compile("^/uploads/\\d{8}/[A-Za-z0-9._-]+$");
 
     private final ObjectMapper objectMapper;
     private FileSignService fileSignService;
@@ -153,8 +155,9 @@ public class MessageAttachmentHelper {
             return null;
         }
         String u = url.trim();
-        String cleanPath = u.contains("?") ? u.substring(0, u.indexOf('?')) : u;
-        if (fileSignService != null && cleanPath.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+        int qIdx = u.indexOf('?');
+        String cleanPath = qIdx >= 0 ? u.substring(0, qIdx) : u;
+        if (fileSignService != null && LOCAL_UPLOAD_PATH_PATTERN.matcher(cleanPath).matches()) {
             return fileSignService.signLocalUrl(cleanPath);
         }
         if (fileStorageService != null && (u.startsWith("http://") || u.startsWith("https://"))) {
