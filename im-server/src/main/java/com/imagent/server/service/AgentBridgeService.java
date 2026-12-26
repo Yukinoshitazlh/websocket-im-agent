@@ -1,6 +1,7 @@
 package com.imagent.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.imagent.common.constant.ImConstants;
 import com.imagent.common.constant.MqConstants;
 import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
@@ -46,7 +47,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AgentBridgeService {
 
-    public static final Long AI_ASSISTANT_USER_ID = 10000L;
+    public static final Long AI_ASSISTANT_USER_ID = ImConstants.AI_ASSISTANT_USER_ID;
     private static final Duration CANCEL_FLAG_TTL = Duration.ofMinutes(10);
 
     private final ImAgentTaskMapper agentTaskMapper;

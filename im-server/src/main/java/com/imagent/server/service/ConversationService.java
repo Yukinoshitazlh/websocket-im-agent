@@ -59,6 +59,20 @@ public class ConversationService {
     private final MessagePushHelper pushHelper;
     private final StringRedisTemplate redisTemplate;
 
+    private volatile GroupGovernanceService groupGovernance;
+
+    private GroupGovernanceService governance() {
+        GroupGovernanceService g = groupGovernance;
+        if (g == null) {
+            g = new GroupGovernanceService(
+                    conversationMapper, memberMapper, joinRequestMapper, userMapper,
+                    userService, friendService, unreadService, pushHelper, redisTemplate,
+                    this::listMemberIds);
+            groupGovernance = g;
+        }
+        return g;
+    }
+
     public record InviteGroupOutcome(InviteMembersResultVO result, String systemNotice) {
     }
 
@@ -426,69 +440,19 @@ public class ConversationService {
     }
 
     /**
-     * 发布或清空群公告（仅群主/群管理员可操作，发布后推送全员通知）
+     * 发布或清空群公告（委托给 GroupGovernanceService）
      */
     @Transactional(rollbackFor = Exception.class)
     public String updateGroupAnnouncement(Long operatorId, Long convId, String rawAnnouncement) {
-        ImConversation conv = requireGroupConversation(convId);
-        requireGroupAdminOrOwner(convId, operatorId, "仅群主或群管理员可编辑群公告");
-
-        String cleaned = rawAnnouncement == null ? "" : rawAnnouncement.trim();
-        LocalDateTime now = LocalDateTime.now();
-        conversationMapper.update(null, new LambdaUpdateWrapper<ImConversation>()
-                .eq(ImConversation::getId, convId)
-                .set(ImConversation::getAnnouncement, cleaned.isEmpty() ? null : cleaned)
-                .set(ImConversation::getAnnouncementUpdatedAt, cleaned.isEmpty() ? null : now)
-                .set(ImConversation::getAnnouncementUpdatedBy, cleaned.isEmpty() ? null : operatorId));
-
-        List<Long> memberIds = listMemberIds(convId);
-        String operatorNick = userService.getNicknameCached(operatorId);
-        WsPacket<ConvUpdatePayload> annPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                .conversationId(convId)
-                .eventType("ANNOUNCEMENT_UPDATED")
-                .title(conv.getTitle())
-                .operatorNickname(operatorNick)
-                .build());
-        TxAfterCommit.run(() -> pushHelper.pushAsync(memberIds, annPacket));
-
-        if (cleaned.isEmpty()) {
-            return operatorNick + " 清空了群公告";
-        }
-        String preview = cleaned.length() > 120 ? cleaned.substring(0, 120) + "..." : cleaned;
-        return operatorNick + " 发布了群公告：" + preview;
+        return governance().updateGroupAnnouncement(operatorId, convId, rawAnnouncement);
     }
 
     /**
-     * 更新群安全设置（进群是否需要群主/群管理员确认，仅群主/管理员可切换）
+     * 更新群安全设置（委托给 GroupGovernanceService）
      */
     @Transactional(rollbackFor = Exception.class)
     public String updateGroupSettings(Long operatorId, Long convId, Boolean joinApprovalRequired) {
-        ImConversation conv = requireGroupConversation(convId);
-        requireGroupAdminOrOwner(convId, operatorId, "仅群主或群管理员可修改群验证设置");
-        if (joinApprovalRequired == null) {
-            return null;
-        }
-        int flag = joinApprovalRequired ? 1 : 0;
-        if (Integer.valueOf(flag).equals(conv.getJoinApprovalRequired())) {
-            return null;
-        }
-        conversationMapper.update(null, new LambdaUpdateWrapper<ImConversation>()
-                .eq(ImConversation::getId, convId)
-                .set(ImConversation::getJoinApprovalRequired, flag));
-
-        List<Long> memberIds = listMemberIds(convId);
-        String operatorNick = userService.getNicknameCached(operatorId);
-        WsPacket<ConvUpdatePayload> settingsPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                .conversationId(convId)
-                .eventType("SETTINGS_UPDATED")
-                .title(conv.getTitle())
-                .operatorNickname(operatorNick)
-                .build());
-        TxAfterCommit.run(() -> pushHelper.pushAsync(memberIds, settingsPacket));
-
-        return operatorNick + (joinApprovalRequired
-                ? " 开启了「进群需要群主/群管理员确认」"
-                : " 关闭了「进群需要群主/群管理员确认」");
+        return governance().updateGroupSettings(operatorId, convId, joinApprovalRequired);
     }
 
     /**
@@ -537,317 +501,29 @@ public class ConversationService {
         return result;
     }
 
-    /**
-     * 群聊邀请新成员：
-     * - 未开启进群确认，或操作人为群主/管理员：直接入群并通知全群；
-     * - 开启了“进群需要群主/群管理员确认”且操作人为普通成员：生成待审核入群申请并通知群主/管理员。
-     */
     @Transactional(rollbackFor = Exception.class)
     public InviteGroupOutcome inviteGroupMembers(Long operatorId, Long convId, List<Long> newMemberIds) {
-        ImConversation conv = requireGroupConversation(convId);
-        ImConversationMember operator = memberMapper.selectOne(new LambdaQueryWrapper<ImConversationMember>()
-                .eq(ImConversationMember::getConversationId, convId)
-                .eq(ImConversationMember::getUserId, operatorId));
-        if (operator == null) {
-            throw new BizException(ErrorCode.FORBIDDEN, "你不是该群成员");
-        }
-        List<Long> currentIds = listMemberIds(convId);
-        Set<Long> toAdd = new LinkedHashSet<>();
-        for (Long uid : newMemberIds) {
-            if (uid != null && !currentIds.contains(uid)) {
-                toAdd.add(uid);
-            }
-        }
-        if (toAdd.isEmpty()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "所选用户均已在群聊中");
-        }
-        List<ImUser> users = userMapper.selectBatchIds(toAdd);
-        if (users.isEmpty()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "未找到有效用户");
-        }
-        friendService.assertAllFriends(operatorId, toAdd);
-
-        boolean needApproval = Integer.valueOf(1).equals(conv.getJoinApprovalRequired())
-                && (operator.getRole() == null || operator.getRole() < 2);
-        String operatorNick = userService.getNicknameCached(operatorId);
-
-        if (needApproval) {
-            Set<Long> existingPendingInvitees = joinRequestMapper.selectList(
-                            new LambdaQueryWrapper<ImGroupJoinRequest>()
-                                    .eq(ImGroupJoinRequest::getConversationId, convId)
-                                    .eq(ImGroupJoinRequest::getStatus, "PENDING")
-                                    .in(ImGroupJoinRequest::getInviteeId, toAdd))
-                    .stream()
-                    .map(ImGroupJoinRequest::getInviteeId)
-                    .collect(Collectors.toSet());
-
-            int created = 0;
-            for (ImUser u : users) {
-                if (existingPendingInvitees.contains(u.getId())) {
-                    continue;
-                }
-                ImGroupJoinRequest req = new ImGroupJoinRequest();
-                req.setConversationId(convId);
-                req.setInviterId(operatorId);
-                req.setInviteeId(u.getId());
-                req.setStatus("PENDING");
-                joinRequestMapper.insert(req);
-                created++;
-            }
-
-            List<Long> adminIds = listAdminAndOwnerIds(convId);
-            if (!adminIds.isEmpty()) {
-                WsPacket<ConvUpdatePayload> joinReqPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                        .conversationId(convId)
-                        .eventType("JOIN_REQUEST_CREATED")
-                        .title(conv.getTitle())
-                        .operatorNickname(operatorNick)
-                        .build());
-                TxAfterCommit.run(() -> pushHelper.pushAsync(adminIds, joinReqPacket));
-            }
-            String msg = created > 0
-                    ? "已提交入群申请，等待群主或群管理员确认"
-                    : "所选好友已有待确认的入群申请，请等待群主或群管理员审核";
-            return new InviteGroupOutcome(
-                    InviteMembersResultVO.builder()
-                            .joinedCount(0)
-                            .pendingApprovalCount(Math.max(created, existingPendingInvitees.size()))
-                            .message(msg)
-                            .build(),
-                    null
-            );
-        }
-
-        for (ImUser u : users) {
-            addMember(convId, u.getId(), 1);
-        }
-
-        String addedNames = users.stream().map(ImUser::getNickname).collect(Collectors.joining("、"));
-        List<Long> allMembers = new ArrayList<>(currentIds);
-        users.forEach(u -> allMembers.add(u.getId()));
-        WsPacket<ConvUpdatePayload> membersPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                .conversationId(convId)
-                .eventType("MEMBERS_CHANGED")
-                .title(conv.getTitle())
-                .operatorNickname(operatorNick)
-                .build());
-        // 事务提交后再失效成员缓存并推送通知，防止并发请求在事务未提交前将旧成员列表回填进 Redis
-        TxAfterCommit.run(() -> {
-            redisTemplate.delete(RedisKeys.conversationMembers(convId));
-            pushHelper.pushAsync(allMembers, membersPacket);
-        });
-
-        return new InviteGroupOutcome(
-                InviteMembersResultVO.builder()
-                        .joinedCount(users.size())
-                        .pendingApprovalCount(0)
-                        .message("已邀请 " + addedNames + " 加入群聊")
-                        .build(),
-                operatorNick + " 邀请了 " + addedNames + " 加入群聊"
-        );
+        GroupGovernanceService.InviteOutcome out = governance().inviteGroupMembers(operatorId, convId, newMemberIds);
+        return new InviteGroupOutcome(out.result(), out.systemNotice());
     }
 
-    /**
-     * 查看群聊待审核入群申请（仅群主/群管理员可查看）
-     */
     public List<GroupJoinRequestVO> listPendingJoinRequests(Long operatorId, Long convId) {
-        requireGroupConversation(convId);
-        requireGroupAdminOrOwner(convId, operatorId, "仅群主或群管理员可查看入群申请");
-
-        List<ImGroupJoinRequest> rows = joinRequestMapper.selectList(
-                new LambdaQueryWrapper<ImGroupJoinRequest>()
-                        .eq(ImGroupJoinRequest::getConversationId, convId)
-                        .eq(ImGroupJoinRequest::getStatus, "PENDING")
-                        .orderByDesc(ImGroupJoinRequest::getCreatedAt));
-        if (rows.isEmpty()) {
-            return Collections.emptyList();
-        }
-        Set<Long> uids = new HashSet<>();
-        for (ImGroupJoinRequest r : rows) {
-            uids.add(r.getInviterId());
-            uids.add(r.getInviteeId());
-        }
-        Map<Long, ImUser> userMap = userMapper.selectBatchIds(uids).stream()
-                .collect(Collectors.toMap(ImUser::getId, u -> u, (a, b) -> a));
-
-        List<GroupJoinRequestVO> result = new ArrayList<>(rows.size());
-        for (ImGroupJoinRequest r : rows) {
-            ImUser inviter = userMap.get(r.getInviterId());
-            ImUser invitee = userMap.get(r.getInviteeId());
-            long createdMs = r.getCreatedAt() != null
-                    ? r.getCreatedAt().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    : System.currentTimeMillis();
-            result.add(GroupJoinRequestVO.builder()
-                    .id(r.getId())
-                    .conversationId(r.getConversationId())
-                    .inviterId(r.getInviterId())
-                    .inviterNickname(inviter != null ? inviter.getNickname() : "成员" + r.getInviterId())
-                    .inviteeId(r.getInviteeId())
-                    .inviteeUsername(invitee != null ? invitee.getUsername() : "user" + r.getInviteeId())
-                    .inviteeNickname(invitee != null ? invitee.getNickname() : "用户" + r.getInviteeId())
-                    .inviteeAvatar(invitee != null ? invitee.getAvatar() : "")
-                    .status(r.getStatus())
-                    .createdAt(createdMs)
-                    .build());
-        }
-        return result;
+        return governance().listPendingJoinRequests(operatorId, convId);
     }
 
-    /**
-     * 群主/管理员审批入群申请（同意或拒绝）
-     */
     @Transactional(rollbackFor = Exception.class)
     public String reviewJoinRequest(Long operatorId, Long convId, Long requestId, boolean approve) {
-        ImConversation conv = requireGroupConversation(convId);
-        requireGroupAdminOrOwner(convId, operatorId, "仅群主或群管理员可审核入群申请");
-
-        ImGroupJoinRequest req = joinRequestMapper.selectById(requestId);
-        if (req == null || !convId.equals(req.getConversationId())) {
-            throw new BizException(ErrorCode.NOT_FOUND, "入群申请不存在");
-        }
-        if (!"PENDING".equals(req.getStatus())) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "该入群申请已被处理");
-        }
-
-        LocalDateTime now = LocalDateTime.now();
-        joinRequestMapper.update(null, new LambdaUpdateWrapper<ImGroupJoinRequest>()
-                .eq(ImGroupJoinRequest::getId, requestId)
-                .set(ImGroupJoinRequest::getStatus, approve ? "APPROVED" : "REJECTED")
-                .set(ImGroupJoinRequest::getReviewerId, operatorId)
-                .set(ImGroupJoinRequest::getReviewedAt, now));
-
-        String operatorNick = userService.getNicknameCached(operatorId);
-        if (!approve) {
-            List<Long> adminIds = listAdminAndOwnerIds(convId);
-            if (!adminIds.isEmpty()) {
-                WsPacket<ConvUpdatePayload> reviewPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                        .conversationId(convId)
-                        .eventType("JOIN_REQUEST_REVIEWED")
-                        .title(conv.getTitle())
-                        .operatorNickname(operatorNick)
-                        .build());
-                TxAfterCommit.run(() -> pushHelper.pushAsync(adminIds, reviewPacket));
-            }
-            return null;
-        }
-
-        List<Long> currentIds = listMemberIds(convId);
-        boolean addedNewMember = !currentIds.contains(req.getInviteeId());
-        if (addedNewMember) {
-            addMember(convId, req.getInviteeId(), 1);
-        }
-
-        List<Long> notifyIds = new ArrayList<>(currentIds);
-        if (!notifyIds.contains(req.getInviteeId())) {
-            notifyIds.add(req.getInviteeId());
-        }
-        WsPacket<ConvUpdatePayload> joinedPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                .conversationId(convId)
-                .eventType("MEMBERS_CHANGED")
-                .title(conv.getTitle())
-                .operatorNickname(operatorNick)
-                .build());
-        TxAfterCommit.run(() -> {
-            if (addedNewMember) {
-                redisTemplate.delete(RedisKeys.conversationMembers(convId));
-            }
-            pushHelper.pushAsync(notifyIds, joinedPacket);
-        });
-
-        String inviterNick = userService.getNicknameCached(req.getInviterId());
-        String inviteeNick = userService.getNicknameCached(req.getInviteeId());
-        return operatorNick + " 同意了 " + inviterNick + " 邀请 " + inviteeNick + " 加入群聊";
+        return governance().reviewJoinRequest(operatorId, convId, requestId, approve);
     }
 
-    /**
-     * 踢出群成员或主动退群（群主退群时自动将群主移交给最早加入的剩余成员）
-     */
     @Transactional(rollbackFor = Exception.class)
     public String removeGroupMember(Long operatorId, Long convId, Long targetUserId) {
-        ImConversation conv = requireGroupConversation(convId);
-        List<ImConversationMember> allRows = memberMapper.selectList(
-                new LambdaQueryWrapper<ImConversationMember>()
-                        .eq(ImConversationMember::getConversationId, convId)
-                        .orderByAsc(ImConversationMember::getJoinedAt));
-
-        ImConversationMember operator = allRows.stream()
-                .filter(m -> operatorId.equals(m.getUserId())).findFirst()
-                .orElseThrow(() -> new BizException(ErrorCode.FORBIDDEN, "你不是该群成员"));
-        ImConversationMember target = allRows.stream()
-                .filter(m -> targetUserId.equals(m.getUserId())).findFirst()
-                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "目标成员不在该群中"));
-
-        boolean selfLeave = operatorId.equals(targetUserId);
-        int opRole = operator.getRole() == null ? 1 : operator.getRole();
-        int targetRole = target.getRole() == null ? 1 : target.getRole();
-        if (!selfLeave) {
-            if (opRole < 2) {
-                throw new BizException(ErrorCode.FORBIDDEN, "仅群主或群管理员可移出其他成员");
-            }
-            if (targetRole >= opRole) {
-                throw new BizException(ErrorCode.FORBIDDEN, "无权移出群主或同级管理员");
-            }
-        }
-
-        List<Long> notifyMembers = allRows.stream().map(ImConversationMember::getUserId).toList();
-        memberMapper.deleteById(target.getId());
-
-        // 若群主主动退群且群内还有其他成员，自动顺延移交群主
-        if (selfLeave && Integer.valueOf(3).equals(target.getRole())) {
-            allRows.stream()
-                    .filter(m -> !targetUserId.equals(m.getUserId()))
-                    .findFirst()
-                    .ifPresent(nextOwner -> {
-                        memberMapper.update(null, new LambdaUpdateWrapper<ImConversationMember>()
-                                .eq(ImConversationMember::getId, nextOwner.getId())
-                                .set(ImConversationMember::getRole, 3));
-                        ImConversation convUpd = new ImConversation();
-                        convUpd.setId(convId);
-                        convUpd.setOwnerId(nextOwner.getUserId());
-                        conversationMapper.updateById(convUpd);
-                    });
-        }
-
-        String operatorNick = userService.getNicknameCached(operatorId);
-        String targetNick = userService.getNicknameCached(targetUserId);
-        WsPacket<ConvUpdatePayload> removedPacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                .conversationId(convId)
-                .eventType("MEMBERS_CHANGED")
-                .title(conv.getTitle())
-                .operatorNickname(operatorNick)
-                .build());
-        TxAfterCommit.run(() -> {
-            redisTemplate.delete(RedisKeys.conversationMembers(convId));
-            unreadService.removeMemberState(convId, targetUserId);
-            pushHelper.pushAsync(notifyMembers, removedPacket);
-        });
-
-        return selfLeave ? (targetNick + " 退出了群聊") : (operatorNick + " 将 " + targetNick + " 移出了群聊");
+        return governance().removeGroupMember(operatorId, convId, targetUserId);
     }
 
-    /**
-     * 修改群名称并向全群推送 CONV_UPDATE（仅群主/群管理员可操作）
-     */
     @Transactional(rollbackFor = Exception.class)
     public String renameGroup(Long operatorId, Long convId, String rawTitle) {
-        requireGroupConversation(convId);
-        requireGroupAdminOrOwner(convId, operatorId, "仅群主或群管理员可修改群名称");
-        List<Long> memberIds = listMemberIds(convId);
-        String cleanTitle = rawTitle.trim();
-        ImConversation update = new ImConversation();
-        update.setId(convId);
-        update.setTitle(cleanTitle);
-        conversationMapper.updateById(update);
-
-        String operatorNick = userService.getNicknameCached(operatorId);
-        WsPacket<ConvUpdatePayload> renamePacket = WsPacket.of(WsPacketType.CONV_UPDATE, ConvUpdatePayload.builder()
-                .conversationId(convId)
-                .eventType("RENAMED")
-                .title(cleanTitle)
-                .operatorNickname(operatorNick)
-                .build());
-        TxAfterCommit.run(() -> pushHelper.pushAsync(memberIds, renamePacket));
-        return operatorNick + " 将群名称修改为「" + cleanTitle + "」";
+        return governance().renameGroup(operatorId, convId, rawTitle);
     }
 
     public boolean isMember(Long conversationId, Long userId) {
@@ -876,39 +552,6 @@ public class ConversationService {
         return dbMembers;
     }
 
-    private ImConversation requireGroupConversation(Long convId) {
-        ImConversation conv = conversationMapper.selectById(convId);
-        if (conv == null) {
-            throw new BizException(ErrorCode.NOT_FOUND, "会话不存在");
-        }
-        if (!Integer.valueOf(2).equals(conv.getType())) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "该操作仅适用于群聊");
-        }
-        return conv;
-    }
-
-    private ImConversationMember requireGroupAdminOrOwner(Long convId, Long userId, String errorMsg) {
-        ImConversationMember member = memberMapper.selectOne(new LambdaQueryWrapper<ImConversationMember>()
-                .eq(ImConversationMember::getConversationId, convId)
-                .eq(ImConversationMember::getUserId, userId));
-        if (member == null) {
-            throw new BizException(ErrorCode.FORBIDDEN, "你不是该群成员");
-        }
-        if (member.getRole() == null || member.getRole() < 2) {
-            throw new BizException(ErrorCode.FORBIDDEN, errorMsg);
-        }
-        return member;
-    }
-
-    private List<Long> listAdminAndOwnerIds(Long convId) {
-        return memberMapper.selectList(new LambdaQueryWrapper<ImConversationMember>()
-                        .eq(ImConversationMember::getConversationId, convId)
-                        .ge(ImConversationMember::getRole, 2))
-                .stream()
-                .map(ImConversationMember::getUserId)
-                .toList();
-    }
-
     private Map<Long, ImUser> resolveDirectPeers(List<Long> directConvIds, Long currentUserId) {
         if (directConvIds.isEmpty()) {
             return Collections.emptyMap();
@@ -935,20 +578,7 @@ public class ConversationService {
     }
 
     private void addMember(Long convId, Long userId, int role) {
-        ImConversationMember member = new ImConversationMember();
-        member.setConversationId(convId);
-        member.setUserId(userId);
-        member.setRole(role);
-        member.setLastReadSeq(0L);
-        member.setMuted(0);
-        member.setPinned(0);
-        member.setGroupRemark("");
-        member.setGroupNickname("");
-        member.setShowMemberNickname(1);
-        member.setManualUnread(0);
-        member.setHidden(0);
-        member.setClearedBeforeSeq(0L);
-        memberMapper.insert(member);
+        memberMapper.insert(GroupGovernanceService.newMemberRow(convId, userId, role));
     }
 
     private ConversationVO toVO(ImConversation conv, String displayTitle) {

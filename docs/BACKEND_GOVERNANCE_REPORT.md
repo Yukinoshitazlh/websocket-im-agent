@@ -94,3 +94,25 @@
 
 - 瘦身前主代码：`15,288 LOC`（197 文件）→ 瘦身后：`15,063 LOC`（**净减 225 行 / `251+ / 487-`**），81/81 测试全绿。
 - **客观天花板说明**：经全仓库符号引用扫描，后端 197 个主类中 **不存在孤立死类**；其中纯数据契约/实体/Mapper/协议帧定义已占 `2,292 LOC`，Spring Security/SSRF/加密/多端路由/幂等/限流/审批等业务与防复发护栏代码高度紧凑。在不违反红线（不砍功能、不破坏公开 API/JSON 契约、不删防复发护栏、不牺牲可读性）的前提下，后端不存在 50% 以上可删死代码，安全去重的合理收敛点即上述 225 行纯重复样板。
+
+---
+
+## Stage 4：先解耦，再拆分上帝文件
+
+### 4.1 消除服务层循环依赖（4 类环 → 0 环）
+
+- **原始循环依赖链**：`AgentBridgeService → ConversationService → FriendService → PresenceService → AgentBridgeService`（`PresenceService` 仅因读取常量 `AgentBridgeService.AI_ASSISTANT_USER_ID` 而反向耦合 `AgentBridgeService`）。
+- **解耦改造**：新增无依赖叶常量类 `im-common/.../constant/ImConstants.java`（定义 `AI_ASSISTANT_USER_ID = 10000L`），`PresenceService` 改用 `ImConstants.AI_ASSISTANT_USER_ID`，`AgentBridgeService` 保留 `public static final Long AI_ASSISTANT_USER_ID = ImConstants.AI_ASSISTANT_USER_ID` 维持 100% 二进制/源码向后兼容。
+- **验证结果**：去除注释后全量扫描 `im-server/service` 有向依赖图，`REAL_CODE_CYCLES = []`（0 环）。
+
+### 4.2 上帝类单一职责拆分（保留 100% 公共方法签名与兼容构造器）
+
+| 原上帝类 | 拆分前 LOC | 拆分后 LOC | 拆出的单一职责协作者 | 职责边界 |
+| :--- | ---: | ---: | :--- | :--- |
+| `FileStorageService` | 865 | 754 | `FileMediaValidator` (167) | 扩展名/MIME/文件头魔数/SVG 与 HTML 嗅探校验、文件名与对象键净化 |
+| `MessageService` | 1,303 | 846 | `MessageAttachmentHelper` (194) | 媒体元数据规范化、客户端预览截断与合法媒体 URL 校验 |
+| `MessageService` | ↑ | ↑ | `RtcCallSignalingService` (346) | WebRTC `OFFER`/`ANSWER`/`ICE`/`BUSY`/`HANGUP` 信令校验、双向碰撞处理与通话记录落库 |
+| `MessageService` | ↑ | ↑ | `MessageSearchService` (207) | 静态加密消息分页扫描解密与关键词高亮检索 |
+| `ConversationService` | 929 | 631 | `GroupGovernanceService` (447) | 群成员邀请/移除/退群、角色转让、禁言、公告、置顶与入群申请审批 |
+
+- **回归验证**：`mvn test -o -B` 全 4 模块 **81/81 全绿（0 失败，0 错误，33.20 s）**，所有控制器接口与历史单测构造器零破坏。

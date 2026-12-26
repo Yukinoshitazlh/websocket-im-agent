@@ -1,6 +1,7 @@
 package com.imagent.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.imagent.common.constant.ImConstants;
 import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
@@ -59,7 +60,7 @@ public class PresenceService {
 
     public record UserPresencePolicy(String mode, Set<Long> exceptUserIds, Set<Long> onlyUserIds) {
         public boolean isStealthTo(Long selfId, Long viewerId) {
-            if (viewerId == null || viewerId.equals(selfId) || Long.valueOf(AgentBridgeService.AI_ASSISTANT_USER_ID).equals(viewerId)) {
+            if (viewerId == null || viewerId.equals(selfId) || ImConstants.AI_ASSISTANT_USER_ID.equals(viewerId)) {
                 return false;
             }
             return switch (mode) {
@@ -346,7 +347,7 @@ public class PresenceService {
                 .eq(ImUserPresenceRule::getRuleType, ruleType));
         Set<Long> cleanIds = new HashSet<>();
         for (Long tid : targetUserIds) {
-            if (tid != null && !tid.equals(userId) && !Long.valueOf(AgentBridgeService.AI_ASSISTANT_USER_ID).equals(tid)) {
+            if (tid != null && !tid.equals(userId) && !ImConstants.AI_ASSISTANT_USER_ID.equals(tid)) {
                 cleanIds.add(tid);
             }
         }
