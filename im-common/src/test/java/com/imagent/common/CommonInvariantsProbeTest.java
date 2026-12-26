@@ -47,24 +47,41 @@ class CommonInvariantsProbeTest {
     }
 
     @Test
-    void counterexampleProbe_ssrfSpecialIpv6TunnelsAndTestNets() throws Exception {
-        // [PROBE-BUG-2] 最小反例：NAT64 (64:ff9b::127.0.0.1)、6to4 (2002:7f00:0001::1)、Teredo (2001:0::1)、
-        // Documentation (2001:db8::1) 与 IPv4 TEST-NET-2/3 (198.51.100.1 / 203.0.113.1) 当前未被拦截
-        InetAddress nat64Loopback = InetAddress.getByName("64:ff9b::7f00:1");
-        InetAddress sixToFourLoopback = InetAddress.getByName("2002:7f00:0001::1");
-        InetAddress teredo = InetAddress.getByName("2001:0:4136:e378:8000:63bf:3fff:fdd2");
-        InetAddress testNet2 = InetAddress.getByAddress(new byte[]{(byte) 198, 51, 100, 1});
-        InetAddress testNet3 = InetAddress.getByAddress(new byte[]{(byte) 203, 0, 113, 1});
+    void regressionFix_bug2_ssrfBlocksSpecialIpv6TunnelsTestNetsZoneIdsAndMixedRadixIpv4() throws Exception {
+        // [FIX-BUG-2] NAT64 / 6to4 / Teredo / Documentation / Discard / IPv4-translated / Benchmarking / ORCHID / Site-Local / TEST-NET-2 & 3
+        String[] blockedIps = {
+                "64:ff9b::7f00:1",
+                "64:ff9b:1::1",
+                "2002:7f00:0001::1",
+                "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+                "2001:db8::1",
+                "2001:2::1",
+                "2001:20::1",
+                "100::1",
+                "fec0::1",
+                "::ffff:0:7f00:1"
+        };
+        for (String ip : blockedIps) {
+            assertTrue(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByName(ip)),
+                    "必须拦截保留/隧道 IPv6 地址: " + ip);
+        }
+        assertTrue(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByAddress(new byte[]{(byte) 198, 51, 100, 1})));
+        assertTrue(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByAddress(new byte[]{(byte) 203, 0, 113, 1})));
+        assertTrue(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByAddress(new byte[]{(byte) 192, 88, 99, 1})));
 
-        boolean nat64Missed = !OutboundUrlGuard.isPrivateOrReservedAddress(nat64Loopback);
-        boolean sixToFourMissed = !OutboundUrlGuard.isPrivateOrReservedAddress(sixToFourLoopback);
-        boolean teredoMissed = !OutboundUrlGuard.isPrivateOrReservedAddress(teredo);
-        boolean testNet2Missed = !OutboundUrlGuard.isPrivateOrReservedAddress(testNet2);
-        boolean testNet3Missed = !OutboundUrlGuard.isPrivateOrReservedAddress(testNet3);
+        // 公网 IPv4 / IPv6 仍正常放行
+        assertFalse(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByAddress(new byte[]{8, 8, 8, 8})));
+        assertFalse(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByAddress(new byte[]{1, 1, 1, 1})));
+        assertFalse(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByName("2606:4700:4700::1111")));
+        assertFalse(OutboundUrlGuard.isPrivateOrReservedAddress(InetAddress.getByName("2001:4860:4860::8888")));
 
-        System.out.printf("[STAGE2-PROBE] BUG-2 nat64=%s 6to4=%s teredo=%s testNet2=%s testNet3=%s%n",
-                nat64Missed, sixToFourMissed, teredoMissed, testNet2Missed, testNet3Missed);
-        assertTrue(nat64Missed && sixToFourMissed && teredoMissed && testNet2Missed && testNet3Missed,
-                "Stage 2 探测确认：当前 IPv6 NAT64/6to4/Teredo 与 IPv4 TEST-NET-2/3 存在保留段遗漏");
+        // URL 级拦截：混合进制 IPv4、IPv6 Zone ID、多尾点与隧道字面量
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://127.0x0.0.1/v1", true, false));
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://0x7f.0.0.1/v1", true, false));
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://[fe80::1%25eth0]/v1", true, false));
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://[64:ff9b::7f00:1]/v1", true, false));
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://[2002:7f00:1::1]/v1", true, false));
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://198.51.100.1/v1", true, false));
+        assertThrows(IllegalArgumentException.class, () -> OutboundUrlGuard.validateExternalBaseUrl("https://localhost../v1", true, false));
     }
 }

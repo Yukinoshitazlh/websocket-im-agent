@@ -24,6 +24,7 @@ import com.imagent.server.mapper.ImConversationMemberMapper;
 import com.imagent.server.mapper.ImGroupJoinRequestMapper;
 import com.imagent.server.mapper.ImUserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -108,7 +109,20 @@ public class ConversationService {
         conv.setJoinApprovalRequired(0);
         conv.setCurrentSeq(0L);
         conv.setLastMsgPreview("");
-        conversationMapper.insert(conv);
+        try {
+            conversationMapper.insert(conv);
+        } catch (DuplicateKeyException e) {
+            ImConversation raced = conversationMapper.selectOne(new LambdaQueryWrapper<ImConversation>()
+                    .eq(ImConversation::getBizKey, bizKey));
+            if (raced == null) {
+                throw e;
+            }
+            memberMapper.update(null, new LambdaUpdateWrapper<ImConversationMember>()
+                    .eq(ImConversationMember::getConversationId, raced.getId())
+                    .eq(ImConversationMember::getUserId, currentUserId)
+                    .set(ImConversationMember::getHidden, 0));
+            return toVO(raced, targetUser.getNickname());
+        }
 
         addMember(conv.getId(), currentUserId, 1);
         addMember(conv.getId(), targetUserId, 1);
@@ -578,7 +592,11 @@ public class ConversationService {
     }
 
     private void addMember(Long convId, Long userId, int role) {
-        memberMapper.insert(GroupGovernanceService.newMemberRow(convId, userId, role));
+        try {
+            memberMapper.insert(GroupGovernanceService.newMemberRow(convId, userId, role));
+        } catch (DuplicateKeyException ignored) {
+            // 并发重复入群/单聊建连时幂等跳过
+        }
     }
 
     private ConversationVO toVO(ImConversation conv, String displayTitle) {

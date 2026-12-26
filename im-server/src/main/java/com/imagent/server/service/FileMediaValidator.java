@@ -3,7 +3,8 @@ package com.imagent.server.service;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
 
-import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -141,24 +142,67 @@ public final class FileMediaValidator {
     }
 
     static boolean looksLikeHtmlScript(byte[] bytes) {
-        int probeLen = Math.min(bytes.length, 512);
-        String head = new String(bytes, 0, probeLen).trim().toLowerCase();
-        return head.startsWith("<!doctype html") || head.startsWith("<html")
-                || head.startsWith("<script") || head.startsWith("<svg");
+        int probeLen = Math.min(bytes.length, 1024);
+        String head = new String(bytes, 0, probeLen, StandardCharsets.UTF_8);
+        // 剥离 UTF-8 BOM、前导空白、XML 声明与 HTML 注释，彻底杜绝 MIME 嗅探绕过
+        int pos = 0;
+        int len = head.length();
+        while (pos < len) {
+            char ch = head.charAt(pos);
+            if (ch == '\uFEFF' || Character.isWhitespace(ch) || ch == '\0') {
+                pos++;
+                continue;
+            }
+            if (head.startsWith("<!--", pos)) {
+                int end = head.indexOf("-->", pos + 4);
+                if (end < 0) {
+                    break;
+                }
+                pos = end + 3;
+                continue;
+            }
+            if (head.startsWith("<?", pos)) {
+                int end = head.indexOf("?>", pos + 2);
+                if (end < 0) {
+                    break;
+                }
+                pos = end + 2;
+                continue;
+            }
+            break;
+        }
+        String normalized = head.substring(pos).toLowerCase(Locale.ROOT);
+        return normalized.startsWith("<!doctype html")
+                || normalized.startsWith("<html")
+                || normalized.startsWith("<script")
+                || normalized.startsWith("<svg")
+                || normalized.startsWith("<iframe")
+                || normalized.startsWith("<object")
+                || normalized.startsWith("<embed")
+                || normalized.startsWith("<body");
     }
 
     public static String sanitizeFileName(String raw) {
         if (raw == null || raw.isBlank()) {
             return "file_" + System.currentTimeMillis();
         }
-        String name = Path.of(raw).getFileName().toString();
-        return name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        // 纯字符串提取基名，避免 Windows Path.of 在含 < > : * ? | \0 等非法字符时抛出 InvalidPathException
+        int lastSlash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+        String base = lastSlash >= 0 ? raw.substring(lastSlash + 1) : raw;
+        String cleaned = base.replaceAll("[\\x00-\\x1F\\x7F\\\\/:*?\"<>|]", "_").trim();
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return "file_" + System.currentTimeMillis();
+        }
+        return cleaned;
     }
 
     public static String extractExtension(String fileName) {
+        if (fileName == null || fileName.isEmpty()) {
+            return "";
+        }
         int idx = fileName.lastIndexOf('.');
         if (idx > 0 && idx < fileName.length() - 1) {
-            String ext = fileName.substring(idx).toLowerCase();
+            String ext = fileName.substring(idx).toLowerCase(Locale.ROOT);
             if (ext.length() <= 10 && ext.matches("\\.[a-z0-9]+")) {
                 return ext;
             }

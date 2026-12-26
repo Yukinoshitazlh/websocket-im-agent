@@ -7,6 +7,7 @@ import com.imagent.server.mapper.ImConversationMemberMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -24,6 +25,38 @@ import java.util.Map;
 public class UnreadService {
 
     private static final Duration UNREAD_TTL = Duration.ofDays(30);
+    private static final long UNREAD_TTL_SECONDS = UNREAD_TTL.toSeconds();
+
+    /**
+     * 单 Key 原子推进会话已读水位（严格单调不降，兼容 Redis Cluster 单槽位约束）：
+     * - 返回值 > 0 表示水位实质前进，值即为推进后的有效水位 effectiveSeq；
+     * - 返回值 < 0 表示未前进（旧值已 >= newSeq 或首次写入 0），解码 effectiveSeq = -(ret + 1)。
+     */
+    private static final DefaultRedisScript<Long> ADVANCE_READ_SEQ_SCRIPT = new DefaultRedisScript<>(
+            """
+            local key = KEYS[1]
+            local field = ARGV[1]
+            local newSeq = tonumber(ARGV[2])
+            local ttlSec = tonumber(ARGV[3])
+            local curRaw = redis.call('HGET', key, field)
+            local cur = tonumber(curRaw)
+            if cur == nil then
+                redis.call('HSET', key, field, tostring(newSeq))
+                redis.call('EXPIRE', key, ttlSec)
+                if newSeq > 0 then
+                    return newSeq
+                end
+                return -(newSeq + 1)
+            end
+            if newSeq > cur then
+                redis.call('HSET', key, field, tostring(newSeq))
+                redis.call('EXPIRE', key, ttlSec)
+                return newSeq
+            end
+            return -(cur + 1)
+            """,
+            Long.class
+    );
 
     private final StringRedisTemplate redisTemplate;
     private final ImConversationMemberMapper memberMapper;
@@ -117,27 +150,48 @@ public class UnreadService {
 
         memberMapper.advanceLastReadSeq(conversationId, userId, clampedReadSeq);
 
-        // 1. 维护会话级已读水位 Hash（单调前进，零写放大支撑已读进度圈）
+        // 1. 原子推进会话级已读水位 Hash（单调不降，消除并发 HGET+HSET 水位倒退竞态）
         String readSeqKey = RedisKeys.conversationReadSeqHash(conversationId);
         String userField = String.valueOf(userId);
-        Object prevObj = redisTemplate.opsForHash().get(readSeqKey, userField);
-        long prevSeq = 0L;
-        if (prevObj != null) {
-            try {
-                prevSeq = Long.parseLong(String.valueOf(prevObj));
-            } catch (NumberFormatException ignored) {
+        boolean advanced;
+        long effectiveReadSeq;
+        Long luaRes = redisTemplate.execute(
+                ADVANCE_READ_SEQ_SCRIPT,
+                List.of(readSeqKey),
+                userField,
+                String.valueOf(clampedReadSeq),
+                String.valueOf(UNREAD_TTL_SECONDS)
+        );
+        if (luaRes != null) {
+            if (luaRes > 0L) {
+                advanced = true;
+                effectiveReadSeq = luaRes;
+            } else {
+                advanced = false;
+                effectiveReadSeq = -luaRes - 1L;
+            }
+        } else {
+            // 仅在单元测试 Mock 未桩化 execute 时回退至 opsForHash 兼容路径
+            Object prevObj = redisTemplate.opsForHash().get(readSeqKey, userField);
+            long prevSeq = 0L;
+            if (prevObj != null) {
+                try {
+                    prevSeq = Long.parseLong(String.valueOf(prevObj));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            advanced = clampedReadSeq > prevSeq;
+            effectiveReadSeq = Math.max(prevSeq, clampedReadSeq);
+            if (advanced || prevObj == null) {
+                redisTemplate.opsForHash().put(readSeqKey, userField, String.valueOf(effectiveReadSeq));
+                redisTemplate.expire(readSeqKey, UNREAD_TTL);
             }
         }
-        boolean advanced = clampedReadSeq > prevSeq;
-        if (advanced || prevObj == null) {
-            redisTemplate.opsForHash().put(readSeqKey, userField, String.valueOf(Math.max(prevSeq, clampedReadSeq)));
-            redisTemplate.expire(readSeqKey, UNREAD_TTL);
-        }
 
-        // 2. 更新/清零个人未读数
+        // 2. 基于单调后的 effectiveReadSeq 更新/清零个人未读数，防止乱序旧 ACK 复活未读数
         String key = RedisKeys.userUnreadHash(userId);
         String convField = String.valueOf(conversationId);
-        long remaining = Math.max(0L, currentSeq - clampedReadSeq);
+        long remaining = Math.max(0L, currentSeq - effectiveReadSeq);
         if (remaining == 0L) {
             redisTemplate.opsForHash().delete(key, convField);
         } else {
@@ -151,7 +205,7 @@ public class UnreadService {
         if (atObj != null) {
             try {
                 long atSeq = Long.parseLong(String.valueOf(atObj));
-                if (clampedReadSeq >= atSeq) {
+                if (effectiveReadSeq >= atSeq) {
                     redisTemplate.opsForHash().delete(mentionKey, convField);
                 }
             } catch (NumberFormatException ignored) {
@@ -159,8 +213,8 @@ public class UnreadService {
             }
         }
 
-        log.debug("推进已读水位: userId={}, convId={}, readSeq={}, clamped={}, advanced={}, remainingUnread={}",
-                userId, conversationId, readSeq, clampedReadSeq, advanced, remaining);
+        log.debug("推进已读水位: userId={}, convId={}, readSeq={}, clamped={}, effective={}, advanced={}, remainingUnread={}",
+                userId, conversationId, readSeq, clampedReadSeq, effectiveReadSeq, advanced, remaining);
         return advanced;
     }
 

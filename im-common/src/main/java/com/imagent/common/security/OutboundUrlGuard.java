@@ -113,7 +113,10 @@ public final class OutboundUrlGuard {
         if (host.startsWith("[") && host.endsWith("]")) {
             host = host.substring(1, host.length() - 1);
         }
-        if (host.endsWith(".")) {
+        if (host.indexOf('%') >= 0) {
+            throw new IllegalArgumentException("出于 SSRF 安全防护，禁止访问带网卡 Zone ID 的本地地址");
+        }
+        while (host.endsWith(".")) {
             host = host.substring(0, host.length() - 1);
         }
         if (host.isEmpty()) {
@@ -181,10 +184,25 @@ public final class OutboundUrlGuard {
         if (host.contains(":")) {
             return true;
         }
-        if (host.matches("^[0-9]+$")) {
+        if (host.matches("^[0-9]+$") || host.matches("^0[xX][0-9a-fA-F]+$")) {
             return true;
         }
-        return host.matches("^[0-9a-fA-FxX.]+$") && (host.startsWith("0x") || host.matches("^\\d+(\\.\\d+){1,3}$"));
+        // 识别全十进制、八进制及混合十六进制（如 127.0x0.0.1 / 0177.0.0.1 / 127.1）IPv4 字面量
+        String[] parts = host.split("\\.", -1);
+        if (parts.length >= 2 && parts.length <= 4) {
+            for (String p : parts) {
+                if (p.isEmpty()) {
+                    return false;
+                }
+                boolean isDec = p.matches("^[0-9]+$");
+                boolean isHex = p.matches("^0[xX][0-9a-fA-F]+$");
+                if (!isDec && !isHex) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     public static boolean isPrivateOrReservedAddress(InetAddress addr) {
@@ -204,27 +222,77 @@ public final class OutboundUrlGuard {
         if (addr instanceof Inet6Address) {
             byte[] b = addr.getAddress();
             if (b.length == 16) {
+                int b0 = b[0] & 0xFF;
+                int b1 = b[1] & 0xFF;
+                int b2 = b[2] & 0xFF;
+                int b3 = b[3] & 0xFF;
                 // IPv6 ULA fc00::/7
-                int first = b[0] & 0xFF;
-                if ((first & 0xFE) == 0xFC) {
+                if ((b0 & 0xFE) == 0xFC) {
                     return true;
                 }
-                // IPv6 Link-Local fe80::/10
-                int second = b[1] & 0xFF;
-                if (first == 0xFE && (second & 0xC0) == 0x80) {
+                // IPv6 Link-Local fe80::/10 与已废弃 Site-Local fec0::/10
+                if (b0 == 0xFE && ((b1 & 0xC0) == 0x80 || (b1 & 0xC0) == 0xC0)) {
                     return true;
                 }
-                // IPv4-mapped IPv6 ::ffff:0:0/96 or IPv4-compatible ::/96
-                boolean mapped = true;
-                for (int i = 0; i < 10; i++) {
+                // IPv6 NAT64 well-known (64:ff9b::/96) 与 Local-Use NAT64 (64:ff9b:1::/48)
+                if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                    if (b[4] == 0x00 && b[5] == 0x01) {
+                        return true;
+                    }
+                    boolean zeroMid = true;
+                    for (int i = 4; i < 12; i++) {
+                        if (b[i] != 0) {
+                            zeroMid = false;
+                            break;
+                        }
+                    }
+                    if (zeroMid) {
+                        return true;
+                    }
+                }
+                // IPv6 Discard-Only 100::/64
+                if (b0 == 0x01 && b1 == 0x00
+                        && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0) {
+                    return true;
+                }
+                // IPv6 6to4 2002::/16 (RFC 3056, 可内嵌任意 IPv4)
+                if (b0 == 0x20 && b1 == 0x02) {
+                    return true;
+                }
+                // IPv6 2001:: 特殊用途网段：Teredo (2001:0::/32)、Benchmarking (2001:2::/48)、
+                // ORCHID/ORCHIDv2 (2001:10::/28, 2001:20::/28)、Documentation (2001:db8::/32)
+                if (b0 == 0x20 && b1 == 0x01) {
+                    if (b2 == 0x00 && b3 == 0x00) {
+                        return true;
+                    }
+                    if (b2 == 0x00 && b3 == 0x02 && b[4] == 0x00 && b[5] == 0x00) {
+                        return true;
+                    }
+                    if (b2 == 0x00 && ((b3 & 0xF0) == 0x10 || (b3 & 0xF0) == 0x20)) {
+                        return true;
+                    }
+                    if (b2 == 0x0D && b3 == 0xB8) {
+                        return true;
+                    }
+                }
+                // IPv4-translated IPv6 ::ffff:0:0:0/96 (RFC 2765)
+                boolean zeroFirst8 = true;
+                for (int i = 0; i < 8; i++) {
                     if (b[i] != 0) {
-                        mapped = false;
+                        zeroFirst8 = false;
                         break;
                     }
                 }
-                if (mapped && ((b[10] == (byte) 0xFF && b[11] == (byte) 0xFF) || (b[10] == 0 && b[11] == 0))) {
-                    byte[] v4 = new byte[]{b[12], b[13], b[14], b[15]};
-                    return isPrivateOrReservedIpv4(v4);
+                if (zeroFirst8) {
+                    if (b[8] == (byte) 0xFF && b[9] == (byte) 0xFF && b[10] == 0 && b[11] == 0) {
+                        return true;
+                    }
+                    // IPv4-mapped ::ffff:0:0/96 或 IPv4-compatible ::/96
+                    if (b[8] == 0 && b[9] == 0
+                            && ((b[10] == (byte) 0xFF && b[11] == (byte) 0xFF) || (b[10] == 0 && b[11] == 0))) {
+                        byte[] v4 = new byte[]{b[12], b[13], b[14], b[15]};
+                        return isPrivateOrReservedIpv4(v4);
+                    }
                 }
             }
         }
@@ -250,12 +318,18 @@ public final class OutboundUrlGuard {
         if (b0 == 169 && b1 == 254) return true;
         // 172.16.0.0/12 (RFC 1918 / Docker bridge)
         if (b0 == 172 && (b1 >= 16 && b1 <= 31)) return true;
-        // 192.0.0.0/24, 192.0.2.0/24 (IETF / TEST-NET)
+        // 192.0.0.0/24, 192.0.2.0/24 (IETF / TEST-NET-1)
         if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) return true;
+        // 192.88.99.0/24 (6to4 Relay Anycast, RFC 7526)
+        if (b0 == 192 && b1 == 88 && b2 == 99) return true;
         // 192.168.0.0/16 (RFC 1918)
         if (b0 == 192 && b1 == 168) return true;
         // 198.18.0.0/15 (Benchmarking)
         if (b0 == 198 && (b1 == 18 || b1 == 19)) return true;
+        // 198.51.100.0/24 (TEST-NET-2, RFC 5737)
+        if (b0 == 198 && b1 == 51 && b2 == 100) return true;
+        // 203.0.113.0/24 (TEST-NET-3, RFC 5737)
+        if (b0 == 203 && b1 == 0 && b2 == 113) return true;
         // 224.0.0.0/4 (Multicast) and 240.0.0.0/4 (Reserved / Broadcast)
         return b0 >= 224;
     }

@@ -1,6 +1,7 @@
 package com.imagent.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
@@ -16,6 +17,7 @@ import com.imagent.server.mapper.ImFriendRequestMapper;
 import com.imagent.server.mapper.ImFriendshipMapper;
 import com.imagent.server.mapper.ImUserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -277,7 +279,7 @@ public class FriendService {
     }
 
     /**
-     * 同意好友申请（双向建立好友关系，并实时通知申请人）
+     * 同意好友申请（条件 CAS 推进状态 + 建边前复查拉黑守卫，防并发重复同意或覆盖拉黑关系）
      */
     @Transactional(rollbackFor = Exception.class)
     public Long acceptFriendRequest(Long userId, Long requestId) {
@@ -290,9 +292,22 @@ public class FriendService {
         }
 
         Long peerId = req.getFromUserId();
-        req.setStatus("ACCEPTED");
-        req.setHandledAt(LocalDateTime.now());
-        friendRequestMapper.updateById(req);
+        if (isBlockedBy(userId, peerId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "对方已拒绝建立好友关系");
+        }
+        if (isBlockedBy(peerId, userId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "你已拉黑该用户，请先在黑名单中解除拉黑");
+        }
+
+        int updated = friendRequestMapper.update(null, new LambdaUpdateWrapper<ImFriendRequest>()
+                .eq(ImFriendRequest::getId, requestId)
+                .eq(ImFriendRequest::getToUserId, userId)
+                .eq(ImFriendRequest::getStatus, "PENDING")
+                .set(ImFriendRequest::getStatus, "ACCEPTED")
+                .set(ImFriendRequest::getHandledAt, LocalDateTime.now()));
+        if (updated <= 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该好友申请已被处理");
+        }
 
         upsertFriendship(userId, peerId, STATUS_FRIEND);
         upsertFriendship(peerId, userId, STATUS_FRIEND);
@@ -304,7 +319,7 @@ public class FriendService {
     }
 
     /**
-     * 拒绝好友申请
+     * 拒绝好友申请（条件 CAS，防止覆盖已通过状态）
      */
     public void rejectFriendRequest(Long userId, Long requestId) {
         ImFriendRequest req = friendRequestMapper.selectById(requestId);
@@ -314,9 +329,12 @@ public class FriendService {
         if (!"PENDING".equals(req.getStatus())) {
             return;
         }
-        req.setStatus("REJECTED");
-        req.setHandledAt(LocalDateTime.now());
-        friendRequestMapper.updateById(req);
+        friendRequestMapper.update(null, new LambdaUpdateWrapper<ImFriendRequest>()
+                .eq(ImFriendRequest::getId, requestId)
+                .eq(ImFriendRequest::getToUserId, userId)
+                .eq(ImFriendRequest::getStatus, "PENDING")
+                .set(ImFriendRequest::getStatus, "REJECTED")
+                .set(ImFriendRequest::getHandledAt, LocalDateTime.now()));
     }
 
     /**
@@ -553,15 +571,30 @@ public class FriendService {
     private void upsertFriendship(Long userId, Long friendId, int status) {
         ImFriendship existing = findEdge(userId, friendId);
         if (existing != null) {
+            if (status == STATUS_FRIEND && isBlockedStatus(existing.getStatus())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "存在拉黑关系，无法建立好友");
+            }
             existing.setStatus(status);
             friendshipMapper.updateById(existing);
-        } else {
-            ImFriendship edge = new ImFriendship();
-            edge.setUserId(userId);
-            edge.setFriendId(friendId);
-            edge.setStatus(status);
-            edge.setRemarkName("");
+            return;
+        }
+        ImFriendship edge = new ImFriendship();
+        edge.setUserId(userId);
+        edge.setFriendId(friendId);
+        edge.setStatus(status);
+        edge.setRemarkName("");
+        try {
             friendshipMapper.insert(edge);
+        } catch (DuplicateKeyException e) {
+            ImFriendship raced = findEdge(userId, friendId);
+            if (raced == null) {
+                throw e;
+            }
+            if (status == STATUS_FRIEND && isBlockedStatus(raced.getStatus())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "存在拉黑关系，无法建立好友");
+            }
+            raced.setStatus(status);
+            friendshipMapper.updateById(raced);
         }
     }
 

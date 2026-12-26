@@ -117,6 +117,12 @@ public class LlmStreamClient {
         AtomicReference<Integer> ttftRef = new AtomicReference<>();
         AtomicReference<Throwable> errorRef = new AtomicReference<>();
         BlockingQueue<String> chunkQueue = new LinkedBlockingQueue<>(2048);
+        AtomicBoolean streamEnded = new AtomicBoolean(false);
+        Runnable signalStreamEnd = () -> {
+            streamEnded.set(true);
+            // 即使有界队列已满导致 offer 返回 false，消费循环也会在排空后通过 streamEnded 无损终止
+            chunkQueue.offer(SSE_END_MARKER);
+        };
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
@@ -139,7 +145,7 @@ public class LlmStreamClient {
                 .retrieve()
                 .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
                 .timeout(Duration.ofSeconds(properties.getStepTimeoutSeconds()))
-                .doFinally(signalType -> chunkQueue.offer(SSE_END_MARKER))
+                .doFinally(signalType -> signalStreamEnd.run())
                 .subscribe(
                         sse -> {
                             String data = sse.data();
@@ -147,7 +153,7 @@ public class LlmStreamClient {
                                 return;
                             }
                             if ("[DONE]".equals(data.trim())) {
-                                chunkQueue.offer(SSE_END_MARKER);
+                                signalStreamEnd.run();
                                 return;
                             }
                             if (!chunkQueue.offer(data)) {
@@ -156,22 +162,26 @@ public class LlmStreamClient {
                         },
                         err -> {
                             errorRef.compareAndSet(null, err);
-                            chunkQueue.offer(SSE_END_MARKER);
+                            signalStreamEnd.run();
                         },
-                        () -> chunkQueue.offer(SSE_END_MARKER)
+                        signalStreamEnd
                 );
 
         Disposable cancelHandle = disposableOf(() -> {
             if (!disposable.isDisposed()) {
                 disposable.dispose();
             }
+            streamEnded.set(true);
+            chunkQueue.clear();
             chunkQueue.offer(SSE_END_MARKER);
         });
         activeTaskRegistry.attachStream(taskId, cancelHandle);
 
         // 区分单块空闲超时（stepTimeoutSeconds）与整轮总上限（至少 180s），避免正常长回答在 35s 被强行腰斩
         long idleTimeoutSec = Math.max(10L, properties.getStepTimeoutSeconds());
+        long idleTimeoutMs = TimeUnit.SECONDS.toMillis(idleTimeoutSec);
         long totalDeadlineNs = startNs + TimeUnit.SECONDS.toNanos(Math.max(180L, idleTimeoutSec * 6L));
+        long lastDataNs = startNs;
         boolean interrupted = false;
 
         try {
@@ -180,20 +190,32 @@ public class LlmStreamClient {
                     cancelHandle.dispose();
                     break;
                 }
-                long remainingNs = totalDeadlineNs - System.nanoTime();
+                if (streamEnded.get() && chunkQueue.isEmpty()) {
+                    break;
+                }
+                long nowNs = System.nanoTime();
+                long remainingNs = totalDeadlineNs - nowNs;
                 if (remainingNs <= 0L) {
                     cancelHandle.dispose();
                     throw new RuntimeException("大模型流式响应总耗时超限");
                 }
-                long waitMs = Math.min(TimeUnit.SECONDS.toMillis(idleTimeoutSec), TimeUnit.NANOSECONDS.toMillis(remainingNs) + 1L);
-                String data = chunkQueue.poll(waitMs, TimeUnit.MILLISECONDS);
-                if (data == null) {
+                long remainingIdleMs = idleTimeoutMs - TimeUnit.NANOSECONDS.toMillis(nowNs - lastDataNs);
+                if (remainingIdleMs <= 0L) {
                     cancelHandle.dispose();
                     throw new RuntimeException("大模型流式响应超时");
+                }
+                long waitMs = Math.min(200L, Math.min(remainingIdleMs, TimeUnit.NANOSECONDS.toMillis(remainingNs) + 1L));
+                String data = chunkQueue.poll(Math.max(1L, waitMs), TimeUnit.MILLISECONDS);
+                if (data == null) {
+                    if (streamEnded.get() && chunkQueue.isEmpty()) {
+                        break;
+                    }
+                    continue;
                 }
                 if (SSE_END_MARKER.equals(data)) {
                     break;
                 }
+                lastDataNs = System.nanoTime();
                 if (activeTaskRegistry.isCancelled(taskId)) {
                     cancelHandle.dispose();
                     break;

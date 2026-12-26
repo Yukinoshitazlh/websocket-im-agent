@@ -40,6 +40,7 @@ public class LocalChannelManager {
     public static final AttributeKey<String> ATTR_DEVICE_NAME = AttributeKey.valueOf("im.deviceName");
     public static final AttributeKey<Long> ATTR_CONNECTED_AT = AttributeKey.valueOf("im.connectedAt");
     public static final AttributeKey<Long> ATTR_LAST_RENEW_MS = AttributeKey.valueOf("im.lastRenewMs");
+    public static final AttributeKey<Boolean> ATTR_CLOSED = AttributeKey.valueOf("im.closed");
     public static final int WS_CLOSE_KICKED = 4001;
     private static final long ROUTE_TTL_SECONDS = 90L;
     private static final long ROUTE_TTL_MS = ROUTE_TTL_SECONDS * 1000L;
@@ -160,7 +161,27 @@ public class LocalChannelManager {
     private final GatewayProperties properties;
     private final ObjectMapper objectMapper;
 
+    /**
+     * 在 Netty EventLoop 上同步标记连接已关闭，防止迟到的虚拟线程 bind 将死连接写回路由表
+     */
+    public void markClosed(Channel channel) {
+        if (channel != null) {
+            channel.attr(ATTR_CLOSED).set(Boolean.TRUE);
+        }
+    }
+
+    private static boolean isBindable(Channel channel) {
+        return channel != null
+                && channel.isActive()
+                && !Boolean.TRUE.equals(channel.attr(ATTR_CLOSED).get());
+    }
+
     public void bind(Long userId, Channel channel) {
+        if (!isBindable(channel)) {
+            log.debug("跳过已关闭连接的延迟绑定: userId={}, channel={}",
+                    userId, channel != null ? channel.id().asShortText() : "null");
+            return;
+        }
         String deviceId = channel.attr(ATTR_DEVICE_ID).get();
         if (deviceId == null || deviceId.isBlank()) {
             deviceId = "dev-" + channel.id().asShortText();
@@ -180,9 +201,13 @@ public class LocalChannelManager {
         AtomicReference<Channel> replacedSameDev = new AtomicReference<>();
         List<Map.Entry<String, Channel>> kickedSamePlatform = new ArrayList<>();
         int[] activeCount = new int[1];
+        boolean[] bound = new boolean[1];
 
-        // 原子执行本机设备替换与同端互斥，绝不在 compute 内执行阻塞 I/O
+        // 原子执行本机设备替换与同端互斥，绝不在 compute 内执行阻塞 I/O；并在锁内复查连接活性防 unbind 抢跑竞态
         userDevicesMap.compute(userId, (uid, devices) -> {
+            if (!isBindable(channel)) {
+                return devices;
+            }
             ConcurrentHashMap<String, Channel> map = devices != null ? devices : new ConcurrentHashMap<>();
             Channel prev = map.put(finalDeviceId, channel);
             if (prev != null && prev != channel) {
@@ -201,8 +226,14 @@ public class LocalChannelManager {
                 }
             }
             activeCount[0] = map.size();
+            bound[0] = true;
             return map;
         });
+
+        if (!bound[0]) {
+            log.debug("连接在绑定临界区前已关闭，放弃写入并保留同端活连接: userId={}, deviceId={}", userId, finalDeviceId);
+            return;
+        }
 
         Channel sameDevPrev = replacedSameDev.get();
         if (sameDevPrev != null && sameDevPrev.isActive()) {
@@ -222,6 +253,10 @@ public class LocalChannelManager {
             }
         }
 
+        if (!isBindable(channel)) {
+            unbind(channel);
+            return;
+        }
         upsertDeviceRoute(userId, finalDeviceId, finalPlatform, deviceName, channel.id().asLongText());
         log.info("用户设备上线绑定成功: userId={}, deviceId={}, platform={}, nodeId={}, activeDevices={}",
                 userId, finalDeviceId, finalPlatform, properties.getNodeId(), activeCount[0]);
@@ -253,6 +288,10 @@ public class LocalChannelManager {
     }
 
     public void unbind(Channel channel) {
+        if (channel == null) {
+            return;
+        }
+        markClosed(channel);
         Long userId = channel.attr(ATTR_USER_ID).get();
         String deviceId = channel.attr(ATTR_DEVICE_ID).get();
         if (userId == null || deviceId == null) {

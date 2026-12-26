@@ -81,6 +81,7 @@ public class WsFrameDispatchHandler extends SimpleChannelInboundHandler<TextWebS
     @Override
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         Channel ch = ctx.channel();
+        channelManager.markClosed(ch);
         businessExecutor.execute(() -> channelManager.unbind(ch));
         super.channelInactive(ctx);
     }

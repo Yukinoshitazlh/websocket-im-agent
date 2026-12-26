@@ -36,6 +36,7 @@ public class MessageAttachmentHelper {
     }
 
     public String buildPreview(String msgType, String content) {
+        String safe = content == null ? "" : content;
         if ("E2EE_TEXT".equals(msgType)) {
             return "[私密加密消息]";
         }
@@ -49,15 +50,15 @@ public class MessageAttachmentHelper {
             return "[视频]";
         }
         if ("FILE".equals(msgType)) {
-            return "[文件] " + (content.length() > 40 ? content.substring(0, 40) : content);
+            return "[文件] " + (safe.length() > 40 ? safe.substring(0, 40) : safe);
         }
         if ("FORWARD_BUNDLE".equals(msgType)) {
-            return "[聊天记录] " + (content.length() > 36 ? content.substring(0, 36) : content);
+            return "[聊天记录] " + (safe.length() > 36 ? safe.substring(0, 36) : safe);
         }
         if ("CALL_RECORD".equals(msgType)) {
-            return "[通话] " + (content == null ? "" : content);
+            return "[通话] " + safe;
         }
-        return content.length() > 60 ? content.substring(0, 60) + "..." : content;
+        return safe.length() > 60 ? safe.substring(0, 60) + "..." : safe;
     }
 
     public String mergeAtUsersIntoExtra(String extra, List<String> atUserIds) {

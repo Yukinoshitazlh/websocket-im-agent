@@ -19,6 +19,7 @@ import com.imagent.server.mapper.ImConversationMapper;
 import com.imagent.server.mapper.ImConversationMemberMapper;
 import com.imagent.server.mapper.ImGroupJoinRequestMapper;
 import com.imagent.server.mapper.ImUserMapper;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.time.LocalDateTime;
@@ -210,13 +211,26 @@ public class GroupGovernanceService {
             );
         }
 
+        List<ImUser> actuallyAdded = new ArrayList<>(users.size());
         for (ImUser u : users) {
-            insertMember(convId, u.getId(), 1);
+            if (insertMember(convId, u.getId(), 1)) {
+                actuallyAdded.add(u);
+            }
+        }
+        if (actuallyAdded.isEmpty()) {
+            return new InviteOutcome(
+                    InviteMembersResultVO.builder()
+                            .joinedCount(0)
+                            .pendingApprovalCount(0)
+                            .message("所选用户均已在群聊中")
+                            .build(),
+                    null
+            );
         }
 
-        String addedNames = users.stream().map(ImUser::getNickname).collect(Collectors.joining("、"));
+        String addedNames = actuallyAdded.stream().map(ImUser::getNickname).collect(Collectors.joining("、"));
         List<Long> allMembers = new ArrayList<>(currentIds);
-        users.forEach(u -> allMembers.add(u.getId()));
+        actuallyAdded.forEach(u -> allMembers.add(u.getId()));
         WsPacket<ConvUpdatePayload> membersPacket = buildConvUpdate(convId, "MEMBERS_CHANGED", conv.getTitle(), operatorNick);
         TxAfterCommit.run(() -> {
             redisTemplate.delete(RedisKeys.conversationMembers(convId));
@@ -225,7 +239,7 @@ public class GroupGovernanceService {
 
         return new InviteOutcome(
                 InviteMembersResultVO.builder()
-                        .joinedCount(users.size())
+                        .joinedCount(actuallyAdded.size())
                         .pendingApprovalCount(0)
                         .message("已邀请 " + addedNames + " 加入群聊")
                         .build(),
@@ -289,11 +303,16 @@ public class GroupGovernanceService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        joinRequestMapper.update(null, new LambdaUpdateWrapper<ImGroupJoinRequest>()
+        int updated = joinRequestMapper.update(null, new LambdaUpdateWrapper<ImGroupJoinRequest>()
                 .eq(ImGroupJoinRequest::getId, requestId)
+                .eq(ImGroupJoinRequest::getConversationId, convId)
+                .eq(ImGroupJoinRequest::getStatus, "PENDING")
                 .set(ImGroupJoinRequest::getStatus, approve ? "APPROVED" : "REJECTED")
                 .set(ImGroupJoinRequest::getReviewerId, operatorId)
                 .set(ImGroupJoinRequest::getReviewedAt, now));
+        if (updated <= 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该入群申请已被处理");
+        }
 
         String operatorNick = userService.getNicknameCached(operatorId);
         if (!approve) {
@@ -306,10 +325,8 @@ public class GroupGovernanceService {
         }
 
         List<Long> currentIds = memberIdsLoader.apply(convId);
-        boolean addedNewMember = !currentIds.contains(req.getInviteeId());
-        if (addedNewMember) {
-            insertMember(convId, req.getInviteeId(), 1);
-        }
+        boolean addedNewMember = !currentIds.contains(req.getInviteeId())
+                && insertMember(convId, req.getInviteeId(), 1);
 
         List<Long> notifyIds = new ArrayList<>(currentIds);
         if (!notifyIds.contains(req.getInviteeId())) {
@@ -433,8 +450,13 @@ public class GroupGovernanceService {
                 .toList();
     }
 
-    private void insertMember(Long convId, Long userId, int role) {
-        memberMapper.insert(newMemberRow(convId, userId, role));
+    private boolean insertMember(Long convId, Long userId, int role) {
+        try {
+            memberMapper.insert(newMemberRow(convId, userId, role));
+            return true;
+        } catch (DuplicateKeyException ignored) {
+            return false;
+        }
     }
 
     private static WsPacket<ConvUpdatePayload> buildConvUpdate(Long convId, String eventType, String title, String operatorNick) {

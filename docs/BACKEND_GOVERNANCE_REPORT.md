@@ -116,3 +116,20 @@
 | `ConversationService` | 929 | 631 | `GroupGovernanceService` (447) | 群成员邀请/移除/退群、角色转让、禁言、公告、置顶与入群申请审批 |
 
 - **回归验证**：`mvn test -o -B` 全 4 模块 **81/81 全绿（0 失败，0 错误，33.20 s）**，所有控制器接口与历史单测构造器零破坏。
+
+---
+
+## Stage 5：修复所有隐性 Bug 并补齐回归测试
+
+| Bug 编号 | 模块与位置 | 根因 | 修复措施 | 回归测试 |
+| :--- | :--- | :--- | :--- | :--- |
+| `BUG-1` | `im-gateway`: `LocalChannelManager` / `WsFrameDispatchHandler` | `HandshakeComplete` 与 `channelInactive` 分派到无序虚拟线程，`unbind` 抢跑后迟到 `bind` 未检验通道活性 | EventLoop `channelInactive` 同步写入 `ATTR_CLOSED`；`bind()` 在进入前、`compute` 锁内与写 Redis 前三重检查 `isActive() && !ATTR_CLOSED` | `GatewayInvariantsProbeTest` |
+| `BUG-2` | `im-common`: `OutboundUrlGuard` | IPv6 遗漏 NAT64 / 6to4 / Teredo / Doc / Discard / IPv4-translated / Site-Local；IPv4 遗漏 TEST-NET-2/3 与 6to4 Relay；遗漏 IPv6 Zone ID、`127.0x0.0.1` 混合进制与多尾点 | 全覆盖 RFC 6890 保留网段、拒绝 `%` Zone ID、循环剥离尾点、识别全十进制/八进制/混合十六进制 IPv4 字面量 | `CommonInvariantsProbeTest` |
+| `BUG-3` | `im-server`: `UnreadService` / `MessageService` | `markAsRead` 非原子 `HGET+HSET` 致并发水位倒退且旧 ACK 复活未读；`recallMessage` 无 CAS 条件 | 单 Key 原子 Lua `ADVANCE_READ_SEQ_SCRIPT` 单调推进并返回 `effectiveReadSeq`（保留 Mockito 兼容回退）；`recallMessage` 改用 `WHERE id=? AND sender_id=? AND status != 2` CAS | `ServerInvariantsProbeTest` |
+| `BUG-4` | `im-server`: `FriendService` | `acceptFriendRequest`/`rejectFriendRequest` 无 `PENDING` CAS，且建边前未复查拉黑态 | 双向复查 `isBlockedBy` + `WHERE status='PENDING'` CAS + `upsertFriendship` 禁止覆盖拉黑边并兜底并发唯一键冲突 | `ServerInvariantsProbeTest` |
+| `BUG-5` | `im-server`: `ConversationService` / `GroupGovernanceService` | 单聊并发建连未捕获 `DuplicateKeyException`；群审批无 `PENDING` CAS；并发拉人未兜底唯一键 | 单聊建连 `DuplicateKeyException` 兜底复查 `bizKey` 并取消隐藏；`reviewJoinRequest` 增加 `status='PENDING'` CAS；`addMember`/`insertMember` 并发唯一键幂等跳过 | `ServerInvariantsProbeTest` |
+| `BUG-6` | `im-server`: `MessageAttachmentHelper` / `MessageService` | `buildPreview` 与 `persistAgentReply` 对 `null` 内容直接取 `length()` 触发 NPE | 全分支空值归一为空串，彻底消除 NPE | `ServerInvariantsProbeTest` |
+| `BUG-7` | `im-server`: `FileMediaValidator` | `looksLikeHtmlScript` 用平台默认编码且未剥离 UTF-8 BOM / `<?xml?>` / `<!-- -->`；`sanitizeFileName` 调 `Path.of` 在 Windows 非法字符抛异常；`extractExtension(null)` 抛 NPE | 统一 UTF-8 迭代剥离 BOM/空白/XML 声明/HTML 注释并拦截 HTML/SVG 嗅探；纯字符串提取安全文件名；空指针保护 | `ServerInvariantsProbeTest` |
+| `BUG-8` | `im-agent`: `LlmStreamClient` | 有界队列（2048）饱和时 `offer(SSE_END_MARKER)` 返回 `false` 丢弃终止信号致消费线程假性超时 | 引入 `AtomicBoolean streamEnded` + 200ms 有界轮询切片 + `cancelHandle` 清队唤醒，满队列排空后零超时无损结束 | `AgentInvariantsProbeTest`（2500 分片实测） |
+
+- **回归验证**：`mvn test -o -B` 全 4 模块 **85/85 全绿（0 失败，0 错误，24.63 s）**。

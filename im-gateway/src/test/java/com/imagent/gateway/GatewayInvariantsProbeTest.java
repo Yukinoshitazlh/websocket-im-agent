@@ -7,17 +7,22 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import org.springframework.data.redis.core.script.RedisScript;
+
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * Stage 2 隐含不变量探测与最小反例复现（im-gateway）：
- * 探测虚拟线程乱序执行 unbind 先于 bind 时，已关闭连接被永久写入 userDevicesMap 并误踢同端活连接的竞态缺陷。
+ * Stage 5 回归验证（im-gateway）：
+ * 验证虚拟线程乱序执行 unbind / markClosed 先于 bind 时，已关闭连接绝不会泄漏到 userDevicesMap，
+ * 也不会写入 Redis 路由或误踢健康同端连接（修复 BUG-1）。
  */
 class GatewayInvariantsProbeTest {
 
     @Test
-    void counterexampleProbe_closedChannelBoundAfterUnbindOvertakeLeaksAndKicksLiveSibling() {
+    @SuppressWarnings("unchecked")
+    void regressionFix_bug1_closedOrMarkedChannelNeverLeaksOrKicksLiveSibling() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         GatewayProperties props = new GatewayProperties();
         props.setNodeId("gw-probe");
@@ -31,21 +36,31 @@ class GatewayInvariantsProbeTest {
         manager.bind(5001L, live);
         assertEquals(1, manager.onlineCount());
 
-        // 2. 新连接 web-ghost 握手后瞬间断开：channelInactive 派发的 unbind 抢先执行完毕，随后延迟的 bind 到达
+        // 2. 新连接 web-ghost 握手后瞬间断开：unbind 抢先于 bind 执行
         EmbeddedChannel ghost = new EmbeddedChannel();
         ghost.attr(LocalChannelManager.ATTR_USER_ID).set(5001L);
         ghost.attr(LocalChannelManager.ATTR_DEVICE_ID).set("web-ghost");
         ghost.attr(LocalChannelManager.ATTR_PLATFORM).set("WEB");
-        ghost.close(); // 已彻底关闭
+        ghost.close();
         assertFalse(ghost.isActive());
 
-        manager.unbind(ghost); // 抢先执行（此时未绑定，no-op）
-        manager.bind(5001L, ghost); // 迟到的 bind 在已关闭 channel 上执行
+        manager.unbind(ghost);
+        manager.bind(5001L, ghost);
 
-        // [PROBE-BUG-1] 最小反例确认：死连接不仅永久泄漏留在 onlineCount=1 中，还把活着的 web-live 顶下线了！
-        System.out.printf("[STAGE2-PROBE] BUG-1 ghostLeakedOnlineCount=%d liveStillActive=%s%n",
-                manager.onlineCount(), live.isActive());
-        assertEquals(1, manager.onlineCount(), "Stage 2 探测确认：当前 bind 未校验 channel.isActive()，死连接永久泄漏");
-        assertFalse(live.isActive(), "Stage 2 探测确认：死连接反而把健康同端连接踢下线");
+        // 3. 另一连接仅在 EventLoop 被 markClosed（尚未完成底层 close），迟到的 bind 亦必须放弃
+        EmbeddedChannel closingGhost = new EmbeddedChannel();
+        closingGhost.attr(LocalChannelManager.ATTR_USER_ID).set(5001L);
+        closingGhost.attr(LocalChannelManager.ATTR_DEVICE_ID).set("web-closing");
+        closingGhost.attr(LocalChannelManager.ATTR_PLATFORM).set("WEB");
+        manager.markClosed(closingGhost);
+        manager.bind(5001L, closingGhost);
+
+        // [FIX-BUG-1] 健康同端连接完好无损，死连接零泄漏，且 Redis upsert 仅被 live 触发 1 次
+        assertEquals(1, manager.onlineCount());
+        assertTrue(live.isActive(), "健康同端设备绝不可被已关闭的迟到连接顶下线");
+        verify(redis, times(1)).execute(any(RedisScript.class), anyList(), any(), any(), any(), any(), any());
+
+        live.finishAndReleaseAll();
+        closingGhost.finishAndReleaseAll();
     }
 }

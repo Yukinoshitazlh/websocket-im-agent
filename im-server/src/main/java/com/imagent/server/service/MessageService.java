@@ -1,6 +1,7 @@
 package com.imagent.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -304,11 +305,15 @@ public class MessageService {
             throw new BizException(ErrorCode.BAD_REQUEST, "发送超过 2 分钟的消息不可撤回");
         }
 
-        ImMessage update = new ImMessage();
-        update.setId(msgId);
-        update.setStatus(2);
-        update.setContent("已撤回一条消息");
-        messageMapper.updateById(update);
+        int updated = messageMapper.update(null, new LambdaUpdateWrapper<ImMessage>()
+                .eq(ImMessage::getId, msgId)
+                .eq(ImMessage::getSenderId, userId)
+                .ne(ImMessage::getStatus, 2)
+                .set(ImMessage::getStatus, 2)
+                .set(ImMessage::getContent, "已撤回一条消息"));
+        if (updated <= 0) {
+            return;
+        }
 
         String operatorNickname = userService.getNicknameCached(userId);
         // 若撤回的是会话最后一条消息，同步刷新会话列表预览；若该消息处于置顶状态，同步取消置顶
@@ -577,7 +582,8 @@ public class MessageService {
         Long convId = req.getConversationId();
         String clientMsgId = "agent-task-" + req.getTaskId();
         String msgType = req.getMsgType() == null ? "AGENT_TEXT" : req.getMsgType();
-        String storedContent = encryptForStorage(msgType, req.getContent(), convId);
+        String safeContent = Objects.requireNonNullElse(req.getContent(), "");
+        String storedContent = encryptForStorage(msgType, safeContent, convId);
         ImMessage saved;
         try {
             saved = transactionTemplate.execute(status -> {
@@ -593,9 +599,9 @@ public class MessageService {
                 message.setStatus(1);
                 messageMapper.insert(message);
 
-                String preview = "[AI助手] " + (req.getContent().length() > 50
-                        ? req.getContent().substring(0, 50) + "..."
-                        : req.getContent());
+                String preview = "[AI助手] " + (safeContent.length() > 50
+                        ? safeContent.substring(0, 50) + "..."
+                        : safeContent);
                 conversationMapper.updateLastMessage(convId, seq, message.getId(), preview);
                 return message;
             });
