@@ -101,6 +101,16 @@ public class MessageAttachmentHelper {
         return Collections.emptyList();
     }
 
+    public void validateClientMediaUrl(Long senderId, String rawUrl) {
+        if (fileStorageService == null || rawUrl == null || rawUrl.isBlank()) {
+            return;
+        }
+        String u = rawUrl.trim();
+        if (!fileStorageService.isValidManagedMediaReferenceForSender(senderId, u)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "附件路径不存在或无权引用该托管文件");
+        }
+    }
+
     public void validateClientExtraAttachments(Long senderId, String extra) {
         if (extra == null || extra.isBlank()) {
             return;
@@ -116,10 +126,7 @@ public class MessageAttachmentHelper {
         }
         for (String field : MEDIA_URL_FIELDS) {
             if (node.hasNonNull(field) && node.get(field).isTextual()) {
-                String u = node.get(field).asText().trim();
-                if (u.startsWith("/uploads/") && !fileStorageService.isValidLocalUploadPathForSender(senderId, u)) {
-                    throw new BizException(ErrorCode.FORBIDDEN, "附件路径不存在或无权引用该本地文件");
-                }
+                validateClientMediaUrl(senderId, node.get(field).asText());
             }
         }
     }

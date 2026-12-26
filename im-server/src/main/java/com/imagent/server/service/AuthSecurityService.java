@@ -263,7 +263,11 @@ public class AuthSecurityService {
         if (expected == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "邮箱验证码已过期或未发送，请重新获取");
         }
-        if (!expected.equals(providedCode.trim())) {
+        boolean matched = MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                providedCode.trim().getBytes(StandardCharsets.UTF_8)
+        );
+        if (!matched) {
             Long attempts = redisTemplate.opsForValue().increment(tryKey);
             if (attempts != null && attempts == 1L) {
                 redisTemplate.expire(tryKey, EMAIL_CODE_TTL);
@@ -275,8 +279,12 @@ public class AuthSecurityService {
             }
             throw new BizException(ErrorCode.BAD_REQUEST, "邮箱验证码不正确");
         }
-        redisTemplate.delete(codeKey);
+        // 原子消费验证码：Redis DEL 仅对唯一胜出的并发请求返回 true，杜绝毫秒级并发重放
+        Boolean consumed = redisTemplate.delete(codeKey);
         redisTemplate.delete(tryKey);
+        if (!Boolean.TRUE.equals(consumed)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "邮箱验证码已过期或已被使用，请重新获取");
+        }
     }
 
     /**

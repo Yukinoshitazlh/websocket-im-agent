@@ -450,6 +450,9 @@ public class MessageService {
         if (payload.getExtra() != null && payload.getExtra().length() > MAX_CLIENT_EXTRA_LENGTH) {
             throw new BizException(ErrorCode.BAD_REQUEST, "消息扩展元数据超过最大长度限制");
         }
+        if ("IMAGE".equals(msgType)) {
+            attachmentHelper.validateClientMediaUrl(senderId, plainContent);
+        }
         validateClientExtraAttachments(senderId, payload.getExtra());
 
         boolean triggerAgent = "TEXT".equals(msgType)

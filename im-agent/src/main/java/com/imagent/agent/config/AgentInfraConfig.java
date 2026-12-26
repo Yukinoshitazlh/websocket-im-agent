@@ -127,6 +127,7 @@ public class AgentInfraConfig {
     public WebClient llmWebClient(AgentProperties properties) {
         long idleSec = Math.max(15L, properties.getStepTimeoutSeconds());
         HttpClient httpClient = HttpClient.create()
+                .followRedirect(false)
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 5000)
                 .responseTimeout(Duration.ofSeconds(idleSec));
         return WebClient.builder()

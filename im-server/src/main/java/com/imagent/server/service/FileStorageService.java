@@ -117,30 +117,42 @@ public class FileStorageService {
     }
 
     /**
-     * 校验消息 extra 中引用的本地 /uploads/{dateDir}/{fileName} 路径确实存在且归属合法上传记录，
-     * 防止客户端伪造任意本地路径借由消息重签接口绕过附件签名与跨用户隔离。
+     * 校验消息 extra / IMAGE content 中引用的本地 /uploads/ 或托管 MinIO 对象路径确实存在且归属发送者，
+     * 防止客户端伪造他人文件 URL 借由消息重签或回复缩略图接口获取 HMAC / MinIO 预签名链接（防附件签名预言机）。
      */
-    public boolean isValidLocalUploadPathForSender(Long senderId, String rawUrl) {
+    public boolean isValidManagedMediaReferenceForSender(Long senderId, String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return true;
         }
         String trimmed = rawUrl.trim();
         int qIdx = trimmed.indexOf('?');
         String clean = qIdx >= 0 ? trimmed.substring(0, qIdx) : trimmed;
-        if (!clean.startsWith("/uploads/")) {
-            return true;
+        if (clean.startsWith("/uploads/")) {
+            if (!clean.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
+                return false;
+            }
+            String relKey = clean.substring("/uploads/".length());
+            Long matched = fileObjectMapper.selectCount(new LambdaQueryWrapper<ImFileObject>()
+                    .eq(senderId != null, ImFileObject::getUploaderId, senderId)
+                    .and(w -> w.eq(ImFileObject::getObjectKey, relKey)
+                            .or().eq(ImFileObject::getUrl, clean)
+                            .or().eq(ImFileObject::getThumbnailUrl, clean)));
+            return matched != null && matched > 0;
         }
-        if (!clean.matches("^/uploads/\\d{8}/[A-Za-z0-9._-]+$")) {
-            return false;
+        String minioKey = extractMinioObjectKey(trimmed);
+        if (minioKey != null) {
+            Long matched = fileObjectMapper.selectCount(new LambdaQueryWrapper<ImFileObject>()
+                    .eq(senderId != null, ImFileObject::getUploaderId, senderId)
+                    .and(w -> w.eq(ImFileObject::getObjectKey, minioKey)
+                            .or().eq(ImFileObject::getUrl, clean)
+                            .or().eq(ImFileObject::getThumbnailUrl, clean)));
+            return matched != null && matched > 0;
         }
-        String relKey = clean.substring("/uploads/".length());
-        // 缩略图（thumb_xxx.jpg）可能对应原图记录中的 thumbnailUrl，允许按 objectKey / url / thumbnailUrl 匹配
-        Long matched = fileObjectMapper.selectCount(new LambdaQueryWrapper<ImFileObject>()
-                .eq(senderId != null, ImFileObject::getUploaderId, senderId)
-                .and(w -> w.eq(ImFileObject::getObjectKey, relKey)
-                        .or().eq(ImFileObject::getUrl, clean)
-                        .or().eq(ImFileObject::getThumbnailUrl, clean)));
-        return matched != null && matched > 0;
+        return true;
+    }
+
+    public boolean isValidLocalUploadPathForSender(Long senderId, String rawUrl) {
+        return isValidManagedMediaReferenceForSender(senderId, rawUrl);
     }
 
     public FileUploadVO upload(Long uploaderId, MultipartFile file) {

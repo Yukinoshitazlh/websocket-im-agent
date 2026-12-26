@@ -259,6 +259,7 @@ public class UserService {
         }
         if (req.getAvatar() != null) {
             String avatar = req.getAvatar().trim();
+            validateSafeAvatarUrl(avatar);
             update.setAvatar(avatar);
             user.setAvatar(avatar);
         }
@@ -553,6 +554,29 @@ public class UserService {
             candidate = prefix + "_" + UUID.randomUUID().toString().substring(0, 4);
         }
         return "u_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+    }
+
+    private void validateSafeAvatarUrl(String avatar) {
+        if (avatar == null || avatar.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < avatar.length(); i++) {
+            char c = avatar.charAt(i);
+            if (c <= 0x20 || c == 0x7F) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "头像地址包含非法空白或控制字符");
+            }
+        }
+        if (avatar.startsWith("/")) {
+            if (avatar.startsWith("//") || avatar.startsWith("/\\") || avatar.contains("..") || avatar.contains("\\")) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "头像路径不合法");
+            }
+            return;
+        }
+        String lower = avatar.toLowerCase();
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            return;
+        }
+        throw new BizException(ErrorCode.BAD_REQUEST, "头像地址仅支持站内路径或 http/https 链接");
     }
 
     private UserProfileVO toVO(ImUser user, Boolean online) {
