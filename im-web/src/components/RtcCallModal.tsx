@@ -48,6 +48,7 @@ import {
   closeDesktopWindow,
   isDesktopWindowFullscreen,
   isTauriRuntime,
+  listenDesktopWindowMaximized,
   minimizeDesktopWindow,
   setDesktopWindowAlwaysOnTop,
   setDesktopWindowFullscreen,
@@ -1736,6 +1737,27 @@ export function RtcCallModal({
       }
     }
   };
+
+  // 桌面端独立通话窗订阅系统级最大化/全屏变化（兼容 Aero Snap / Win+Up 快捷键与图标同步）
+  useEffect(() => {
+    if (!isDesktopStandalone) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenDesktopWindowMaximized((next) => {
+      if (!active) return;
+      setIsMaximized(next);
+      void isDesktopWindowFullscreen().then((fs) => {
+        if (active) setIsFullscreen(fs);
+      });
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isDesktopStandalone]);
 
   // 监听窗口宽度变化：宽 >= 520px 或全屏/最大化时自动切换为方案 A 沉浸大屏布局
   useEffect(() => {

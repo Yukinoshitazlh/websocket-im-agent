@@ -57,6 +57,7 @@ import {
   loadSecureRefreshToken,
   persistAuthToken,
   persistAuthUserRaw,
+  persistChildWindowSession,
   persistSecureRefreshToken,
   readLastLoginProfile,
   readStoredToken,
@@ -134,6 +135,8 @@ let confirmResolver: ((ok: boolean) => void) | null = null;
 
 // Non-reactive runtime handles (timers, socket, ephemeral counters)
 let ws: WebSocket | null = null;
+let closingRtcSocket: WebSocket | null = null;
+let closingRtcTimer: number | null = null;
 let wsConnectNonce = 0;
 let wsConnecting = false;
 let heartbeatTimer: number | null = null;
@@ -164,8 +167,47 @@ function clearRuntimeTimers() {
   popoutReadRefreshTimer = null;
 }
 
+function closeDetachedRtcSocket() {
+  if (closingRtcTimer !== null) {
+    window.clearTimeout(closingRtcTimer);
+    closingRtcTimer = null;
+  }
+  if (closingRtcSocket) {
+    const sock = closingRtcSocket;
+    closingRtcSocket = null;
+    try {
+      sock.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function isAppBackgroundOrUnfocused(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.hidden) return true;
+  if (isTauriRuntime() && typeof document.hasFocus === 'function' && !document.hasFocus()) {
+    return true;
+  }
+  return false;
+}
+
+function emitDesktopSessionSyncToChildren() {
+  if (!isTauriRuntime() || getPopoutConversationIdFromUrl() || isRtcWindowFromUrl()) return;
+  const st = useChatStore.getState();
+  if (!st.token || !st.currentUser) return;
+  void emitDesktopEvent('pulseim:session-sync', {
+    token: st.token,
+    currentUser: st.currentUser,
+    theme: st.theme,
+    hoverActionsEnabled: st.hoverActionsEnabled
+  });
+}
+
 function updateDocumentTitle() {
   if (typeof document === 'undefined') return;
+  // Tauri 桌面端主窗标题与未读数由 Rust `sync_unread_badge` 维护，避免前端覆盖闪烁
+  if (isTauriRuntime()) return;
   if (!document.hidden) {
     hiddenUnreadCount = 0;
   }
@@ -512,37 +554,37 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (state.soundEnabled) {
         playMessageChime();
       }
-      if (typeof document !== 'undefined' && document.hidden) {
+      if (!isTauriRuntime() && typeof document !== 'undefined' && document.hidden) {
         hiddenUnreadCount++;
         updateDocumentTitle();
-        if (state.desktopNotifyEnabled) {
-          const bodyPreview =
-            incoming.msgType === 'E2EE_TEXT'
-              ? '[私密加密消息]'
-              : incoming.msgType === 'IMAGE'
-                ? '[图片]'
-                : incoming.msgType === 'AUDIO'
-                  ? '[语音]'
-                  : incoming.msgType === 'VIDEO'
-                    ? '[视频]'
-                    : incoming.msgType === 'FILE'
-                  ? `[文件] ${incoming.content}`
-                  : incoming.msgType === 'CALL_RECORD'
-                    ? `[通话] ${incoming.content}`
-                    : incoming.msgType === 'FORWARD_BUNDLE'
-                      ? '[合并转发聊天记录]'
-                      : incoming.content.slice(0, 80);
-          showDesktopNotification({
-            title: conv?.type === 2 ? `${conv.title} · ${incoming.senderNickname}` : incoming.senderNickname,
-            body: bodyPreview,
-            tag: `conv-${incoming.conversationId}`,
-            icon: incoming.senderAvatar || undefined,
-            onClick: () => {
-              get().setNavTab('chats');
-              get().selectConversation(incoming.conversationId);
-            }
-          });
-        }
+      }
+      if (state.desktopNotifyEnabled && isAppBackgroundOrUnfocused()) {
+        const bodyPreview =
+          incoming.msgType === 'E2EE_TEXT'
+            ? '[私密加密消息]'
+            : incoming.msgType === 'IMAGE'
+              ? '[图片]'
+              : incoming.msgType === 'AUDIO'
+                ? '[语音]'
+                : incoming.msgType === 'VIDEO'
+                  ? '[视频]'
+                  : incoming.msgType === 'FILE'
+                ? `[文件] ${incoming.content}`
+                : incoming.msgType === 'CALL_RECORD'
+                  ? `[通话] ${incoming.content}`
+                  : incoming.msgType === 'FORWARD_BUNDLE'
+                    ? '[合并转发聊天记录]'
+                    : incoming.content.slice(0, 80);
+        showDesktopNotification({
+          title: conv?.type === 2 ? `${conv.title} · ${incoming.senderNickname}` : incoming.senderNickname,
+          body: bodyPreview,
+          tag: `conv-${incoming.conversationId}`,
+          icon: incoming.senderAvatar || undefined,
+          onClick: () => {
+            get().setNavTab('chats');
+            get().selectConversation(incoming.conversationId);
+          }
+        });
       }
     }
 
@@ -971,7 +1013,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     if (data?.eventType === 'REQUEST_RECEIVED') {
       const text = `${data.fromNickname || '新朋友'} 请求添加你为好友${data.remark ? '：' + data.remark : ''}`;
       get().pushToast(text, 'info');
-      if (typeof document !== 'undefined' && document.hidden && get().desktopNotifyEnabled) {
+      if (isAppBackgroundOrUnfocused() && get().desktopNotifyEnabled) {
         showDesktopNotification({
           title: '新的好友申请 - 脉信',
           body: text,
@@ -1049,9 +1091,64 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }
         get().logout(pkt.data?.message || '你的账号已在其他设备或页面登录，当前会话已下线');
         break;
-      case 'ERROR':
-        get().pushToast(pkt.data?.message || '操作失败', 'error');
+      case 'ERROR': {
+        const errMsg = pkt.data?.message || '操作失败';
+        const reqId = pkt.requestId ? String(pkt.requestId) : '';
+        if (reqId) {
+          clearSendTimeoutTimer(reqId);
+          void removeOutboxItem(reqId);
+          for (const [cid, entry] of memoryThreadCache.entries()) {
+            if (entry.messages.some((m) => m.clientMsgId === reqId && m.localStatus === 'sending')) {
+              writeMemoryThreadCache(cid, {
+                messages: entry.messages.map((m) =>
+                  m.clientMsgId === reqId && m.localStatus === 'sending'
+                    ? { ...m, localStatus: 'failed' as const }
+                    : m
+                )
+              });
+            }
+          }
+          set((s) => {
+            const hasActive = s.messages.some((m) => m.clientMsgId === reqId && m.localStatus === 'sending');
+            let popoutChanged = false;
+            const nextPopouts: Record<string, ChatMessage[]> = { ...s.popoutMessagesByConv };
+            for (const [cid, list] of Object.entries(s.popoutMessagesByConv)) {
+              if (list.some((m) => m.clientMsgId === reqId && m.localStatus === 'sending')) {
+                popoutChanged = true;
+                nextPopouts[cid] = list.map((m) =>
+                  m.clientMsgId === reqId && m.localStatus === 'sending'
+                    ? { ...m, localStatus: 'failed' as const }
+                    : m
+                );
+              }
+            }
+            if (!hasActive && !popoutChanged) return s;
+            return {
+              ...(hasActive
+                ? {
+                    messages: s.messages.map((m) =>
+                      m.clientMsgId === reqId && m.localStatus === 'sending'
+                        ? { ...m, localStatus: 'failed' as const }
+                        : m
+                    )
+                  }
+                : {}),
+              ...(popoutChanged ? { popoutMessagesByConv: nextPopouts } : {})
+            };
+          });
+          if (isTauriRuntime() && !getPopoutConversationIdFromUrl() && !isRtcWindowFromUrl()) {
+            for (const cid of get().openPopoutConvIds) {
+              void emitDesktopEvent('pulseim:ws-send-failed', {
+                conversationId: cid,
+                clientMsgId: reqId,
+                reason: errMsg
+              });
+            }
+          }
+        }
+        get().pushToast(errMsg, 'error');
         break;
+      }
     }
   };
 
@@ -1064,6 +1161,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     }
     const myNonce = ++wsConnectNonce;
     wsConnecting = true;
+    closeDetachedRtcSocket();
 
     // 建新连接前静默摘除并关闭旧 socket，防止同设备两条并发连接互相顶号
     if (ws) {
@@ -1360,11 +1458,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }
         root.setAttribute('data-theme', next);
         root.setAttribute('data-lg-theme', next);
+        const isMainDesktopWindow =
+          isTauriRuntime() && !getPopoutConversationIdFromUrl() && !isRtcWindowFromUrl();
         // 透明桌面主窗不在 html 根元素上写 color-scheme: dark，避免 Chromium/WebView2 在透明圆角外填充不透明暗黑画布底色
-        root.style.colorScheme = isTauriRuntime() && !getPopoutConversationIdFromUrl() ? '' : next;
-        if (isTauriRuntime() && !getPopoutConversationIdFromUrl()) {
+        root.style.colorScheme = isMainDesktopWindow ? '' : next;
+        if (isTauriRuntime()) {
           void syncDesktopWindowTheme(next);
-          if (isSwitching) {
+          if (isMainDesktopWindow && isSwitching) {
             void emitDesktopEvent('pulseim:theme-change', next);
           }
         }
@@ -1530,12 +1630,16 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           body: JSON.stringify({ oldPassword, newPassword })
         });
         if (refreshed?.token) {
-          persistAuthToken(refreshed.token);
-          persistAuthUserRaw(JSON.stringify(refreshed.user));
-          if (refreshed.refreshToken) {
+          const keepPersisted =
+            !isTauriRuntime() ||
+            (typeof window !== 'undefined' && Boolean(window.localStorage.getItem('im_token')));
+          persistAuthToken(refreshed.token, keepPersisted);
+          persistAuthUserRaw(JSON.stringify(refreshed.user), keepPersisted);
+          if (keepPersisted && refreshed.refreshToken) {
             void persistSecureRefreshToken(refreshed.refreshToken);
           }
           set({ token: refreshed.token, currentUser: refreshed.user, manualOffline: false });
+          emitDesktopSessionSyncToChildren();
           clearRuntimeTimers();
           const prev = ws;
           ws = null;
@@ -1687,20 +1791,34 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         confirmResolver = null;
         resolver(false);
       }
-      if (isTauriRuntime()) {
-        void emitDesktopEvent('pulseim:logout', true);
-      }
       clearChatRuntimeCaches();
       wsConnectNonce++;
       wsConnecting = false;
       clearRuntimeTimers();
+      closeDetachedRtcSocket();
       const currentSocket = ws;
       ws = null;
       if (currentSocket) {
         currentSocket.onopen = null;
         currentSocket.onclose = null;
         currentSocket.onmessage = null;
+      }
+      const isMainDesktopWithOpenWs =
+        isTauriRuntime() &&
+        !getPopoutConversationIdFromUrl() &&
+        !isRtcWindowFromUrl() &&
+        Boolean(currentSocket && currentSocket.readyState === WebSocket.OPEN);
+      if (isMainDesktopWithOpenWs && currentSocket) {
+        // 预留 280ms 宽限期，让独立通话窗收到 pulseim:logout 后可通过该连接发送 HANGUP/REJECT 再关闭底层 WS
+        closingRtcSocket = currentSocket;
+        closingRtcTimer = window.setTimeout(() => {
+          closeDetachedRtcSocket();
+        }, 280);
+      } else if (currentSocket) {
         currentSocket.close();
+      }
+      if (isTauriRuntime()) {
+        void emitDesktopEvent('pulseim:logout', true);
       }
       clearStoredAuthSession({ keepRefreshToken: keepRefreshForQuickEnter });
       clearE2eeRuntimeCaches();
@@ -2123,6 +2241,15 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             [targetConvId]: [...(s.popoutMessagesByConv[targetConvId] || []), optimistic]
           }
         }));
+        // 兜底 12 秒发送超时，避免主窗离线或异常丢包时小窗消息永远停在「发送中」
+        clearSendTimeoutTimer(clientMsgId);
+        const childEpochAtSend = sessionEpoch;
+        const childTimeoutId = window.setTimeout(() => {
+          sendTimeoutTimers.delete(clientMsgId);
+          if (childEpochAtSend !== sessionEpoch) return;
+          get().markPopoutSendFailed(targetConvId, clientMsgId, '消息发送超时，请点击重试');
+        }, 12000);
+        sendTimeoutTimers.set(clientMsgId, childTimeoutId);
         void emitDesktopEvent('pulseim:popout-send', {
           conversationId: targetConvId,
           clientMsgId,
@@ -2133,6 +2260,38 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         });
         return true;
       }
+
+      const notifyPopoutSendFailed = (convId: string, msgClientId: string, reason?: string) => {
+        const cid = String(convId);
+        set((s) => {
+          const list = s.popoutMessagesByConv[cid];
+          if (!list || !list.some((m) => m.clientMsgId === msgClientId && m.localStatus === 'sending')) {
+            return s;
+          }
+          return {
+            popoutMessagesByConv: {
+              ...s.popoutMessagesByConv,
+              [cid]: list.map((m) =>
+                m.clientMsgId === msgClientId && m.localStatus === 'sending'
+                  ? { ...m, localStatus: 'failed' as const }
+                  : m
+              )
+            }
+          };
+        });
+        if (
+          isTauriRuntime() &&
+          !getPopoutConversationIdFromUrl() &&
+          !isRtcWindowFromUrl() &&
+          get().openPopoutConvIds.includes(cid)
+        ) {
+          void emitDesktopEvent('pulseim:ws-send-failed', {
+            conversationId: cid,
+            clientMsgId: msgClientId,
+            reason
+          });
+        }
+      };
 
       if (isCurrentConv || get().popoutMessagesByConv[targetConvId]) {
         const optimistic: ChatMessage = {
@@ -2251,6 +2410,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
                 )
               };
             });
+            notifyPopoutSendFailed(targetConvId, clientMsgId, '消息发送超时，请点击重试');
           }, 10000);
           sendTimeoutTimers.set(clientMsgId, timeoutId);
         } else {
@@ -2259,6 +2419,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
               m.clientMsgId === clientMsgId ? { ...m, localStatus: 'failed' as const } : m
             )
           }));
+          notifyPopoutSendFailed(
+            targetConvId,
+            clientMsgId,
+            '当前网络离线，消息已写入本地发件箱，恢复联网后将自动重发'
+          );
           get().pushToast('当前网络离线，消息已写入本地发件箱，恢复联网后将自动重发', 'info');
         }
       };
@@ -2278,7 +2443,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
                   m.clientMsgId === clientMsgId ? { ...m, localStatus: 'failed' as const } : m
                 )
               }));
-              get().pushToast('对方尚未登录新版客户端生成端到端公钥，请先关闭私密加密或提醒对方上线', 'error');
+              const reason = '对方尚未登录新版客户端生成端到端公钥，请先关闭私密加密或提醒对方上线';
+              notifyPopoutSendFailed(targetConvId, clientMsgId, reason);
+              get().pushToast(reason, 'error');
               return;
             }
             const cipherEnvelope = await encryptE2eeMessage(
@@ -2294,7 +2461,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
                 m.clientMsgId === clientMsgId ? { ...m, localStatus: 'failed' as const } : m
               )
             }));
-            get().pushToast('端到端加密失败：' + (err?.message || '未知错误'), 'error');
+            const reason = '端到端加密失败：' + (err?.message || '未知错误');
+            notifyPopoutSendFailed(targetConvId, clientMsgId, reason);
+            get().pushToast(reason, 'error');
           }
         })();
         return true;
@@ -2564,6 +2733,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     },
 
     applyServerAckForPopout: (ack) => {
+      clearSendTimeoutTimer(ack.clientMsgId);
       const convId = String(ack.conversationId);
       set((s) => {
         const list = s.popoutMessagesByConv[convId];
@@ -2581,6 +2751,57 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           }
         };
       });
+    },
+
+    markPopoutSendFailed: (convId, clientMsgId, reason) => {
+      clearSendTimeoutTimer(clientMsgId);
+      const convIdStr = String(convId);
+      let changed = false;
+      set((s) => {
+        const list = s.popoutMessagesByConv[convIdStr];
+        if (!list || !list.some((m) => m.clientMsgId === clientMsgId && m.localStatus === 'sending')) {
+          return s;
+        }
+        changed = true;
+        return {
+          popoutMessagesByConv: {
+            ...s.popoutMessagesByConv,
+            [convIdStr]: list.map((m) =>
+              m.clientMsgId === clientMsgId && m.localStatus === 'sending'
+                ? { ...m, localStatus: 'failed' as const }
+                : m
+            )
+          }
+        };
+      });
+      if (changed && reason) {
+        get().pushToast(reason, 'error');
+      }
+    },
+
+    hydrateDesktopChildSession: (payload) => {
+      if (!payload?.token || !payload?.currentUser) return;
+      const prevToken = get().token;
+      const prevUserId = get().currentUser?.id;
+      // 仅写入当前子窗 sessionStorage，绝不删改 localStorage，兼顾 rememberSession=false 不落盘与 rememberSession=true 持久态
+      persistChildWindowSession(payload.token, JSON.stringify(payload.currentUser));
+      set({
+        token: payload.token,
+        currentUser: payload.currentUser,
+        ...(typeof payload.hoverActionsEnabled === 'boolean'
+          ? { hoverActionsEnabled: payload.hoverActionsEnabled }
+          : {})
+      });
+      if (payload.theme === 'light' || payload.theme === 'dark') {
+        get().applyTheme(payload.theme);
+      }
+      const isInitialHydration = !prevToken || prevUserId !== payload.currentUser.id;
+      if (isInitialHydration) {
+        void get().loadConversations();
+        if (payload.popoutConvId) {
+          void get().loadPopoutThread(payload.popoutConvId);
+        }
+      }
     },
 
     applyRecallForPopout: (convId, msgId, operatorNickname) => {
@@ -2661,6 +2882,37 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     retryOutboxMessage: async (clientMsgId) => {
       const uid = get().currentUser?.id;
       if (!uid) return;
+      const popoutChildConvId = isTauriRuntime() ? getPopoutConversationIdFromUrl() : null;
+      if (popoutChildConvId) {
+        const list = get().popoutMessagesByConv[popoutChildConvId] || [];
+        const failedMsg = list.find((m) => m.clientMsgId === clientMsgId);
+        if (!failedMsg) return;
+        set((s) => ({
+          popoutMessagesByConv: {
+            ...s.popoutMessagesByConv,
+            [popoutChildConvId]: (s.popoutMessagesByConv[popoutChildConvId] || []).map((m) =>
+              m.clientMsgId === clientMsgId ? { ...m, localStatus: 'sending' as const } : m
+            )
+          }
+        }));
+        clearSendTimeoutTimer(clientMsgId);
+        const retryEpoch = sessionEpoch;
+        const timeoutId = window.setTimeout(() => {
+          sendTimeoutTimers.delete(clientMsgId);
+          if (retryEpoch !== sessionEpoch) return;
+          get().markPopoutSendFailed(popoutChildConvId, clientMsgId, '消息发送超时，请点击重试');
+        }, 12000);
+        sendTimeoutTimers.set(clientMsgId, timeoutId);
+        void emitDesktopEvent('pulseim:popout-send', {
+          conversationId: popoutChildConvId,
+          clientMsgId,
+          content: failedMsg.content,
+          msgType: failedMsg.msgType === 'E2EE_TEXT' ? 'TEXT' : failedMsg.msgType,
+          extra: failedMsg.extra || undefined,
+          atUserIds: failedMsg.atUserIds || []
+        });
+        return;
+      }
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         if (get().manualOffline) {
           get().pushToast('当前处于手动断网状态，请先恢复联网后再重发', 'error');
@@ -2671,14 +2923,31 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         }
         return;
       }
+      const markSendingEverywhere = (convId: string) => {
+        set((s) => {
+          const nextMsgs = s.messages.map((m) =>
+            m.clientMsgId === clientMsgId ? { ...m, localStatus: 'sending' as const } : m
+          );
+          const popList = s.popoutMessagesByConv[convId];
+          return {
+            messages: nextMsgs,
+            ...(popList
+              ? {
+                  popoutMessagesByConv: {
+                    ...s.popoutMessagesByConv,
+                    [convId]: popList.map((m) =>
+                      m.clientMsgId === clientMsgId ? { ...m, localStatus: 'sending' as const } : m
+                    )
+                  }
+                }
+              : {})
+          };
+        });
+      };
       const list = await loadUserOutbox(uid);
       const item = list.find((o) => o.clientMsgId === clientMsgId);
       if (item) {
-        set((s) => ({
-          messages: s.messages.map((m) =>
-            m.clientMsgId === clientMsgId ? { ...m, localStatus: 'sending' as const } : m
-          )
-        }));
+        markSendingEverywhere(item.conversationId);
         ws.send(
           JSON.stringify({
             type: 'CHAT_SEND',
@@ -2698,13 +2967,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         );
         return;
       }
-      const fallback = get().messages.find((m) => m.clientMsgId === clientMsgId);
+      const fallback =
+        get().messages.find((m) => m.clientMsgId === clientMsgId) ||
+        Object.values(get().popoutMessagesByConv)
+          .flat()
+          .find((m) => m.clientMsgId === clientMsgId);
       if (fallback && fallback.msgType !== 'E2EE_TEXT') {
-        set((s) => ({
-          messages: s.messages.map((m) =>
-            m.clientMsgId === clientMsgId ? { ...m, localStatus: 'sending' as const } : m
-          )
-        }));
+        markSendingEverywhere(fallback.conversationId);
         ws.send(
           JSON.stringify({
             type: 'CHAT_SEND',
@@ -2730,11 +2999,20 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
         void emitDesktopEvent('pulseim:rtc-signal-out', payload);
         return true;
       }
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        get().pushToast('当前网络未连接，无法发送音视频通话信令', 'error');
+      const isTerminal = payload.signalType === 'HANGUP' || payload.signalType === 'REJECT';
+      const targetSocket =
+        ws && ws.readyState === WebSocket.OPEN
+          ? ws
+          : isTerminal && closingRtcSocket && closingRtcSocket.readyState === WebSocket.OPEN
+            ? closingRtcSocket
+            : null;
+      if (!targetSocket) {
+        if (!isTerminal || get().token) {
+          get().pushToast('当前网络未连接，无法发送音视频通话信令', 'error');
+        }
         return false;
       }
-      ws.send(
+      targetSocket.send(
         JSON.stringify({
           type: 'RTC_SIGNAL',
           requestId: 'rtc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
@@ -2880,11 +3158,14 @@ setRefreshTokenHandler(async () => {
     });
     // 若刷新期间用户已主动登出，丢弃本次返回绝不复活已退出会话
     if (!data?.token || epochAtStart !== sessionEpoch) return null;
-    persistAuthToken(data.token);
+    const keepPersisted =
+      !isTauriRuntime() ||
+      (typeof window !== 'undefined' && Boolean(window.localStorage.getItem('im_token')));
+    persistAuthToken(data.token, keepPersisted);
     if (data.user) {
-      persistAuthUserRaw(JSON.stringify(data.user));
+      persistAuthUserRaw(JSON.stringify(data.user), keepPersisted);
     }
-    if (data.refreshToken) {
+    if (keepPersisted && data.refreshToken) {
       await persistSecureRefreshToken(data.refreshToken);
     }
     if (epochAtStart !== sessionEpoch) return null;
@@ -2892,6 +3173,7 @@ setRefreshTokenHandler(async () => {
       token: data.token,
       currentUser: data.user || s.currentUser
     }));
+    emitDesktopSessionSyncToChildren();
     return data.token;
   } catch {
     return null;
@@ -3034,6 +3316,8 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       if (!cid) return;
       const st = useChatStore.getState();
       st.registerPopoutConv(cid);
+      // 无论是否勾选“记住登录态”，均向就绪子窗同步当前内存态 Token/用户信息，解决 sessionStorage 跨窗隔离问题
+      emitDesktopSessionSyncToChildren();
       const knownMembers =
         st.activeConvId === cid && st.activeMembers.length > 0
           ? st.activeMembers
@@ -3054,6 +3338,9 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
           });
         }
       }
+    });
+    void listenDesktopEvent<boolean>('pulseim:rtc-window-ready', () => {
+      emitDesktopSessionSyncToChildren();
     });
     void listenDesktopEvent<{ conversationId: string; seq: number }>('pulseim:popout-read', (payload) => {
       const cid = String(payload?.conversationId || '');
@@ -3084,11 +3371,125 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
     });
   }
 
-  // 独立子窗（小窗/通话窗）监听主窗登出事件，退出账号时自动销毁子窗防止私密内容残留
+  // 独立子窗（小窗/通话窗）在判断 token 前即无条件注册全部跨窗事件桥接，
+  // 彻底解决 rememberSession=false 时子窗 sessionStorage 为空导致监听器未注册、白屏或信令失联的问题
   if (isPopoutChild && isTauriRuntime()) {
-    void listenDesktopEvent<boolean>('pulseim:logout', () => {
-      void closeDesktopWindow();
-    });
+    if (!isRtcWindow) {
+      // 独立通话窗由 RtcCallWindowApp 自行处理 pulseim:logout（先发 HANGUP/REJECT 再销毁），避免提前强关
+      void listenDesktopEvent<boolean>('pulseim:logout', () => {
+        void closeDesktopWindow();
+      });
+    }
+    const baseChildListeners = [
+      listenDesktopEvent<{
+        token: string;
+        currentUser: UserProfile;
+        theme?: 'light' | 'dark';
+        hoverActionsEnabled?: boolean;
+      }>('pulseim:session-sync', (payload) => {
+        if (!payload?.token || !payload?.currentUser) return;
+        useChatStore.getState().hydrateDesktopChildSession({
+          ...payload,
+          popoutConvId
+        });
+      }),
+      listenDesktopEvent<'light' | 'dark'>('pulseim:theme-change', (nextTheme) => {
+        if (nextTheme === 'light' || nextTheme === 'dark') {
+          useChatStore.getState().applyTheme(nextTheme);
+        }
+      }),
+      listenDesktopEvent<boolean>('pulseim:hover-actions-change', (enabled) => {
+        if (typeof enabled === 'boolean') {
+          useChatStore.setState({ hoverActionsEnabled: enabled });
+        }
+      })
+    ];
+
+    if (isRtcWindow) {
+      void Promise.all([
+        ...baseChildListeners,
+        listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-in', (sig) => {
+          if (!sig?.signalType) return;
+          emitRtcSignal(sig);
+        })
+      ]);
+    } else if (popoutConvId) {
+      const listenersReady = Promise.all([
+        ...baseChildListeners,
+        listenDesktopEvent<ChatMessage>('pulseim:ws-chat-push', (msg) => {
+          if (msg?.conversationId === popoutConvId) {
+            useChatStore.getState().mergeIncomingForPopout(msg);
+          }
+        }),
+        listenDesktopEvent<{ clientMsgId: string; msgId: string; conversationId: string; seq: number }>(
+          'pulseim:ws-server-ack',
+          (ack) => {
+            if (String(ack?.conversationId) === popoutConvId) {
+              useChatStore.getState().applyServerAckForPopout(ack);
+            }
+          }
+        ),
+        listenDesktopEvent<{ conversationId: string; clientMsgId: string; reason?: string }>(
+          'pulseim:ws-send-failed',
+          (data) => {
+            if (String(data?.conversationId) === popoutConvId && data?.clientMsgId) {
+              useChatStore.getState().markPopoutSendFailed(
+                popoutConvId,
+                String(data.clientMsgId),
+                data.reason
+              );
+            }
+          }
+        ),
+        listenDesktopEvent<{ conversationId: string; userId: string; lastReadSeq: number }>(
+          'pulseim:ws-read-receipt',
+          (data) => {
+            if (String(data?.conversationId) === popoutConvId) {
+              useChatStore.getState().applyReadReceiptForPopout(
+                popoutConvId,
+                String(data.userId),
+                Number(data.lastReadSeq || 0)
+              );
+            }
+          }
+        ),
+        listenDesktopEvent<{ conversationId: string; members: ConversationMember[] }>(
+          'pulseim:ws-members-sync',
+          (data) => {
+            if (String(data?.conversationId) === popoutConvId && Array.isArray(data?.members)) {
+              useChatStore.getState().applyMembersSyncForPopout(popoutConvId, data.members);
+            }
+          }
+        ),
+        listenDesktopEvent<{ conversationId: string; msgId: string; operatorNickname: string }>(
+          'pulseim:ws-msg-recall',
+          (data) => {
+            if (String(data?.conversationId) === popoutConvId) {
+              useChatStore.getState().applyRecallForPopout(
+                popoutConvId,
+                String(data.msgId),
+                data.operatorNickname || '对方'
+              );
+            }
+          }
+        ),
+        listenDesktopEvent<{
+          conversationId: string;
+          msgId: string;
+          userId: string;
+          nickname: string;
+          emoji: string;
+          added: boolean;
+        }>('pulseim:ws-msg-reaction', (data) => {
+          if (String(data?.conversationId) === popoutConvId) {
+            useChatStore.getState().applyReactionForPopout(data);
+          }
+        })
+      ]);
+      void listenersReady.then(() => {
+        void emitDesktopEvent('pulseim:popout-ready', popoutConvId);
+      });
+    }
   }
 
   if (store.token && store.currentUser) {
@@ -3117,94 +3518,8 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       });
       void syncWebPushSubscription(tok, dev.deviceId);
       store.connectWs();
-    } else if (isRtcWindow) {
-      if (isTauriRuntime()) {
-        void listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-in', (sig) => {
-          if (!sig?.signalType) return;
-          emitRtcSignal(sig);
-        });
-        void listenDesktopEvent<'light' | 'dark'>('pulseim:theme-change', (nextTheme) => {
-          if (nextTheme === 'light' || nextTheme === 'dark') {
-            useChatStore.getState().applyTheme(nextTheme);
-          }
-        });
-      }
     } else if (popoutConvId) {
       void store.loadPopoutThread(popoutConvId);
-      if (isTauriRuntime()) {
-        const listenersReady = Promise.all([
-          listenDesktopEvent<ChatMessage>('pulseim:ws-chat-push', (msg) => {
-            if (msg?.conversationId === popoutConvId) {
-              useChatStore.getState().mergeIncomingForPopout(msg);
-            }
-          }),
-          listenDesktopEvent<{ clientMsgId: string; msgId: string; conversationId: string; seq: number }>(
-            'pulseim:ws-server-ack',
-            (ack) => {
-              if (String(ack?.conversationId) === popoutConvId) {
-                useChatStore.getState().applyServerAckForPopout(ack);
-              }
-            }
-          ),
-          listenDesktopEvent<{ conversationId: string; userId: string; lastReadSeq: number }>(
-            'pulseim:ws-read-receipt',
-            (data) => {
-              if (String(data?.conversationId) === popoutConvId) {
-                useChatStore.getState().applyReadReceiptForPopout(
-                  popoutConvId,
-                  String(data.userId),
-                  Number(data.lastReadSeq || 0)
-                );
-              }
-            }
-          ),
-          listenDesktopEvent<{ conversationId: string; members: ConversationMember[] }>(
-            'pulseim:ws-members-sync',
-            (data) => {
-              if (String(data?.conversationId) === popoutConvId && Array.isArray(data?.members)) {
-                useChatStore.getState().applyMembersSyncForPopout(popoutConvId, data.members);
-              }
-            }
-          ),
-          listenDesktopEvent<{ conversationId: string; msgId: string; operatorNickname: string }>(
-            'pulseim:ws-msg-recall',
-            (data) => {
-              if (String(data?.conversationId) === popoutConvId) {
-                useChatStore.getState().applyRecallForPopout(
-                  popoutConvId,
-                  String(data.msgId),
-                  data.operatorNickname || '对方'
-                );
-              }
-            }
-          ),
-          listenDesktopEvent<{
-            conversationId: string;
-            msgId: string;
-            userId: string;
-            nickname: string;
-            emoji: string;
-            added: boolean;
-          }>('pulseim:ws-msg-reaction', (data) => {
-            if (String(data?.conversationId) === popoutConvId) {
-              useChatStore.getState().applyReactionForPopout(data);
-            }
-          }),
-          listenDesktopEvent<'light' | 'dark'>('pulseim:theme-change', (nextTheme) => {
-            if (nextTheme === 'light' || nextTheme === 'dark') {
-              useChatStore.getState().applyTheme(nextTheme);
-            }
-          }),
-          listenDesktopEvent<boolean>('pulseim:hover-actions-change', (enabled) => {
-            if (typeof enabled === 'boolean') {
-              useChatStore.setState({ hoverActionsEnabled: enabled });
-            }
-          })
-        ]);
-        void listenersReady.then(() => {
-          void emitDesktopEvent('pulseim:popout-ready', popoutConvId);
-        });
-      }
     }
   }
 }

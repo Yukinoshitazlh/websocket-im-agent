@@ -269,6 +269,14 @@ export interface ChatStoreState {
   loadOlderPopoutMessages: (convId: string) => Promise<number>;
   mergeIncomingForPopout: (msg: ChatMessage) => void;
   applyServerAckForPopout: (ack: { clientMsgId: string; msgId: string; conversationId: string; seq: number }) => void;
+  markPopoutSendFailed: (convId: string, clientMsgId: string, reason?: string) => void;
+  hydrateDesktopChildSession: (payload: {
+    token: string;
+    currentUser: UserProfile;
+    theme?: 'light' | 'dark';
+    hoverActionsEnabled?: boolean;
+    popoutConvId?: string | null;
+  }) => void;
   applyRecallForPopout: (convId: string, msgId: string, operatorNickname: string) => void;
   applyReadReceiptForPopout: (convId: string, userId: string, lastReadSeq: number) => void;
   applyMembersSyncForPopout: (convId: string, members: ConversationMember[]) => void;

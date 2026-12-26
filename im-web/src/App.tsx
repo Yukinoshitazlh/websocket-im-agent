@@ -59,6 +59,7 @@ import { formatDateDivider } from './utils/format';
 import {
   emitDesktopEvent,
   focusDesktopWindow,
+  isDesktopRtcWindowOpen,
   isTauriRuntime,
   listenDesktopEvent,
   listenDesktopWindowMaximized,
@@ -432,37 +433,115 @@ function WorkbenchShell() {
   const desktopRtcReadyRef = useRef(false);
   const pendingDesktopRtcSignalsRef = useRef<RtcSignalPayload[]>([]);
 
+  const startRtcCall = useCallback(
+    (req: Omit<OutgoingCallRequest, 'popupWindow'>) => {
+      const label = req.callType === 'VIDEO' ? '视频通话' : '语音通话';
+      const title = `${label} · ${req.peerNickname} - 脉信 PulseIM`;
+
+      // 微信式统一独立系统窗口：语音与视频通话均默认以 360×540 竖版独立小窗停靠主窗右侧弹出
+      if (isTauriRuntime()) {
+        setDesktopRtcFallback(false);
+        pendingDesktopRtcReqRef.current = req;
+        desktopRtcOpenRef.current = true;
+        setDesktopRtcOpen(true);
+        void (async () => {
+          // 启动前核验独立通话窗真实存活，防止上次异常崩溃导致 readyRef 陈旧
+          const alreadyAlive = await isDesktopRtcWindowOpen();
+          if (!alreadyAlive) {
+            desktopRtcReadyRef.current = false;
+          }
+          const ok = await openDesktopRtcWindow(title, 360, 540);
+          if (!ok) {
+            pendingDesktopRtcReqRef.current = null;
+            pendingDesktopRtcSignalsRef.current = [];
+            desktopRtcReadyRef.current = false;
+            desktopRtcOpenRef.current = false;
+            setDesktopRtcOpen(false);
+            setDesktopRtcFallback(true);
+            setOutgoingCall(req);
+            return;
+          }
+          if (desktopRtcReadyRef.current && pendingDesktopRtcReqRef.current === req) {
+            pendingDesktopRtcReqRef.current = null;
+            const st = useChatStore.getState();
+            if (st.token && st.currentUser) {
+              await emitDesktopEvent('pulseim:session-sync', {
+                token: st.token,
+                currentUser: st.currentUser,
+                theme: st.theme,
+                hoverActionsEnabled: st.hoverActionsEnabled
+              });
+            }
+            void emitDesktopEvent('pulseim:rtc-start-call', req);
+          }
+        })();
+        return;
+      }
+
+      const popupWindow = openCallPopupWindow(title, true, 360, 540);
+      setOutgoingCall({ ...req, popupWindow });
+    },
+    []
+  );
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
     const unsubs: Array<() => void> = [];
+
+    const openIncomingRtcWindow = (sig: RtcSignalPayload) => {
+      pendingDesktopOfferRef.current = sig;
+      setDesktopRtcFallback(false);
+      setDesktopRtcOpen(true);
+      desktopRtcOpenRef.current = true;
+      const callLabel = sig.mediaType === 'VIDEO' || sig.mediaType === 'SCREEN' ? '视频通话' : '语音通话';
+      const peerName = sig.fromNickname || '联系人';
+      void openDesktopRtcWindow(`${callLabel} · ${peerName} - 脉信 PulseIM`, 360, 540).then(async (ok) => {
+        if (!ok) {
+          pendingDesktopOfferRef.current = null;
+          pendingDesktopRtcSignalsRef.current = [];
+          desktopRtcReadyRef.current = false;
+          desktopRtcOpenRef.current = false;
+          setDesktopRtcOpen(false);
+          setDesktopRtcFallback(true);
+          return;
+        }
+        if (desktopRtcReadyRef.current && pendingDesktopOfferRef.current === sig) {
+          pendingDesktopOfferRef.current = null;
+          const st = useChatStore.getState();
+          if (st.token && st.currentUser) {
+            await emitDesktopEvent('pulseim:session-sync', {
+              token: st.token,
+              currentUser: st.currentUser,
+              theme: st.theme,
+              hoverActionsEnabled: st.hoverActionsEnabled
+            });
+          }
+          void emitDesktopEvent('pulseim:rtc-incoming-offer', sig);
+        }
+      });
+    };
+
     const unsubRtcDispatch = registerRtcSignalListener((sig) => {
       const myUserId = useChatStore.getState().currentUser?.id ? String(useChatStore.getState().currentUser?.id) : '';
       const isSelfEcho = Boolean(sig.fromUserId && myUserId && String(sig.fromUserId) === myUserId);
 
       // 桌面端收到来电 OFFER 且尚未打开独立通话窗时，像微信一样自动弹出 360×540 独立系统小窗
-      if (sig.signalType === 'OFFER' && !isSelfEcho && !desktopRtcOpenRef.current) {
-        pendingDesktopOfferRef.current = sig;
-        setDesktopRtcFallback(false);
-        setDesktopRtcOpen(true);
-        desktopRtcOpenRef.current = true;
-        const callLabel = sig.mediaType === 'VIDEO' || sig.mediaType === 'SCREEN' ? '视频通话' : '语音通话';
-        const peerName = sig.fromNickname || '联系人';
-        void openDesktopRtcWindow(`${callLabel} · ${peerName} - 脉信 PulseIM`, 360, 540).then((ok) => {
-          if (!ok) {
-            pendingDesktopOfferRef.current = null;
-            pendingDesktopRtcSignalsRef.current = [];
-            desktopRtcOpenRef.current = false;
-            setDesktopRtcOpen(false);
-            setDesktopRtcFallback(true);
-            return;
-          }
-          if (desktopRtcReadyRef.current && pendingDesktopOfferRef.current === sig) {
-            pendingDesktopOfferRef.current = null;
-            void emitDesktopEvent('pulseim:rtc-incoming-offer', sig);
-          }
+      if (sig.signalType === 'OFFER' && !isSelfEcho) {
+        if (!desktopRtcOpenRef.current) {
+          desktopRtcReadyRef.current = false;
+          openIncomingRtcWindow(sig);
+          return;
+        }
+        // 防御性自愈：若上次通话窗被系统强杀导致状态陈旧，立即核验窗口存活并自动重置拉起
+        void isDesktopRtcWindowOpen().then((alive) => {
+          if (!active || alive || !desktopRtcOpenRef.current) return;
+          desktopRtcReadyRef.current = false;
+          desktopRtcOpenRef.current = false;
+          pendingDesktopRtcReqRef.current = null;
+          pendingDesktopRtcSignalsRef.current = [];
+          openIncomingRtcWindow(sig);
         });
-        return;
       }
 
       if (desktopRtcOpenRef.current && !desktopRtcReadyRef.current) {
@@ -474,11 +553,20 @@ function WorkbenchShell() {
       }
     });
     void (async () => {
-      const u1 = await listenDesktopEvent<boolean>('pulseim:rtc-window-ready', () => {
+      const u1 = await listenDesktopEvent<boolean>('pulseim:rtc-window-ready', async () => {
         if (!active) return;
         desktopRtcReadyRef.current = true;
         desktopRtcOpenRef.current = true;
         setDesktopRtcOpen(true);
+        const st = useChatStore.getState();
+        if (st.token && st.currentUser) {
+          await emitDesktopEvent('pulseim:session-sync', {
+            token: st.token,
+            currentUser: st.currentUser,
+            theme: st.theme,
+            hoverActionsEnabled: st.hoverActionsEnabled
+          });
+        }
         const pendingOffer = pendingDesktopOfferRef.current;
         if (pendingOffer) {
           pendingDesktopOfferRef.current = null;
@@ -508,49 +596,39 @@ function WorkbenchShell() {
         pendingDesktopRtcSignalsRef.current = [];
         setDesktopRtcOpen(false);
       });
-      unsubs.push(u1, u2);
+      const u3 = await listenDesktopEvent<Omit<OutgoingCallRequest, 'popupWindow'>>(
+        'pulseim:popout-start-call',
+        async (req) => {
+          if (!active || !req?.peerUserId) return;
+          const st = useChatStore.getState();
+          const directConv = st.conversations.find(
+            (c) => c.type === 1 && String(c.peerUserId) === String(req.peerUserId)
+          );
+          let convId =
+            directConv?.id ||
+            (req.conversationId &&
+            st.conversations.find((c) => c.id === req.conversationId && c.type === 1)
+              ? req.conversationId
+              : null);
+          if (!convId) {
+            await st.startDirect(req.peerUserId);
+            convId = useChatStore.getState().activeConvId;
+          }
+          if (!convId || !active) return;
+          startRtcCall({
+            ...req,
+            conversationId: convId
+          });
+        }
+      );
+      unsubs.push(u1, u2, u3);
     })();
     return () => {
       active = false;
       unsubRtcDispatch();
       unsubs.forEach((fn) => fn());
     };
-  }, []);
-
-  const startRtcCall = useCallback(
-    (req: Omit<OutgoingCallRequest, 'popupWindow'>) => {
-      const label = req.callType === 'VIDEO' ? '视频通话' : '语音通话';
-      const title = `${label} · ${req.peerNickname} - 脉信 PulseIM`;
-
-      // 微信式统一独立系统窗口：语音与视频通话均默认以 360×540 竖版独立小窗停靠主窗右侧弹出
-      if (isTauriRuntime()) {
-        setDesktopRtcFallback(false);
-        pendingDesktopRtcReqRef.current = req;
-        desktopRtcOpenRef.current = true;
-        setDesktopRtcOpen(true);
-        void openDesktopRtcWindow(title, 360, 540).then((ok) => {
-          if (!ok) {
-            pendingDesktopRtcReqRef.current = null;
-            pendingDesktopRtcSignalsRef.current = [];
-            desktopRtcOpenRef.current = false;
-            setDesktopRtcOpen(false);
-            setDesktopRtcFallback(true);
-            setOutgoingCall(req);
-            return;
-          }
-          if (desktopRtcReadyRef.current) {
-            pendingDesktopRtcReqRef.current = null;
-            void emitDesktopEvent('pulseim:rtc-start-call', req);
-          }
-        });
-        return;
-      }
-
-      const popupWindow = openCallPopupWindow(title, true, 360, 540);
-      setOutgoingCall({ ...req, popupWindow });
-    },
-    []
-  );
+  }, [startRtcCall]);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [sendModeOpen, setSendModeOpen] = useState(false);

@@ -5,10 +5,25 @@ import type { RtcSignalPayload } from '../types/im';
 import {
   closeDesktopWindow,
   emitDesktopEvent,
+  isDesktopWindowFullscreen,
   isTauriRuntime,
-  listenDesktopEvent
+  listenDesktopEvent,
+  listenDesktopWindowMaximized,
+  startDesktopWindowResize,
+  type DesktopResizeDirection
 } from '../utils/runtime';
 import { RtcCallModal, type OutgoingCallRequest } from './RtcCallModal';
+
+const SUBWIN_RESIZE_HANDLES: Array<{ dir: DesktopResizeDirection; cls: string }> = [
+  { dir: 'North', cls: 'edge-n' },
+  { dir: 'South', cls: 'edge-s' },
+  { dir: 'East', cls: 'edge-e' },
+  { dir: 'West', cls: 'edge-w' },
+  { dir: 'NorthWest', cls: 'corner-nw' },
+  { dir: 'NorthEast', cls: 'corner-ne' },
+  { dir: 'SouthWest', cls: 'corner-sw' },
+  { dir: 'SouthEast', cls: 'corner-se' }
+];
 
 async function forceDestroyRtcWindow(): Promise<void> {
   if (isTauriRuntime()) {
@@ -31,13 +46,41 @@ export function RtcCallWindowApp() {
   const theme = useChatStore((s) => s.theme);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
   const [initialOffer, setInitialOffer] = useState<RtcSignalPayload | null>(null);
+  const [maximized, setMaximized] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
 
   const clearOutgoing = useCallback(() => setOutgoingCall(null), []);
   const clearInitialOffer = useCallback(() => setInitialOffer(null), []);
 
   useEffect(() => {
     let active = true;
+    let unlistenMax: (() => void) | undefined;
+    void listenDesktopWindowMaximized((next) => {
+      if (!active) return;
+      setMaximized(next);
+      void isDesktopWindowFullscreen().then((fs) => {
+        if (active) setFullscreen(fs);
+      });
+    }).then((fn) => {
+      if (active) unlistenMax = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlistenMax?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     const unlisteners: Array<() => void> = [];
+
+    const requestGracefulHangupAndClose = (timeoutMs = 800) => {
+      window.dispatchEvent(new CustomEvent('pulseim:rtc-window-force-hangup'));
+      window.setTimeout(() => {
+        void forceDestroyRtcWindow();
+      }, timeoutMs);
+    };
 
     void (async () => {
       const u1 = await listenDesktopEvent<OutgoingCallRequest>('pulseim:rtc-start-call', (req) => {
@@ -50,19 +93,16 @@ export function RtcCallWindowApp() {
       });
       const u3 = await listenDesktopEvent<boolean>('pulseim:logout', () => {
         if (!active) return;
-        void forceDestroyRtcWindow();
+        // 登出前先向对端发出 HANGUP/REJECT 并释放音视频轨，再销毁窗口（不再直接粗暴 kill）
+        requestGracefulHangupAndClose(500);
       });
       const u4 = await listenDesktopEvent<boolean>('pulseim:rtc-request-close', () => {
         if (!active) return;
-        // 触发 RtcCallModal 执行挂断清理并回调 onStandaloneClose，兜底 800ms 后强制关窗
-        window.dispatchEvent(new CustomEvent('pulseim:rtc-window-force-hangup'));
-        window.setTimeout(() => {
-          void forceDestroyRtcWindow();
-        }, 800);
+        requestGracefulHangupAndClose(800);
       });
       unlisteners.push(u1, u2, u3, u4);
       if (active) {
-        // 通知主窗口：独立通话窗已就绪，可以下发呼叫请求或来电 OFFER
+        // 通知主窗口：独立通话窗已就绪，可以下发会话态、呼叫请求或来电 OFFER
         await emitDesktopEvent('pulseim:rtc-window-ready', true);
       }
     })();
@@ -84,6 +124,22 @@ export function RtcCallWindowApp() {
           onClearInitialOffer={clearInitialOffer}
           onStandaloneClose={() => void forceDestroyRtcWindow()}
         />
+        {!maximized && !fullscreen ? (
+          <div className="desktop-subwin-resize-layer" aria-hidden="true">
+            {SUBWIN_RESIZE_HANDLES.map((h) => (
+              <div
+                key={h.dir}
+                className={`desktop-subwin-resize-edge ${h.cls}`}
+                onMouseDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void startDesktopWindowResize(h.dir);
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
       </div>
     </GlassProvider>
   );

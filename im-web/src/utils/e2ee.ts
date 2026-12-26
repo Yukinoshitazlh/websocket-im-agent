@@ -40,6 +40,7 @@ const HKDF_INFO_V2 = TEXT_ENCODER.encode('pulseim-e2ee-v2');
 const peerKeyCache = new Map<string, E2eeKeyInfo>();
 const derivedAesCache = new Map<string, CryptoKey>();
 const memoryKeyPairCache = new Map<string, StoredKeyPair>();
+const inFlightKeyPairPromises = new Map<string, Promise<StoredKeyPair>>();
 const pinnedPeerMapCache = new Map<string, Record<string, string>>();
 const parsedPubJwkCache = new Map<string, { jwk: JsonWebKey; thumb: string }>();
 
@@ -95,6 +96,7 @@ export function clearE2eeRuntimeCaches(): void {
   peerKeyCache.clear();
   derivedAesCache.clear();
   memoryKeyPairCache.clear();
+  inFlightKeyPairPromises.clear();
   pinnedPeerMapCache.clear();
   parsedPubJwkCache.clear();
 }
@@ -131,7 +133,7 @@ async function writeDesktopKeyPair(storageKey: string, stored: StoredKeyPair): P
   }
 }
 
-async function getOrCreateLocalKeyPair(userId: string): Promise<StoredKeyPair> {
+async function loadOrGenerateKeyPairUnlocked(userId: string): Promise<StoredKeyPair> {
   const cached = memoryKeyPairCache.get(userId);
   if (cached) return cached;
 
@@ -173,6 +175,28 @@ async function getOrCreateLocalKeyPair(userId: string): Promise<StoredKeyPair> {
     localStorage.setItem(storageKey, JSON.stringify(stored));
   }
   return stored;
+}
+
+async function getOrCreateLocalKeyPair(userId: string): Promise<StoredKeyPair> {
+  const cached = memoryKeyPairCache.get(userId);
+  if (cached) return cached;
+
+  const existing = inFlightKeyPairPromises.get(userId);
+  if (existing) return existing;
+
+  const task = (async () => {
+    // 使用浏览器 Web Locks 跨窗口互斥，杜绝主窗与独立小窗并发生成两套冲突 ECDH 私钥
+    const navLocks = typeof navigator !== 'undefined' ? (navigator as unknown as { locks?: LockManager }).locks : undefined;
+    if (navLocks && typeof navLocks.request === 'function') {
+      return navLocks.request(`pulseim_e2ee_kp_${userId}`, () => loadOrGenerateKeyPairUnlocked(userId));
+    }
+    return loadOrGenerateKeyPairUnlocked(userId);
+  })().finally(() => {
+    inFlightKeyPairPromises.delete(userId);
+  });
+
+  inFlightKeyPairPromises.set(userId, task);
+  return task;
 }
 
 function getPinnedPeerMap(myUserId: string): Record<string, string> {

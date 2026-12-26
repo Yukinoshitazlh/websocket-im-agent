@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   BackdropToneProvider,
@@ -7,22 +7,43 @@ import {
   type GlassStrings
 } from '@ttqtt/liquid-glass-react';
 import { useChatStore } from '../stores/chat';
-import type { ConversationMember } from '../types/im';
+import type { Conversation, ConversationMember, UserProfile } from '../types/im';
 import {
   closeDesktopWindow,
+  emitDesktopEvent,
+  listenDesktopWindowMaximized,
   minimizeDesktopWindow,
   resolveAssetUrl,
   setDesktopWindowAlwaysOnTop,
   startDesktopWindowDragging,
-  toggleMaximizeDesktopWindow
+  startDesktopWindowResize,
+  toggleMaximizeDesktopWindow,
+  type DesktopResizeDirection
 } from '../utils/runtime';
 import { PopoutChatPane } from './PopoutChatPane';
 
 const ReadDetailModal = lazy(() =>
   import('./ReadDetailModal').then((m) => ({ default: m.ReadDetailModal }))
 );
+const BundleViewerModal = lazy(() =>
+  import('./BundleViewerModal').then((m) => ({ default: m.BundleViewerModal }))
+);
+const ProfileModal = lazy(() =>
+  import('./ProfileModal').then((m) => ({ default: m.ProfileModal }))
+);
 
 const EMPTY_MEMBERS: ConversationMember[] = [];
+
+const SUBWIN_RESIZE_HANDLES: Array<{ dir: DesktopResizeDirection; cls: string }> = [
+  { dir: 'North', cls: 'edge-n' },
+  { dir: 'South', cls: 'edge-s' },
+  { dir: 'East', cls: 'edge-e' },
+  { dir: 'West', cls: 'edge-w' },
+  { dir: 'NorthWest', cls: 'corner-nw' },
+  { dir: 'NorthEast', cls: 'corner-ne' },
+  { dir: 'SouthWest', cls: 'corner-sw' },
+  { dir: 'SouthEast', cls: 'corner-se' }
+];
 
 const ZH_STRINGS: Partial<GlassStrings> = {
   close: '关闭',
@@ -37,7 +58,27 @@ function PopoutWindowShell({ convId }: { convId: string }) {
   const setLightboxUrl = useChatStore((s) => s.setLightboxUrl);
   const readDetailMsg = useChatStore((s) => s.readDetailMsg);
   const setReadDetailMsg = useChatStore((s) => s.setReadDetailMsg);
+  const viewingBundle = useChatStore((s) => s.viewingBundle);
+  const setViewingBundle = useChatStore((s) => s.setViewingBundle);
+  const viewingProfile = useChatStore((s) => s.viewingProfile);
+  const setViewingProfile = useChatStore((s) => s.setViewingProfile);
   const popoutMembers = useChatStore((s) => s.popoutMembersByConv[convId] || EMPTY_MEMBERS);
+
+  // 订阅系统级最大化状态（兼容 Windows 贴边/Win+Up 快捷键与按钮同步）
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenDesktopWindowMaximized((next) => {
+      if (active) setMaximized(next);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   const handleTogglePin = async () => {
     const next = !pinned;
@@ -49,6 +90,30 @@ function PopoutWindowShell({ convId }: { convId: string }) {
     const next = await toggleMaximizeDesktopWindow();
     setMaximized(next);
   };
+
+  const handleStartCallFromConv = useCallback((conv: Conversation, callType: 'AUDIO' | 'VIDEO') => {
+    if (!conv.peerUserId) return;
+    void emitDesktopEvent('pulseim:popout-start-call', {
+      conversationId: conv.id,
+      peerUserId: conv.peerUserId,
+      peerNickname: conv.groupRemark || conv.title,
+      peerAvatar: conv.peerAvatar || undefined,
+      callType
+    });
+  }, []);
+
+  const handleStartCallFromProfile = useCallback(
+    async (friend: UserProfile, callType: 'AUDIO' | 'VIDEO') => {
+      void emitDesktopEvent('pulseim:popout-start-call', {
+        conversationId: convId,
+        peerUserId: friend.id,
+        peerNickname: friend.nickname,
+        peerAvatar: friend.avatar || undefined,
+        callType
+      });
+    },
+    [convId]
+  );
 
   return (
     <div className="desktop-popout-root">
@@ -62,17 +127,45 @@ function PopoutWindowShell({ convId }: { convId: string }) {
         onToggleMaximize={() => void handleToggleMax()}
         onClose={() => void closeDesktopWindow()}
         onHeaderPointerDown={() => void startDesktopWindowDragging()}
+        onStartCall={handleStartCallFromConv}
       />
 
-      {readDetailMsg ? (
-        <Suspense fallback={null}>
+      {!maximized ? (
+        <div className="desktop-subwin-resize-layer" aria-hidden="true">
+          {SUBWIN_RESIZE_HANDLES.map((h) => (
+            <div
+              key={h.dir}
+              className={`desktop-subwin-resize-edge ${h.cls}`}
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                void startDesktopWindowResize(h.dir);
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
+
+      <Suspense fallback={null}>
+        {readDetailMsg ? (
           <ReadDetailModal
             message={readDetailMsg}
             members={popoutMembers}
             onClose={() => setReadDetailMsg(null)}
           />
-        </Suspense>
-      ) : null}
+        ) : null}
+        {viewingBundle ? (
+          <BundleViewerModal bundle={viewingBundle} onClose={() => setViewingBundle(null)} />
+        ) : null}
+        {viewingProfile ? (
+          <ProfileModal
+            profile={viewingProfile}
+            onClose={() => setViewingProfile(null)}
+            onStartCall={handleStartCallFromProfile}
+          />
+        ) : null}
+      </Suspense>
 
       {lightboxUrl ? (
         <div className="lightbox" onClick={() => setLightboxUrl(null)}>

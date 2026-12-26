@@ -89,6 +89,7 @@ export function PopoutChatPane({
   const setViewingBundle = useChatStore((s) => s.setViewingBundle);
   const setReadDetailMsg = useChatStore((s) => s.setReadDetailMsg);
   const ackPopoutRead = useChatStore((s) => s.ackPopoutRead);
+  const retryOutboxMessage = useChatStore((s) => s.retryOutboxMessage);
   const pushToast = useChatStore((s) => s.pushToast);
 
   const conv = useMemo(
@@ -594,6 +595,7 @@ export function PopoutChatPane({
                 onJumpToMsgId={() => {}}
                 onPreviewImage={setLightboxUrl}
                 onCopiedToast={(t) => pushToast(t)}
+                onRetryOutbox={(cid) => void retryOutboxMessage(cid)}
               />
             </div>
           ))}

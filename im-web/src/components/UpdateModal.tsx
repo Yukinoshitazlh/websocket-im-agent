@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownToLine, Box, CheckCircle2, RefreshCw } from 'lucide-react';
 import { useChatStore } from '../stores/chat';
+import { useDesktopUpdateStore } from '../stores/updater';
 import { formatFileSize } from '../utils/format';
-import type { DesktopUpdateProgress, DesktopUpdateResult } from '../utils/runtime';
+import type { DesktopUpdateResult } from '../utils/runtime';
 import { parseReleaseNotes } from '../utils/userFeedback';
 
 interface UpdateModalProps {
@@ -11,25 +12,12 @@ interface UpdateModalProps {
   onClose: () => void;
 }
 
-type InstallStage = 'ready' | 'downloading' | 'installing' | 'failed';
-
 export function UpdateModal({ update, onClose }: UpdateModalProps) {
   const pushToast = useChatStore((s) => s.pushToast);
-  const [stage, setStage] = useState<InstallStage>('ready');
-  const [progress, setProgress] = useState<DesktopUpdateProgress>({
-    percent: 0,
-    downloaded: 0,
-    total: 0
-  });
-  const [errorText, setErrorText] = useState('');
-
-  useEffect(() => {
-    if (update) {
-      setStage('ready');
-      setProgress({ percent: 0, downloaded: 0, total: 0 });
-      setErrorText('');
-    }
-  }, [update?.version]);
+  const stage = useDesktopUpdateStore((s) => s.installStage);
+  const progress = useDesktopUpdateStore((s) => s.progress);
+  const errorText = useDesktopUpdateStore((s) => s.errorText);
+  const startInstall = useDesktopUpdateStore((s) => s.startInstall);
 
   useEffect(() => {
     if (!update) return;
@@ -50,24 +38,7 @@ export function UpdateModal({ update, onClose }: UpdateModalProps) {
   const currentVer = (update.currentVersion || '').replace(/-web$/, '');
 
   const handleStartUpdate = async () => {
-    if (!update.install || stage === 'downloading' || stage === 'installing') return;
-    setStage('downloading');
-    setErrorText('');
-    setProgress({ percent: 0, downloaded: 0, total: 0 });
-    try {
-      await update.install((next) => {
-        setProgress(next);
-        if (next.percent >= 100) {
-          setStage('installing');
-        }
-      });
-    } catch {
-      setStage('failed');
-      setErrorText('网络波动导致下载未能完成，请重试');
-      pushToast('更新下载中断', 'error', {
-        description: '请检查网络后重新尝试更新'
-      });
-    }
+    await startInstall();
   };
 
   const handleRunInBackground = () => {

@@ -257,8 +257,8 @@ function classifyAndResolveAssetUrl(
     }
   }
 
-  // 协议相对链接直接拦截
-  if (trimmed.charCodeAt(0) === 47 /* '/' */ && len > 1 && trimmed.charCodeAt(1) === 47) {
+  // 协议相对链接直接拦截（含 '//evil.com' 与 WHATWG 浏览器等价反斜杠 '/\evil.com'）
+  if (trimmed.charCodeAt(0) === 47 /* '/' */ && len > 1 && (trimmed.charCodeAt(1) === 47 || trimmed.charCodeAt(1) === 92)) {
     return { resolved: '', dependsOnBase: false };
   }
 
@@ -522,6 +522,20 @@ export function persistAuthUserRaw(rawJson: string, remember = true): void {
   }
 }
 
+/**
+ * 桌面端子窗仅写入本窗 sessionStorage，绝不删改与主窗共享的 localStorage，
+ * 避免影响 rememberSession=true 场景下的持久化登录态。
+ */
+export function persistChildWindowSession(token: string, rawUserJson: string): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    window.sessionStorage.setItem(AUTH_USER_KEY, rawUserJson);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function clearStoredAuthSession(opts?: { keepRefreshToken?: boolean }): void {
   const keepRefresh = Boolean(opts?.keepRefreshToken);
   try {
@@ -628,6 +642,16 @@ export async function openDesktopRtcWindow(
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('open_rtc_call_window', { title, width, height });
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isDesktopRtcWindowOpen(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return Boolean(await invoke<boolean>('is_rtc_window_open'));
   } catch {
     return false;
   }
@@ -750,57 +774,64 @@ export async function startDesktopWindowResize(direction: DesktopResizeDirection
   }
 }
 
-export async function setDesktopMainWindowMode(
+let windowModeChain: Promise<void> = Promise.resolve();
+
+export function setDesktopMainWindowMode(
   mode: 'auth' | 'workbench',
   opts?: { width?: number; height?: number; recenter?: boolean }
 ): Promise<void> {
-  if (!isTauriRuntime()) return;
-  try {
-    const { getCurrentWindow, LogicalSize } = await import('@tauri-apps/api/window');
-    const win = getCurrentWindow();
-    const currentTheme =
-      typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
-        ? 'dark'
-        : 'light';
+  if (!isTauriRuntime()) return Promise.resolve();
+  // 严格串行化窗口尺寸/居中/可缩放切换，杜绝 App 与 AuthView 并发 IPC 乱序导致登录窗被截断
+  const run = async (): Promise<void> => {
+    try {
+      const { getCurrentWindow, LogicalSize } = await import('@tauri-apps/api/window');
+      const win = getCurrentWindow();
+      const currentTheme =
+        typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
+          ? 'dark'
+          : 'light';
 
-    // 关闭 Windows 原生 DWM 阴影与固定 8px Acrylic 雾化层，使底层透明玻璃自由呈现 32px 大圆角与真实清透桌面穿透感
-    await win.setShadow(false).catch(() => {});
-    await win.clearEffects().catch(() => {});
-    await win.setTheme(currentTheme).catch(() => {});
+      // 关闭 Windows 原生 DWM 阴影与固定 8px Acrylic 雾化层，使底层透明玻璃自由呈现 32px 大圆角与真实清透桌面穿透感
+      await win.setShadow(false).catch(() => {});
+      await win.clearEffects().catch(() => {});
+      await win.setTheme(currentTheme).catch(() => {});
 
-    if (mode === 'auth') {
-      // 预留四周 12px 透明阴影安全区（共 +24px），确保 28px 大圆角登录窗柔和投影不被裁切
-      const halo = 24;
-      const w = Math.max(340, Math.min(520, Math.round(opts?.width ?? 368))) + halo;
-      const h = Math.max(440, Math.min(760, Math.round(opts?.height ?? 508))) + halo;
-      try {
-        if (await win.isMaximized()) {
-          await win.unmaximize();
+      if (mode === 'auth') {
+        // 预留四周 12px 透明阴影安全区（共 +24px），确保 28px 大圆角登录窗柔和投影不被裁切
+        const halo = 24;
+        const w = Math.max(340, Math.min(520, Math.round(opts?.width ?? 368))) + halo;
+        const h = Math.max(440, Math.min(760, Math.round(opts?.height ?? 508))) + halo;
+        try {
+          if (await win.isMaximized()) {
+            await win.unmaximize();
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
+        await win.setMinSize(new LogicalSize(340 + halo, 440 + halo)).catch(() => {});
+        await win.setResizable(false).catch(() => {});
+        await win.setSize(new LogicalSize(w, h)).catch(() => {});
+        if (opts?.recenter !== false) {
+          await win.center().catch(() => {});
+        }
+      } else {
+        // 预留四周 14px 透明阴影安全区（共 +28px），保证 32px 大圆角透明底盘完整悬浮
+        const halo = 28;
+        const w = Math.max(960, Math.min(2400, Math.round(opts?.width ?? 1260))) + halo;
+        const h = Math.max(640, Math.min(1600, Math.round(opts?.height ?? 820))) + halo;
+        await win.setResizable(true).catch(() => {});
+        await win.setMinSize(new LogicalSize(960 + halo, 640 + halo)).catch(() => {});
+        await win.setSize(new LogicalSize(w, h)).catch(() => {});
+        if (opts?.recenter !== false) {
+          await win.center().catch(() => {});
+        }
       }
-      await win.setMinSize(new LogicalSize(340 + halo, 440 + halo)).catch(() => {});
-      await win.setResizable(false).catch(() => {});
-      await win.setSize(new LogicalSize(w, h)).catch(() => {});
-      if (opts?.recenter !== false) {
-        await win.center().catch(() => {});
-      }
-    } else {
-      // 预留四周 14px 透明阴影安全区（共 +28px），保证 32px 大圆角透明底盘完整悬浮
-      const halo = 28;
-      const w = Math.max(960, Math.min(2400, Math.round(opts?.width ?? 1260))) + halo;
-      const h = Math.max(640, Math.min(1600, Math.round(opts?.height ?? 820))) + halo;
-      await win.setResizable(true).catch(() => {});
-      await win.setMinSize(new LogicalSize(960 + halo, 640 + halo)).catch(() => {});
-      await win.setSize(new LogicalSize(w, h)).catch(() => {});
-      if (opts?.recenter !== false) {
-        await win.center().catch(() => {});
-      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
-  }
+  };
+  windowModeChain = windowModeChain.then(run, run);
+  return windowModeChain;
 }
 
 export async function emitDesktopEvent(event: string, payload: unknown): Promise<void> {
@@ -904,10 +935,30 @@ function triggerBrowserBlobDownload(bytes: Uint8Array<ArrayBuffer>, fileName: st
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 
+const STREAM_DOWNLOAD_BATCH_BYTES = 512 * 1024;
+
+function isMissingTauriCommandError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown })?.message || err || '').toLowerCase();
+  return msg.includes('not found') && msg.includes('command');
+}
+
+function mergeByteChunks(parts: Uint8Array[], totalLength: number): Uint8Array<ArrayBuffer> {
+  if (parts.length === 1 && parts[0].buffer instanceof ArrayBuffer && parts[0].byteOffset === 0 && parts[0].byteLength === parts[0].buffer.byteLength) {
+    return parts[0] as Uint8Array<ArrayBuffer>;
+  }
+  const merged = new Uint8Array(new ArrayBuffer(totalLength));
+  let offset = 0;
+  for (const part of parts) {
+    merged.set(part, offset);
+    offset += part.byteLength;
+  }
+  return merged;
+}
+
 /**
  * 直接下载文件到本地（不跳转外部浏览器、不新开预览标签页）：
- * - 桌面端优先通过原生 Tauri 命令直接写入系统「下载」目录并返回绝对路径；
- * - Web 端或旧版桌面壳自动走内存 Blob + <a download> 直接触发原生下载。
+ * - 桌面端优先通过原生流式分片命令（begin/append/finish_download_file）以 <=512KB 低内存峰值直存系统「下载」目录；
+ * - 真实写入/超限错误直接上抛提示，仅在旧版桌面壳缺少原生命令时平滑回退至单次写入或 Blob 下载。
  */
 export async function downloadFileDirectly(
   url: string,
@@ -927,6 +978,65 @@ export async function downloadFileDirectly(
   const finalName = inferDownloadFileName(resolved, fileName, res.headers.get('Content-Disposition'));
   const totalBytes = Number(res.headers.get('Content-Length') || 0);
 
+  if (isTauriRuntime() && res.body && typeof res.body.getReader === 'function') {
+    const { invoke } = await import('@tauri-apps/api/core');
+    let downloadId: string | null = null;
+    let missingStreamingCmd = false;
+    try {
+      downloadId = await invoke<string>('begin_download_file', { fileName: finalName });
+    } catch (err) {
+      if (isMissingTauriCommandError(err)) {
+        missingStreamingCmd = true;
+      } else {
+        await res.body.cancel().catch(() => {});
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    }
+
+    if (!missingStreamingCmd && downloadId) {
+      const reader = res.body.getReader();
+      let received = 0;
+      let batchParts: Uint8Array[] = [];
+      let batchBytes = 0;
+
+      const flushBatch = async () => {
+        if (batchBytes === 0) return;
+        const payload = mergeByteChunks(batchParts, batchBytes);
+        batchParts = [];
+        batchBytes = 0;
+        await invoke('append_download_chunk', payload, {
+          headers: { 'x-download-id': downloadId! }
+        });
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            batchParts.push(value);
+            batchBytes += value.byteLength;
+            received += value.byteLength;
+            if (batchBytes >= STREAM_DOWNLOAD_BATCH_BYTES) {
+              await flushBatch();
+            }
+            if (totalBytes > 0 && onProgress) {
+              onProgress(Math.min(99, Math.round((received / totalBytes) * 100)));
+            }
+          }
+        }
+        await flushBatch();
+        const savedPath = await invoke<string>('finish_download_file', { downloadId });
+        onProgress?.(100);
+        return { fileName: finalName, savedPath };
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        await invoke('abort_download_file', { downloadId }).catch(() => {});
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+    }
+  }
+
   let bytes: Uint8Array<ArrayBuffer>;
   if (res.body && typeof res.body.getReader === 'function') {
     const reader = res.body.getReader();
@@ -943,13 +1053,7 @@ export async function downloadFileDirectly(
         }
       }
     }
-    const merged = new Uint8Array(new ArrayBuffer(received));
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    bytes = merged;
+    bytes = mergeByteChunks(chunks, received);
   } else {
     bytes = new Uint8Array(await res.arrayBuffer());
   }
@@ -965,8 +1069,11 @@ export async function downloadFileDirectly(
         }
       });
       return { fileName: finalName, savedPath };
-    } catch {
-      // 兼容尚未重新打包原生壳的旧版 Tauri：回退至 WebView2 内置 Blob 直下（同样不跳外部浏览器）
+    } catch (err) {
+      if (!isMissingTauriCommandError(err)) {
+        throw err instanceof Error ? err : new Error(String(err));
+      }
+      // 仅在尚未重新打包原生壳的旧版 Tauri 缺少该命令时回退至 Blob 直下
     }
   }
 
@@ -975,12 +1082,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.3.3-web';
+  if (!isTauriRuntime()) return '4.3.4-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.3.3';
+    return '4.3.4';
   }
 }
 
@@ -1060,15 +1167,32 @@ export async function exportDiagnosticLogs(extraSummary: Record<string, unknown>
     nativeLogs || '(暂无原生日志记录)'
   ].join('\n');
 
+  const fileName = `pulseim-diagnostic-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const encoded = new TextEncoder().encode(report);
+      const savedPath = await invoke<string>('save_file_to_downloads', encoded, {
+        headers: {
+          'x-file-name': encodeURIComponent(fileName)
+        }
+      });
+      return savedPath || fileName;
+    } catch {
+      // fallback to browser download below if native command unavailable
+    }
+  }
+
   const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `pulseim-diagnostic-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.log`;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   return a.download;
 }
 

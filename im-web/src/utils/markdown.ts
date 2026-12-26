@@ -85,9 +85,10 @@ export function sanitizeUrl(rawHref?: string | null): string | null {
 
   if (cleaned) {
     const c0 = cleaned.charCodeAt(0);
-    // 站内相对路径（以单 '/' 开头，禁止协议相对链接 '//evil.com'）
+    // 站内相对路径（以单 '/' 开头，禁止协议相对链接 '//evil.com' 及 WHATWG 等价反斜杠绕过 '/\evil.com'）
     if (c0 === 47) {
-      result = cleaned.length > 1 && cleaned.charCodeAt(1) === 47 ? null : cleaned;
+      const c1 = cleaned.length > 1 ? cleaned.charCodeAt(1) : -1;
+      result = c1 === 47 || c1 === 92 ? null : cleaned;
     } else if (
       startsWithAsciiIgnoreCase(cleaned, 'https:') ||
       startsWithAsciiIgnoreCase(cleaned, 'http:') ||

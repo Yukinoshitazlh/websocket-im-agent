@@ -1160,6 +1160,7 @@ a:focus-visible {
 
 /* Tauri Native Detached OS Window Root */
 .desktop-popout-root {
+  position: relative;
   width: 100vw;
   height: 100vh;
   overflow: hidden;
@@ -1170,6 +1171,27 @@ a:focus-visible {
 :root[data-theme='dark'] .desktop-popout-root {
   background: var(--color-canvas);
 }
+
+/* 次级无边框桌面窗口（独立会话小窗 / 独立通话窗）贴边八向缩放热区 */
+.desktop-subwin-resize-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 90;
+}
+.desktop-subwin-resize-edge {
+  position: fixed;
+  pointer-events: auto;
+  background: transparent;
+}
+.desktop-subwin-resize-edge.edge-n { top: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.desktop-subwin-resize-edge.edge-s { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.desktop-subwin-resize-edge.edge-w { left: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.desktop-subwin-resize-edge.edge-e { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.desktop-subwin-resize-edge.corner-nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.desktop-subwin-resize-edge.corner-ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.desktop-subwin-resize-edge.corner-sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.desktop-subwin-resize-edge.corner-se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: nwse-resize; }
 
 /* Web In-App Floating Popout Window Shell */
 .floating-popout-shell {
