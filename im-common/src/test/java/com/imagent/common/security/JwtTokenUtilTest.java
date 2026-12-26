@@ -45,9 +45,10 @@ class JwtTokenUtilTest {
         assertTrue(claims.containsKey("tv"));
         assertTrue(claims.entrySet().size() >= 6);
 
-        // 1. 篡改任意 1 字符必须抛出精确 SignatureException
-        char last = token.charAt(token.length() - 1);
-        String tampered = token.substring(0, token.length() - 1) + (last == 'A' ? 'B' : 'A');
+        // 1. 篡改真实签名比特（倒数第 2 字符必承载 6 位有效 MAC 比特）必须抛出精确 SignatureException
+        int tamperPos = token.length() - 2;
+        char orig = token.charAt(tamperPos);
+        String tampered = token.substring(0, tamperPos) + (orig == 'A' ? 'B' : 'A') + token.substring(tamperPos + 1);
         assertThrows(SignatureException.class, () -> jwt.parseAndValidate(tampered));
 
         // 2. 换密钥验签必须抛出 SignatureException

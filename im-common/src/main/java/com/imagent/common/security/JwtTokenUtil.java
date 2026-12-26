@@ -253,7 +253,7 @@ public class JwtTokenUtil {
         if (rem == 2) {
             int c0 = b64Val(s.charAt(sp));
             int c1 = b64Val(s.charAt(sp + 1));
-            if ((c0 | c1) < 0) {
+            if ((c0 | c1) < 0 || (c1 & 0x0F) != 0) {
                 return -1;
             }
             out[dp++] = (byte) ((c0 << 2) | (c1 >>> 4));
@@ -261,7 +261,7 @@ public class JwtTokenUtil {
             int c0 = b64Val(s.charAt(sp));
             int c1 = b64Val(s.charAt(sp + 1));
             int c2 = b64Val(s.charAt(sp + 2));
-            if ((c0 | c1 | c2) < 0) {
+            if ((c0 | c1 | c2) < 0 || (c2 & 0x03) != 0) {
                 return -1;
             }
             int bits = (c0 << 12) | (c1 << 6) | c2;

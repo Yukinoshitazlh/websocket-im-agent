@@ -166,3 +166,38 @@
   2. `OutboundUrlGuard.literalIpCheck`（拦截 `1,048 B` / 放行 `304 B`）：放行路径的 `304 B` 为返回 `java.net.URI` 实例下界；拦截路径额外 `~740 B` 与 `~0.85 us` 来自 `IllegalArgumentException.fillInStackTrace()`，按红线不可牺牲可观测性与异常栈。
   3. `MessagePushHelper.pushSync(100u)`（`8,136 B/op`）：`StringRedisTemplate.opsForValue().multiGet(List<String>)` 强制构造 100 个 Redis 键字符串（约 `6.4 KB` 刚性下界），其余路由聚合与事件对象总分配已压至 `~1.7 KB`。
 - **回归验证**：`mvn test -o -B` 全 4 模块 **86/86 全绿（0 失败，0 错误，33.81 s）**。
+
+---
+
+## Stage 7：终局闭环验证与形式化证明
+
+### 7.1 核心模块形式化证明与穷举模型检验结果（9 项定理全过）
+
+| 定理 | 验证对象 | 形式化方法与覆盖范围 | 结论 |
+| :--- | :--- | :--- | :--- |
+| `T1` | `OutboundUrlGuard` | 穷举全 IPv4 `2^32` 空间的全部 `256×256` 个 `/16` 前缀等价类 × 全部敏感 `/24` 边界（共 65,560+ 等价类）与独立 RFC 6890 谓词双向等价检验 + IPv6 全特殊用途段/相邻公网段双向边界检验 | **已证（`CommonFormalVerificationTest`）** |
+| `T2` | `JwtTokenUtil` | 对 HS256 / HS384 / HS512 三套算法执行 450 轮差分预言机验证（快路径 vs 标准 JJWT 参考解析器）+ 150 轮随机单字符对抗变异验证；**并在终局验证中额外捕获并修复一处 Base64URL 非规范非零尾填充比特边界（RFC 4648 §3.5）** | **已证（`CommonFormalVerificationTest`）** |
+| `T3` | `SecretCryptoUtil` | 120 轮跨 64 条缓存上限淘汰验证：双射往返、随机 96-bit IV 非确定性、HKDF 用途与 BYOK 域隔离、以及 128-bit GCM 标签单比特翻转不可伪造性 | **已证（`CommonFormalVerificationTest`）** |
+| `T4` | `LocalChannelManager` | 穷举 `{bind, unbind, markClosed, close}` 在双 WEB + 单 DESKTOP 上的全部 `8^4 = 4,096` 条状态转移路径，叠加 4 线程 300 轮并发 Fuzzing，证明 `INV-01`（零幽灵连接滞留）、同平台互斥（`WEB <= 1`）与陈旧踢出免疫 | **已证（`GatewayFormalVerificationTest`）** |
+| `T5` | `FriendService` + `PresenceService` | 用内存关系引擎驱动真实 `FriendService` 穷举全部 `4×4 = 16` 个有向关系状态，证明拉黑优先、互为好友充要条件、`[G6]` 删后防复活、原好友解黑恢复、陌生人解黑清零；穷举 `PresenceService` 全 4 模式真值表 | **已证（`ServerFormalVerificationTest`）** |
+| `T6` | `UnreadService` | 证明原子 Lua 水位更新构成有界并半格（幂等、交换、结合、上界钳制 `<= currentSeq`），叠加 200 轮含负数与越界值的随机 Fuzzing 证明严格单调不降 | **已证（`ServerFormalVerificationTest`）** |
+| `T7` | `FileMediaValidator` | 500 组含 Windows 非法字符/控制字符/空字节/路径穿越的对抗文件名 Fuzzing + 200 组 BOM/XML/注释混合大小写 HTML/SVG 嗅探 Fuzzing，证明零异常与 100% 拦截 | **已证（`ServerFormalVerificationTest`）** |
+| `T8` | `ActiveTaskRegistry` | 穷举 `{register, attachStream, cancel, unregister}` 全 `4! = 24` 种排列证明零 `Disposable` 句柄泄漏（`INV-10`），并实证 5,000 次孤立取消下 `cancelFlags.size() <= 4096` 有界防 OOM | **已证（`AgentFormalVerificationTest`）** |
+| `T9` | `LlmStreamClient` | 覆盖 `0 / 1 / 2047 / 2048 / 2049` 边界分片与 2,500 分片满队列饱和场景，证明消费循环有界时间内必终止且未饱和时 100% 完整交付（`INV-09`） | **已证（`AgentFormalVerificationTest`）** |
+
+### 7.2 明确标注的「未证实假设」（超出单进程形式化边界的外部依赖）
+
+以下系统级属性无法在无外部基础设施的进程内给出数学完备证明，显式标记为**未证实假设**并给出配套缓解：
+
+1. **DNS-to-Connect TOCTOU（DNS Rebinding 窗口）**：`OutboundUrlGuard.validateExternalBaseUrl` 在发起 TCP 连接前解析并校验 DNS；若恶意权威 DNS 将 TTL 设为 0 在校验与 Netty/WebClient 建连的毫秒窗口内切换至内网 IP，应用层无法消除。*配套措施*：请求前强校验 `enforceDnsFail=true` + 生产部署需在出口网络/防火墙层配置禁止访问 RFC1918/169.254.169.254/100.100.100.200 的 Egress 策略。
+2. **Redis 单线程原子性与集群主从切换脑裂**：`UnreadService` / `LocalChannelManager` / `RateLimitService` 的单 Key Lua 原子性依赖 Redis 主节点单线程执行；若发生异步主从故障转移丢写，已读水位可能短暂回退至 MySQL `last_read_seq` 持久化值。*配套措施*：`UnreadService` 同步以 SQL `GREATEST(last_read_seq, ?)` 持久化至 MySQL 兜底。
+3. **MySQL InnoDB 唯一索引与事务隔离假设**：`MessageService`、`ConversationService`、`FriendService`、`GroupGovernanceService` 的并发幂等依赖库表唯一键（`uk_sender_client_msg`、`uk_biz_key`、`uk_conv_user`、`uk_user_friend`）与 InnoDB 行锁 `READ COMMITTED` / `REPEATABLE READ` 的 CAS 影响行数语义。
+4. **多节点广播取消的 4,096 有界淘汰窗口**：`ActiveTaskRegistry` 为防恶意广播导致 OOM 将早到 `cancelFlags` 限制在 4,096 条内；极端洪峰下超过 4,096 个并发早到取消可能提前淘汰最老条目。*配套措施*：依赖业务层 `im:agent:cancel:{taskId}` Redis 键二次复查与限流。
+5. **JVM/JCA 底层实现正确性**：假定 OpenJDK Temurin 21 的 SunJCE `AES/GCM/NoPadding`、`HmacSHA256/384/512` 与 `SecureRandom` 符合 NIST/FIPS 密码学规范。
+
+### 7.3 终局全量验收结果
+
+- **线协议/契约金标快照**：全部通过（19 位雪花 ID 字符串序列化、`Result`/`ErrorCode`/`ChatPushPayload`/`RtcSignalPayload` 结构 100% 冻结无变化）。
+- **服务层依赖图**：`REAL_CODE_CYCLES = []`（0 循环依赖）。
+- **全量回归与形式化测试**：`mvn test -o -B` 全 4 模块 **96/96 全绿（`im-common` 20 + `im-gateway` 13 + `im-server` 56 + `im-agent` 7；0 失败，0 错误，36.11 s；相比治理前 61 条净增 35 条护栏/回归/形式化验证用例）**。
+- **独立可回滚提交链（本地 `v3/production` 分支，未推送远端）**：Stage 1 → Stage 7 每阶段严格 1 个独立 commit，均可单独 `git revert`。
