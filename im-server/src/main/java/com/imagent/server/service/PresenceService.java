@@ -365,4 +365,23 @@ public class PresenceService {
         }
         return raw.trim().toUpperCase(Locale.ROOT);
     }
+
+    /**
+     * 统一的基础在线路由判定（当未注入 PresenceService 或需降级查询时复用，消除跨服务重复逻辑）
+     */
+    public static Map<Long, Boolean> resolveRawOnlineFlags(StringRedisTemplate redisTemplate, List<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<String> keys = userIds.stream().map(RedisKeys::userRoute).toList();
+        List<String> values = redisTemplate.opsForValue().multiGet(keys);
+        Map<Long, Boolean> map = new HashMap<>(userIds.size());
+        if (values != null) {
+            for (int i = 0; i < userIds.size(); i++) {
+                String route = i < values.size() ? values.get(i) : null;
+                map.put(userIds.get(i), route != null && !route.isBlank());
+            }
+        }
+        return map;
+    }
 }

@@ -44,18 +44,7 @@ public final class SecretCryptoUtil {
             return "";
         }
         try {
-            SecretKeySpec key = deriveAes256Key(masterSecret);
-            byte[] iv = new byte[IV_LENGTH];
-            RANDOM.nextBytes(iv);
-
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
-
-            ByteBuffer buf = ByteBuffer.allocate(IV_LENGTH + ciphertext.length);
-            buf.put(iv);
-            buf.put(ciphertext);
-            return Base64.getEncoder().encodeToString(buf.array());
+            return aesGcmEncrypt(plaintext, deriveAes256Key(masterSecret), null);
         } catch (Exception e) {
             throw new IllegalStateException("敏感密钥加密失败", e);
         }
@@ -66,20 +55,7 @@ public final class SecretCryptoUtil {
             return "";
         }
         try {
-            byte[] combined = Base64.getDecoder().decode(encoded.trim());
-            if (combined.length < MIN_CIPHER_BYTES) {
-                throw new IllegalArgumentException("密文格式不合法");
-            }
-            byte[] iv = new byte[IV_LENGTH];
-            byte[] ciphertext = new byte[combined.length - IV_LENGTH];
-            System.arraycopy(combined, 0, iv, 0, IV_LENGTH);
-            System.arraycopy(combined, IV_LENGTH, ciphertext, 0, ciphertext.length);
-
-            SecretKeySpec key = deriveAes256Key(masterSecret);
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            byte[] plain = cipher.doFinal(ciphertext);
-            return new String(plain, StandardCharsets.UTF_8);
+            return aesGcmDecrypt(encoded, deriveAes256Key(masterSecret), null);
         } catch (Exception e) {
             throw new IllegalStateException("敏感密钥解密失败", e);
         }
@@ -93,21 +69,7 @@ public final class SecretCryptoUtil {
             return "";
         }
         try {
-            SecretKeySpec key = derivePurposeKey(masterSecret, purpose);
-            byte[] iv = new byte[IV_LENGTH];
-            RANDOM.nextBytes(iv);
-
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            if (aad != null && !aad.isEmpty()) {
-                cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
-            }
-            byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
-
-            ByteBuffer buf = ByteBuffer.allocate(IV_LENGTH + ciphertext.length);
-            buf.put(iv);
-            buf.put(ciphertext);
-            return Base64.getEncoder().encodeToString(buf.array());
+            return aesGcmEncrypt(plaintext, derivePurposeKey(masterSecret, purpose), aad);
         } catch (Exception e) {
             throw new IllegalStateException("域分离加密失败", e);
         }
@@ -118,26 +80,39 @@ public final class SecretCryptoUtil {
             return "";
         }
         try {
-            byte[] combined = Base64.getDecoder().decode(encoded.trim());
-            if (combined.length < MIN_CIPHER_BYTES) {
-                throw new IllegalArgumentException("密文格式不合法");
-            }
-            byte[] iv = new byte[IV_LENGTH];
-            byte[] ciphertext = new byte[combined.length - IV_LENGTH];
-            System.arraycopy(combined, 0, iv, 0, IV_LENGTH);
-            System.arraycopy(combined, IV_LENGTH, ciphertext, 0, ciphertext.length);
-
-            SecretKeySpec key = derivePurposeKey(masterSecret, purpose);
-            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
-            if (aad != null && !aad.isEmpty()) {
-                cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
-            }
-            byte[] plain = cipher.doFinal(ciphertext);
-            return new String(plain, StandardCharsets.UTF_8);
+            return aesGcmDecrypt(encoded, derivePurposeKey(masterSecret, purpose), aad);
         } catch (Exception e) {
             throw new IllegalStateException("域分离解密失败", e);
         }
+    }
+
+    private static String aesGcmEncrypt(String plaintext, SecretKeySpec key, String aad) throws Exception {
+        byte[] iv = new byte[IV_LENGTH];
+        RANDOM.nextBytes(iv);
+        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+        cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+        if (aad != null && !aad.isEmpty()) {
+            cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
+        ByteBuffer buf = ByteBuffer.allocate(IV_LENGTH + ciphertext.length);
+        buf.put(iv);
+        buf.put(ciphertext);
+        return Base64.getEncoder().encodeToString(buf.array());
+    }
+
+    private static String aesGcmDecrypt(String encoded, SecretKeySpec key, String aad) throws Exception {
+        byte[] combined = Base64.getDecoder().decode(encoded.trim());
+        if (combined.length < MIN_CIPHER_BYTES) {
+            throw new IllegalArgumentException("密文格式不合法");
+        }
+        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, combined, 0, IV_LENGTH));
+        if (aad != null && !aad.isEmpty()) {
+            cipher.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] plain = cipher.doFinal(combined, IV_LENGTH, combined.length - IV_LENGTH);
+        return new String(plain, StandardCharsets.UTF_8);
     }
 
     /**

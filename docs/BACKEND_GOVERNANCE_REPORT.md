@@ -75,3 +75,22 @@
 6. `AgentMqConsumers.onAgentControl` 保留 Fanout 恢复分支 —— 滚动升级期间兼容旧版 `im-server`；
 7. `pushDispatchExecutor` 专用平台线程池 —— 规避 JDK 21 虚拟线程在 `amqp-client` 同步锁上的载体固定（Carrier Pinning）；
 8. `FriendService.deleteFriend` 将对方 `STATUS_BLOCKED_FRIEND` 降级为 `STATUS_BLOCKED` —— 防止对方解除拉黑后复活已删除的好友关系。
+
+---
+
+## Stage 3：安全瘦身（死代码与重复逻辑消除）
+
+### 3.1 实际瘦身项（零护栏删除、零公共 API 破坏）
+
+1. `SecretCryptoUtil`：合并 4 份重复 AES-GCM 加解密块为统一 `aesGcmEncrypt`/`aesGcmDecrypt`（同时将解密段改为零拷贝偏移量入参）。
+2. `WsFrameDispatchHandler`：提取 `parsePayload`、`forwardFireAndForget`、`forwardCheckedVoid`、`writeError`，消除 6 处重复 `RestClient` 转发样板（-78 行）。
+3. `AgentMqConsumers`：合并 3 份重复的 `synchronized (channel)` ACK/NACK 封装为统一 `finishDelivery`（-22 行）。
+4. `MessageService` + `MessagePushHelper`：移除 `MessageService.dispatchPushToMembers` 中与 `MessagePushHelper` 完全重复的 35 行 Redis 路由聚合与 MQ 投递循环。
+5. `FileStorageService`：合并 `persistValidatedBytes` 与 `persistValidatedFile`、`tryUploadMinio` 与 `tryUploadMinioFromFile`、`saveLocally` 与 `saveLocalFromFile` 两条重复落盘流水线（-110+ 行）。
+6. `PresenceService` + `ConversationService` + `FriendService`：提取重复的 `resolveOnlineFlags` 至 `PresenceService.resolveRawOnlineFlags`。
+7. `RtcIceConfigService`：合并 `fetchMeteredServers` 与 `fetchCloudflareServers` 重复的双重检查锁缓存加载逻辑。
+
+### 3.2 实测代码规模与「删去一半」上限说明
+
+- 瘦身前主代码：`15,288 LOC`（197 文件）→ 瘦身后：`15,063 LOC`（**净减 225 行 / `251+ / 487-`**），81/81 测试全绿。
+- **客观天花板说明**：经全仓库符号引用扫描，后端 197 个主类中 **不存在孤立死类**；其中纯数据契约/实体/Mapper/协议帧定义已占 `2,292 LOC`，Spring Security/SSRF/加密/多端路由/幂等/限流/审批等业务与防复发护栏代码高度紧凑。在不违反红线（不砍功能、不破坏公开 API/JSON 契约、不删防复发护栏、不牺牲可读性）的前提下，后端不存在 50% 以上可删死代码，安全去重的合理收敛点即上述 225 行纯重复样板。

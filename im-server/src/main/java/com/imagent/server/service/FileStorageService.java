@@ -356,16 +356,51 @@ public class FileStorageService {
                                               byte[] headerBytes,
                                               String sha256,
                                               Integer durationSec) throws Exception {
+        return persistValidatedObject(uploaderId, originalName, headerBytes, sha256, fileSize, durationSec, null, null, sourceFile);
+    }
+
+    private FileUploadVO persistValidatedBytes(Long uploaderId,
+                                               String originalName,
+                                               byte[] bytes,
+                                               Integer durationSec,
+                                               String clientContentType) {
         String ext = extractExtension(originalName);
         if (!ALLOWED_EXTENSIONS.contains(ext)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的文件类型（已拦截高危扩展名）: " + (ext.isEmpty() ? "未知" : ext));
         }
-        validateMagicBytes(ext, headerBytes);
+        String sha256;
+        try {
+            validateMagicBytes(ext, bytes);
+            sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            return persistValidatedObject(uploaderId, originalName, bytes, sha256, bytes.length, durationSec, clientContentType, bytes, null);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "读取文件或计算 SHA-256 失败");
+        }
+    }
+
+    private FileUploadVO persistValidatedObject(Long uploaderId,
+                                                String originalName,
+                                                byte[] headerOrFullBytes,
+                                                String sha256,
+                                                long fileSize,
+                                                Integer durationSec,
+                                                String clientContentType,
+                                                byte[] inMemoryBytes,
+                                                Path sourceFile) throws Exception {
+        String ext = extractExtension(originalName);
+        if (!ALLOWED_EXTENSIONS.contains(ext)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的文件类型（已拦截高危扩展名）: " + (ext.isEmpty() ? "未知" : ext));
+        }
+        if (inMemoryBytes == null) {
+            validateMagicBytes(ext, headerOrFullBytes);
+        }
 
         ImFileObject existing = fileObjectMapper.selectOne(new LambdaQueryWrapper<ImFileObject>()
                 .eq(ImFileObject::getSha256, sha256));
         if (existing != null) {
-            log.info("分片上传命中 SHA-256 秒传: sha256={}, fileName={}", sha256, existing.getFileName());
+            log.info("文件上传命中 SHA-256 秒传: sha256={}, fileName={}", sha256, existing.getFileName());
             FileUploadVO vo = toVO(existing, true);
             vo.setFileName(originalName);
             if (vo.getDurationSec() == null && durationSec != null) {
@@ -375,6 +410,9 @@ public class FileStorageService {
         }
 
         String contentType = SAFE_MIME_TYPES.getOrDefault(ext, "application/octet-stream");
+        if (".webm".equals(ext) && clientContentType != null && clientContentType.toLowerCase().startsWith("audio/")) {
+            contentType = "audio/webm";
+        }
         String dateDir = LocalDate.now().format(DATE_FMT);
         String baseUuid = UUID.randomUUID().toString().replace("-", "");
         String objectKey = dateDir + "/" + baseUuid + ext;
@@ -383,9 +421,9 @@ public class FileStorageService {
         String url;
         if ("LOCAL".equalsIgnoreCase(properties.getMode())) {
             storageType = "LOCAL";
-            url = saveLocalFromFile(objectKey, sourceFile);
+            url = storeLocal(objectKey, inMemoryBytes, sourceFile);
         } else {
-            String minioUrl = tryUploadMinioFromFile(objectKey, sourceFile, fileSize, contentType);
+            String minioUrl = tryUploadMinio(objectKey, inMemoryBytes, sourceFile, fileSize, contentType);
             if (minioUrl != null) {
                 storageType = "MINIO";
                 url = minioUrl;
@@ -393,14 +431,15 @@ public class FileStorageService {
                 throw new BizException(ErrorCode.INTERNAL_ERROR, "MinIO 对象存储不可用，请确认服务已启动");
             } else {
                 storageType = "LOCAL";
-                url = saveLocalFromFile(objectKey, sourceFile);
+                url = storeLocal(objectKey, inMemoryBytes, sourceFile);
             }
         }
 
         String thumbnailUrl = null;
         if (fileSize >= THUMB_THRESHOLD_BYTES && fileSize <= MAX_BYTES
                 && (".jpg".equals(ext) || ".jpeg".equals(ext) || ".png".equals(ext))) {
-            thumbnailUrl = tryGenerateThumbnail(ext, Files.readAllBytes(sourceFile), dateDir, baseUuid, storageType);
+            byte[] thumbSrc = inMemoryBytes != null ? inMemoryBytes : Files.readAllBytes(sourceFile);
+            thumbnailUrl = tryGenerateThumbnail(ext, thumbSrc, dateDir, baseUuid, storageType);
         }
 
         ImFileObject entity = new ImFileObject();
@@ -538,89 +577,6 @@ public class FileStorageService {
         return null;
     }
 
-    private FileUploadVO persistValidatedBytes(Long uploaderId,
-                                               String originalName,
-                                               byte[] bytes,
-                                               Integer durationSec,
-                                               String clientContentType) {
-        String ext = extractExtension(originalName);
-        if (!ALLOWED_EXTENSIONS.contains(ext)) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的文件类型（已拦截高危扩展名）: " + (ext.isEmpty() ? "未知" : ext));
-        }
-
-        String sha256;
-        try {
-            validateMagicBytes(ext, bytes);
-            sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (BizException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new BizException(ErrorCode.INTERNAL_ERROR, "读取文件或计算 SHA-256 失败");
-        }
-
-        ImFileObject existing = fileObjectMapper.selectOne(new LambdaQueryWrapper<ImFileObject>()
-                .eq(ImFileObject::getSha256, sha256));
-        if (existing != null) {
-            log.info("文件上传命中 SHA-256 秒传: sha256={}, fileName={}", sha256, existing.getFileName());
-            FileUploadVO vo = toVO(existing, true);
-            vo.setFileName(originalName);
-            if (vo.getDurationSec() == null && durationSec != null) {
-                vo.setDurationSec(durationSec);
-            }
-            return vo;
-        }
-
-        String contentType = SAFE_MIME_TYPES.getOrDefault(ext, "application/octet-stream");
-        if (".webm".equals(ext) && clientContentType != null && clientContentType.toLowerCase().startsWith("audio/")) {
-            contentType = "audio/webm";
-        }
-        String dateDir = LocalDate.now().format(DATE_FMT);
-        String baseUuid = UUID.randomUUID().toString().replace("-", "");
-        String objectKey = dateDir + "/" + baseUuid + ext;
-
-        String storageType;
-        String url;
-        if ("LOCAL".equalsIgnoreCase(properties.getMode())) {
-            storageType = "LOCAL";
-            url = saveLocally(objectKey, bytes);
-        } else {
-            String minioUrl = tryUploadMinio(objectKey, bytes, contentType);
-            if (minioUrl != null) {
-                storageType = "MINIO";
-                url = minioUrl;
-            } else if ("MINIO".equalsIgnoreCase(properties.getMode())) {
-                throw new BizException(ErrorCode.INTERNAL_ERROR, "MinIO 对象存储不可用，请确认服务已启动");
-            } else {
-                storageType = "LOCAL";
-                url = saveLocally(objectKey, bytes);
-            }
-        }
-
-        // 使用成熟库 Thumbnailator 自动为大图生成轻量化 JPEG 缩略图
-        String thumbnailUrl = tryGenerateThumbnail(ext, bytes, dateDir, baseUuid, storageType);
-
-        ImFileObject entity = new ImFileObject();
-        entity.setSha256(sha256);
-        entity.setFileName(originalName);
-        entity.setContentType(contentType);
-        entity.setFileSize((long) bytes.length);
-        entity.setStorageType(storageType);
-        entity.setObjectKey(objectKey);
-        entity.setUrl(url);
-        entity.setThumbnailUrl(thumbnailUrl);
-        entity.setDurationSec(durationSec);
-        entity.setUploaderId(uploaderId);
-
-        try {
-            fileObjectMapper.insert(entity);
-            return toVO(entity, false);
-        } catch (DuplicateKeyException e) {
-            ImFileObject raceExisting = fileObjectMapper.selectOne(new LambdaQueryWrapper<ImFileObject>()
-                    .eq(ImFileObject::getSha256, sha256));
-            return raceExisting != null ? toVO(raceExisting, true) : toVO(entity, false);
-        }
-    }
-
     private String tryGenerateThumbnail(String ext, byte[] bytes, String dateDir, String baseUuid, String storageType) {
         if (bytes.length < THUMB_THRESHOLD_BYTES) {
             return null;
@@ -641,12 +597,12 @@ public class FileStorageService {
             }
             String thumbKey = dateDir + "/thumb_" + baseUuid + ".jpg";
             if ("MINIO".equalsIgnoreCase(storageType)) {
-                String minioThumb = tryUploadMinio(thumbKey, thumbBytes, "image/jpeg");
+                String minioThumb = tryUploadMinio(thumbKey, thumbBytes, null, thumbBytes.length, "image/jpeg");
                 if (minioThumb != null) {
                     return minioThumb;
                 }
             }
-            return saveLocally(thumbKey, thumbBytes);
+            return storeLocal(thumbKey, thumbBytes, null);
         } catch (Exception e) {
             log.debug("跳过生成图片缩略图: ext={}, err={}", ext, e.getMessage());
             return null;
@@ -786,48 +742,36 @@ public class FileStorageService {
         return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<script") || head.startsWith("<svg");
     }
 
-    private String tryUploadMinioFromFile(String objectKey, Path sourceFile, long fileSize, String contentType) {
+    private String tryUploadMinio(String objectKey, byte[] bytes, Path sourceFile, long size, String contentType) {
         try {
             ensureBucketExists();
-            try (InputStream in = Files.newInputStream(sourceFile)) {
+            try (InputStream in = bytes != null ? new ByteArrayInputStream(bytes) : Files.newInputStream(sourceFile)) {
                 minioClient.putObject(PutObjectArgs.builder()
                         .bucket(properties.getMinioBucket())
                         .object(objectKey)
-                        .stream(in, fileSize, -1)
+                        .stream(in, size, -1)
                         .contentType(contentType)
                         .build());
             }
             return resolveMinioAccessUrl(objectKey);
         } catch (Exception e) {
-            log.warn("MinIO 流式上传不可用，自动降级为本地文件存储: {}", e.getMessage());
+            log.warn("MinIO 上传不可用，自动降级为本地文件存储: {}", e.getMessage());
             return null;
         }
     }
 
-    private String saveLocalFromFile(String objectKey, Path sourceFile) {
+    private String storeLocal(String objectKey, byte[] bytes, Path sourceFile) {
         try {
             Path target = Path.of(properties.getLocalDir()).toAbsolutePath().normalize().resolve(objectKey);
             Files.createDirectories(target.getParent());
-            Files.move(sourceFile, target, StandardCopyOption.REPLACE_EXISTING);
+            if (bytes != null) {
+                Files.write(target, bytes);
+            } else {
+                Files.move(sourceFile, target, StandardCopyOption.REPLACE_EXISTING);
+            }
             return "/uploads/" + objectKey;
         } catch (Exception e) {
-            throw new BizException(ErrorCode.INTERNAL_ERROR, "移动本地分片文件失败: " + e.getMessage());
-        }
-    }
-
-    private String tryUploadMinio(String objectKey, byte[] bytes, String contentType) {
-        try {
-            ensureBucketExists();
-            minioClient.putObject(PutObjectArgs.builder()
-                    .bucket(properties.getMinioBucket())
-                    .object(objectKey)
-                    .stream(new ByteArrayInputStream(bytes), bytes.length, -1)
-                    .contentType(contentType)
-                    .build());
-            return resolveMinioAccessUrl(objectKey);
-        } catch (Exception e) {
-            log.warn("MinIO 上传不可用，自动降级为本地文件存储: {}", e.getMessage());
-            return null;
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "写入本地文件失败: " + e.getMessage());
         }
     }
 
@@ -872,17 +816,6 @@ public class FileStorageService {
             }
         }
         bucketReady.set(true);
-    }
-
-    private String saveLocally(String objectKey, byte[] bytes) {
-        try {
-            Path target = Path.of(properties.getLocalDir()).toAbsolutePath().normalize().resolve(objectKey);
-            Files.createDirectories(target.getParent());
-            Files.write(target, bytes);
-            return "/uploads/" + objectKey;
-        } catch (Exception e) {
-            throw new BizException(ErrorCode.INTERNAL_ERROR, "写入本地文件失败: " + e.getMessage());
-        }
     }
 
     private String sanitizeFileName(String raw) {

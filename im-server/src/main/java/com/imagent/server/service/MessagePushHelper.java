@@ -54,26 +54,36 @@ public class MessagePushHelper {
     }
 
     public void pushSync(List<Long> memberIds, WsPacket<?> packet) {
+        pushSyncAndCollectOffline(memberIds, packet, null);
+    }
+
+    /**
+     * 同步将消息路由投递给所有在线成员所在网关节点，并返回离线成员列表（供 WebPush 离线推送复用，消除重复路由代码）
+     */
+    public List<Long> pushSyncAndCollectOffline(List<Long> memberIds, WsPacket<?> packet, Long excludeOfflineUserId) {
         if (memberIds == null || memberIds.isEmpty()) {
-            return;
+            return List.of();
         }
         List<String> routeKeys = memberIds.stream().map(RedisKeys::userRoute).toList();
         List<String> nodeEntries = redisTemplate.opsForValue().multiGet(routeKeys);
         if (nodeEntries == null) {
-            return;
+            return List.of();
         }
 
         Map<String, Set<Long>> nodeToUsers = new HashMap<>();
+        List<Long> offlineUsers = new ArrayList<>();
         for (int i = 0; i < memberIds.size(); i++) {
-            String rawNodes = nodeEntries.get(i);
-            if (rawNodes == null || rawNodes.isBlank()) {
-                continue;
-            }
-            for (String part : rawNodes.split(",")) {
-                String nodeId = part.trim();
-                if (!nodeId.isEmpty()) {
-                    nodeToUsers.computeIfAbsent(nodeId, k -> new LinkedHashSet<>()).add(memberIds.get(i));
+            Long uid = memberIds.get(i);
+            String rawNodes = i < nodeEntries.size() ? nodeEntries.get(i) : null;
+            if (rawNodes != null && !rawNodes.isBlank()) {
+                for (String part : rawNodes.split(",")) {
+                    String nodeId = part.trim();
+                    if (!nodeId.isEmpty()) {
+                        nodeToUsers.computeIfAbsent(nodeId, k -> new LinkedHashSet<>()).add(uid);
+                    }
                 }
+            } else if (excludeOfflineUserId == null || !excludeOfflineUserId.equals(uid)) {
+                offlineUsers.add(uid);
             }
         }
 
@@ -85,6 +95,7 @@ public class MessagePushHelper {
                     .build();
             rabbitTemplate.convertAndSend(MqConstants.PUSH_EXCHANGE, nodeId, event);
         });
+        return offlineUsers;
     }
 
     /**

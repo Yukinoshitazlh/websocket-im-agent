@@ -91,10 +91,10 @@ public class AgentMqConsumers {
             workerExecutor.execute(() -> {
                 try {
                     task.run();
-                    safeAck(channel, deliveryTag);
+                    finishDelivery(channel, deliveryTag, true, false);
                 } catch (Throwable t) {
                     log.error("Agent 任务处理发生未捕获异常，拒绝入死信队列: {}", label, t);
-                    safeNackToDlq(channel, deliveryTag);
+                    finishDelivery(channel, deliveryTag, false, false);
                 } finally {
                     concurrencyLimit.release();
                 }
@@ -104,58 +104,36 @@ public class AgentMqConsumers {
             if (acquired) {
                 concurrencyLimit.release();
             }
-            safeNackRequeue(channel, deliveryTag);
+            finishDelivery(channel, deliveryTag, false, true);
         } catch (Exception e) {
             if (acquired) {
                 concurrencyLimit.release();
             }
             log.error("提交 Agent 任务到虚拟线程池失败: {}", label, e);
-            safeNackRequeue(channel, deliveryTag);
+            finishDelivery(channel, deliveryTag, false, true);
         }
     }
 
     private void safeAck(Channel channel, long deliveryTag) {
-        if (channel == null) {
-            return;
-        }
-        try {
-            synchronized (channel) {
-                if (channel.isOpen()) {
-                    channel.basicAck(deliveryTag, false);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("MQ basicAck 异常（通道可能已关闭）: tag={}, err={}", deliveryTag, e.getMessage());
-        }
+        finishDelivery(channel, deliveryTag, true, false);
     }
 
-    private void safeNackToDlq(Channel channel, long deliveryTag) {
+    private void finishDelivery(Channel channel, long deliveryTag, boolean ack, boolean requeue) {
         if (channel == null) {
             return;
         }
         try {
             synchronized (channel) {
                 if (channel.isOpen()) {
-                    channel.basicNack(deliveryTag, false, false);
+                    if (ack) {
+                        channel.basicAck(deliveryTag, false);
+                    } else {
+                        channel.basicNack(deliveryTag, false, requeue);
+                    }
                 }
             }
         } catch (Exception e) {
-            log.debug("MQ basicNack(DLQ) 异常: tag={}, err={}", deliveryTag, e.getMessage());
-        }
-    }
-
-    private void safeNackRequeue(Channel channel, long deliveryTag) {
-        if (channel == null) {
-            return;
-        }
-        try {
-            synchronized (channel) {
-                if (channel.isOpen()) {
-                    channel.basicNack(deliveryTag, false, true);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("MQ basicNack(requeue) 异常: tag={}, err={}", deliveryTag, e.getMessage());
+            log.debug("MQ {} 异常（通道可能已关闭）: tag={}, err={}", ack ? "basicAck" : "basicNack", deliveryTag, e.getMessage());
         }
     }
 

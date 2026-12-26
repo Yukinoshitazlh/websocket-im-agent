@@ -23,7 +23,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * WebRTC ICE（STUN / TURN）动态配置聚合与临时凭证签发服务：
@@ -43,8 +45,8 @@ public class RtcIceConfigService {
     private final ReentrantLock meteredLock = new ReentrantLock();
     private final ReentrantLock cloudflareLock = new ReentrantLock();
 
-    private volatile CachedServers meteredCache;
-    private volatile CachedServers cloudflareCache;
+    private final AtomicReference<CachedServers> meteredCache = new AtomicReference<>();
+    private final AtomicReference<CachedServers> cloudflareCache = new AtomicReference<>();
 
     private record CachedServers(List<IceServerItem> items, long expireAtMs) {
         boolean isValid(long nowMs) {
@@ -155,79 +157,57 @@ public class RtcIceConfigService {
     }
 
     private List<IceServerItem> fetchMeteredServers(String endpoint) {
-        long now = System.currentTimeMillis();
-        CachedServers cached = meteredCache;
-        if (cached != null && cached.isValid(now)) {
-            return cached.items();
-        }
-        meteredLock.lock();
-        try {
-            now = System.currentTimeMillis();
-            cached = meteredCache;
-            if (cached != null && cached.isValid(now)) {
-                return cached.items();
-            }
-            HttpRequest req = HttpRequest.newBuilder(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(4))
-                    .GET()
-                    .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                List<IceServerItem> parsed = parseIceServersJson(resp.body());
-                if (!parsed.isEmpty()) {
-                    long cacheMs = Math.max(60, properties.getRemoteCacheSeconds()) * 1000L;
-                    meteredCache = new CachedServers(parsed, now + cacheMs);
-                    return parsed;
-                }
-            } else {
-                log.warn("拉取 Metered TURN 凭证失败: status={}", resp.statusCode());
-            }
-        } catch (Exception e) {
-            log.warn("拉取 Metered TURN 凭证异常（已降级使用 STUN）: {}", e.getMessage());
-        } finally {
-            meteredLock.unlock();
-        }
-        return cached != null && cached.isUsableFallback(System.currentTimeMillis()) ? cached.items() : List.of();
+        long cacheMs = Math.max(60, properties.getRemoteCacheSeconds()) * 1000L;
+        return fetchRemoteCached(meteredLock, meteredCache, "Metered", cacheMs, () ->
+                HttpRequest.newBuilder(URI.create(endpoint)).timeout(Duration.ofSeconds(4)).GET().build());
     }
 
     private List<IceServerItem> fetchCloudflareServers() {
+        int ttl = Math.max(300, Math.min(properties.getCloudflareTtlSeconds(), 86400));
+        long cacheMs = Math.max(60, Math.min(properties.getRemoteCacheSeconds(), ttl / 2)) * 1000L;
+        String url = "https://rtc.live.cloudflare.com/v1/turn/keys/"
+                + properties.getCloudflareTurnKeyId().trim()
+                + "/credentials/generate-ice-servers";
+        return fetchRemoteCached(cloudflareLock, cloudflareCache, "Cloudflare Calls", cacheMs, () ->
+                HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(4))
+                        .header("Authorization", "Bearer " + properties.getCloudflareTurnApiToken().trim())
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"ttl\":" + ttl + "}", StandardCharsets.UTF_8))
+                        .build());
+    }
+
+    private List<IceServerItem> fetchRemoteCached(ReentrantLock lock,
+                                                  AtomicReference<CachedServers> cacheRef,
+                                                  String label,
+                                                  long cacheMs,
+                                                  Supplier<HttpRequest> requestSupplier) {
         long now = System.currentTimeMillis();
-        CachedServers cached = cloudflareCache;
+        CachedServers cached = cacheRef.get();
         if (cached != null && cached.isValid(now)) {
             return cached.items();
         }
-        cloudflareLock.lock();
+        lock.lock();
         try {
             now = System.currentTimeMillis();
-            cached = cloudflareCache;
+            cached = cacheRef.get();
             if (cached != null && cached.isValid(now)) {
                 return cached.items();
             }
-            int ttl = Math.max(300, Math.min(properties.getCloudflareTtlSeconds(), 86400));
-            String url = "https://rtc.live.cloudflare.com/v1/turn/keys/"
-                    + properties.getCloudflareTurnKeyId().trim()
-                    + "/credentials/generate-ice-servers";
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(4))
-                    .header("Authorization", "Bearer " + properties.getCloudflareTurnApiToken().trim())
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString("{\"ttl\":" + ttl + "}", StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> resp = httpClient.send(requestSupplier.get(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
                 List<IceServerItem> parsed = parseIceServersJson(resp.body());
                 if (!parsed.isEmpty()) {
-                    long cacheSec = Math.max(60, Math.min(properties.getRemoteCacheSeconds(), ttl / 2));
-                    cloudflareCache = new CachedServers(parsed, now + cacheSec * 1000L);
+                    cacheRef.set(new CachedServers(parsed, now + cacheMs));
                     return parsed;
                 }
             } else {
-                log.warn("拉取 Cloudflare Calls TURN 凭证失败: status={}", resp.statusCode());
+                log.warn("拉取 {} TURN 凭证失败: status={}", label, resp.statusCode());
             }
         } catch (Exception e) {
-            log.warn("拉取 Cloudflare Calls TURN 凭证异常（已降级使用 STUN）: {}", e.getMessage());
+            log.warn("拉取 {} TURN 凭证异常（已降级使用 STUN）: {}", label, e.getMessage());
         } finally {
-            cloudflareLock.unlock();
+            lock.unlock();
         }
         return cached != null && cached.isUsableFallback(System.currentTimeMillis()) ? cached.items() : List.of();
     }

@@ -5,11 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.imagent.common.constant.MqConstants;
 import com.imagent.common.constant.RedisKeys;
 import com.imagent.common.model.BizException;
 import com.imagent.common.model.ErrorCode;
-import com.imagent.common.mq.GatewayPushEvent;
 import com.imagent.common.protocol.WsPacket;
 import com.imagent.common.protocol.WsPacketType;
 import com.imagent.common.protocol.payload.ChatPushPayload;
@@ -88,6 +86,7 @@ public class MessageService {
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final Executor pushDispatchExecutor;
+    private MessagePushHelper messagePushHelper;
     private MessageCryptoService messageCryptoService;
     private FileSignService fileSignService;
     private FileStorageService fileStorageService;
@@ -127,6 +126,14 @@ public class MessageService {
         this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
         this.pushDispatchExecutor = pushDispatchExecutor;
+        this.messagePushHelper = new MessagePushHelper(redisTemplate, rabbitTemplate, pushDispatchExecutor);
+    }
+
+    @Autowired(required = false)
+    public void setMessagePushHelper(MessagePushHelper messagePushHelper) {
+        if (messagePushHelper != null) {
+            this.messagePushHelper = messagePushHelper;
+        }
     }
 
     @Autowired(required = false)
@@ -1243,41 +1250,10 @@ public class MessageService {
                                        String pushBody,
                                        Long convId,
                                        Long excludePushUserId) {
-        if (memberIds.isEmpty()) {
+        if (memberIds == null || memberIds.isEmpty()) {
             return;
         }
-        List<String> routeKeys = memberIds.stream().map(RedisKeys::userRoute).toList();
-        List<String> nodeEntries = redisTemplate.opsForValue().multiGet(routeKeys);
-        if (nodeEntries == null) {
-            return;
-        }
-
-        Map<String, Set<Long>> nodeToUsers = new HashMap<>();
-        List<Long> offlineUsers = new ArrayList<>();
-        for (int i = 0; i < memberIds.size(); i++) {
-            Long uid = memberIds.get(i);
-            String rawNodes = i < nodeEntries.size() ? nodeEntries.get(i) : null;
-            if (rawNodes != null && !rawNodes.isBlank()) {
-                for (String part : rawNodes.split(",")) {
-                    String nodeId = part.trim();
-                    if (!nodeId.isEmpty()) {
-                        nodeToUsers.computeIfAbsent(nodeId, k -> new java.util.LinkedHashSet<>()).add(uid);
-                    }
-                }
-            } else if (excludePushUserId == null || !excludePushUserId.equals(uid)) {
-                offlineUsers.add(uid);
-            }
-        }
-
-        nodeToUsers.forEach((nodeId, userSet) -> {
-            GatewayPushEvent event = GatewayPushEvent.builder()
-                    .targetNodeId(nodeId)
-                    .targetUserIds(new ArrayList<>(userSet))
-                    .packet(packet)
-                    .build();
-            rabbitTemplate.convertAndSend(MqConstants.PUSH_EXCHANGE, nodeId, event);
-        });
-
+        List<Long> offlineUsers = messagePushHelper.pushSyncAndCollectOffline(memberIds, packet, excludePushUserId);
         if (webPushService != null && pushTitle != null && !offlineUsers.isEmpty()) {
             webPushService.sendPushToOfflineUsersAsync(
                     offlineUsers, pushTitle, pushBody, convId == null ? "" : String.valueOf(convId));

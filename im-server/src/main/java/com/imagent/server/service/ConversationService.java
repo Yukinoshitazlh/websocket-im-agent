@@ -157,7 +157,7 @@ public class ConversationService {
         List<Long> peerIds = directPeerMap.values().stream().map(ImUser::getId).distinct().toList();
         Map<Long, Boolean> peerOnlineMap = presenceService != null
                 ? presenceService.resolveVisibleOnlineMap(userId, peerIds)
-                : resolveOnlineFlags(peerIds);
+                : PresenceService.resolveRawOnlineFlags(redisTemplate, peerIds);
 
         Map<Long, ImConversationMember> memberMap = memberships.stream()
                 .collect(Collectors.toMap(ImConversationMember::getConversationId, m -> m, (a, b) -> a));
@@ -511,7 +511,7 @@ public class ConversationService {
                 .collect(Collectors.toMap(ImUser::getId, u -> u, (a, b) -> a));
         Map<Long, Boolean> onlineMap = presenceService != null
                 ? presenceService.resolveVisibleOnlineMap(userId, userIds)
-                : resolveOnlineFlags(userIds);
+                : PresenceService.resolveRawOnlineFlags(redisTemplate, userIds);
         Map<Long, Long> redisReadMap = unreadService.getConversationReadWatermarks(convId);
 
         List<ConversationMemberVO> result = new ArrayList<>(rows.size());
@@ -932,20 +932,6 @@ public class ConversationService {
             }
         }
         return result;
-    }
-
-    private Map<Long, Boolean> resolveOnlineFlags(List<Long> userIds) {
-        if (userIds.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        List<String> keys = userIds.stream().map(RedisKeys::userRoute).toList();
-        List<String> values = redisTemplate.opsForValue().multiGet(keys);
-        Map<Long, Boolean> map = new HashMap<>(userIds.size());
-        for (int i = 0; i < userIds.size(); i++) {
-            String route = (values != null && i < values.size()) ? values.get(i) : null;
-            map.put(userIds.get(i), route != null && !route.isBlank());
-        }
-        return map;
     }
 
     private void addMember(Long convId, Long userId, int role) {

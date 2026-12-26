@@ -83,7 +83,7 @@ public class FriendService {
                 .collect(Collectors.toMap(ImUser::getId, u -> u, (a, b) -> a));
         Map<Long, Boolean> onlineMap = presenceService != null
                 ? presenceService.resolveVisibleOnlineMap(userId, friendIds)
-                : resolveOnlineFlags(friendIds);
+                : PresenceService.resolveRawOnlineFlags(redisTemplate, friendIds);
         // 若对方已拉黑我，隐去对方的在线绿点避免泄露在线状态
         Set<Long> blockedBySet = friendshipMapper.selectList(
                         new LambdaQueryWrapper<ImFriendship>()
@@ -580,22 +580,6 @@ public class FriendService {
                 // 通知失败不影响主流程
             }
         });
-    }
-
-    private Map<Long, Boolean> resolveOnlineFlags(List<Long> userIds) {
-        if (userIds.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        List<String> keys = userIds.stream().map(RedisKeys::userRoute).toList();
-        List<String> values = redisTemplate.opsForValue().multiGet(keys);
-        Map<Long, Boolean> map = new HashMap<>();
-        if (values != null) {
-            for (int i = 0; i < userIds.size(); i++) {
-                String route = values.get(i);
-                map.put(userIds.get(i), route != null && !route.isBlank());
-            }
-        }
-        return map;
     }
 
     private boolean containsIgnoreCase(String value, String kwLower) {
