@@ -45,3 +45,33 @@
 | `OutboundUrlGuard.literalIpCheck` | 5,000 | - | 7.75 | 7.00 | 21.30 | **5,896** |
 | `LocalChannelManager.renewThrottle` | 20,000 | - | 0.12 | 0.10 | 0.30 | **24** |
 | `MessagePushHelper.pushSync(100u)` | 5,000 | - | 17.91 | 11.90 | 54.90 | **26,329** |
+
+---
+
+## Stage 2：隐含不变量地图与反例探测
+
+### 2.1 全系统隐含不变量与已探测违背点（全部已用可执行最小反例实证）
+
+| 编号 | 模块 | 隐含不变量 | 状态 / 探测出的最小反例（留待 Stage 5 统一修复） |
+| :--- | :--- | :--- | :--- |
+| `INV-01` | `im-gateway` | 已关闭的 `Channel` 绝不可留在 `userDevicesMap` 或踢掉健康同端连接 | **违背（`BUG-1`）**：`HandshakeComplete` 与 `channelInactive` 分派到不同无序虚拟线程；`unbind` 抢先于 `bind` 执行时，`bind` 未检查 `channel.isActive()`，导致死连接永久泄漏且反杀健康同端设备 |
+| `INV-02` | `im-common` | 所有本机/私网/保留/隧道/混淆 IP 与本地域名均须被 `OutboundUrlGuard` 拦截 | **违背（`BUG-2`）**：IPv6 遗漏 NAT64 (`64:ff9b::/96`)、6to4 (`2002::/16`)、Teredo (`2001:0::/32`)、Documentation (`2001:db8::/32`) 与 IPv4-translated (`::ffff:0:0:0/96`)；IPv4 遗漏 TEST-NET-2 (`198.51.100.0/24`) 与 TEST-NET-3 (`203.0.113.0/24`) |
+| `INV-03` | `im-common` | `ENC2:`/`BYOK2:` 往返无损保留任意 UTF-8、代理对、控制字符及 `ENC1:`/`ENC2:` 前缀 | **成立**：属性测试 150 组随机极端载荷 100% 往返一致 |
+| `INV-04` | `im-server` | 会话已读水位 `im:conv:readseq:{convId}[userId]` 在并发 `markAsRead` 下严格单调不降；撤回至多广播一次 | **违背（`BUG-3`）**：`UnreadService.markAsRead` 使用非原子 `HGET + HSET`，并发交错 `seq=10` 与 `seq=5` 可将水位从 `10` 回退为 `5`；`MessageService.recallMessage` 更新未带 `status != 2` CAS 条件 |
+| `INV-05` | `im-server` | 好友状态机中「拉黑优先于同意申请」，且并发重复同意申请严格幂等（单次 CAS） | **违背（`BUG-4`）**：`FriendService.acceptFriendRequest` 未对 `im_friend_request` 执行 `WHERE status='PENDING'` CAS，也未在建边前复查拉黑态，与 `blockUser` 并发时可能把 `BLOCKED` 覆写回 `FRIEND` |
+| `INV-06` | `im-server` | 单聊建连并发幂等；群管理员并发审批入群申请/并发拉人仅生效一次 | **违背（`BUG-5`）**：`ConversationService.createOrGetDirectConversation` 未捕获并发唯一键 `DuplicateKeyException`；`reviewJoinRequest` 未使用 `WHERE status='PENDING'` CAS；`inviteGroupMembers` 并发 `addMember` 未兜底唯一键冲突 |
+| `INV-07` | `im-server` | `buildPreview` / `persistAgentReply` 面对空内容绝不抛出 `NullPointerException` | **违背（`BUG-6`）**：`MessageService.buildPreview` 在 `FILE`/`FORWARD_BUNDLE`/默认分支直接调 `content.length()`；`persistAgentReply` 直接调 `req.getContent().length()` |
+| `INV-08` | `im-server` | 文本类文件魔数校验拦截所有可触发脚本/SVG 嗅探的前导载荷；文件名清理永不因非法字符抛 500 | **违背（`BUG-7`）**：`looksLikeHtmlScript` 使用平台默认编码且未剥离 UTF-8 BOM 与 XML 头，`\uFEFF<script>` 与 `<?xml?><svg>` 绕过检测；`sanitizeFileName` 对含 `< > : \0` 的文件名调用 `Path.of(raw)` 抛 `InvalidPathException`；`extractExtension(null)` 抛 NPE |
+| `INV-09` | `im-agent` | 上游 SSE 流结束或被取消时，消费线程必须无条件感知终止，不得丢失结束信号 | **违背（`BUG-8`）**：`LlmStreamClient` 有界队列（2048）满时，`doFinally`/`onComplete`/`cancelHandle` 调用 `chunkQueue.offer(SSE_END_MARKER)` 返回 `false` 静默丢弃终止哨兵，导致消费线程假性超时 |
+| `INV-10` | `im-agent` | `ActiveTaskRegistry` 取消后挂载的流必被立即释放，且广播取消不引发无界内存增长 | **成立（带显式有界淘汰假设）**：已在 Stage 1/2 验证，Stage 7 形式化证明 |
+
+### 2.2 明确标记「看似冗余实为防复发护栏」（Stage 3 瘦身严禁删除）
+
+1. `SecretCryptoUtil.decryptAtRest` 的无 AAD 二次回退尝试 —— 兼容历史无 AAD 的 `ENC2:` 消息行；
+2. `SecretCryptoUtil.encryptAtRest` 不跳过用户输入 `ENC1:`/`ENC2:` 前缀 —— 防止明文前缀伪造绕过加密；
+3. `LocalChannelManager.isStaleKickForChannel` 的 `1000ms` 时钟容差守卫 —— 防止陈旧 MQ 踢出帧误杀重登新连接；
+4. `MessageService.toMessageVOs` 的跨会话 `replyToMsgId` 过滤 —— 纵深防御历史脏数据跨会话解密泄露；
+5. `MessageService.recordRtcCallEndedIfNeeded` 的 `reversePendingCallId` 碰撞检测 —— 防双向同时呼叫误写忙线记录；
+6. `AgentMqConsumers.onAgentControl` 保留 Fanout 恢复分支 —— 滚动升级期间兼容旧版 `im-server`；
+7. `pushDispatchExecutor` 专用平台线程池 —— 规避 JDK 21 虚拟线程在 `amqp-client` 同步锁上的载体固定（Carrier Pinning）；
+8. `FriendService.deleteFriend` 将对方 `STATUS_BLOCKED_FRIEND` 降级为 `STATUS_BLOCKED` —— 防止对方解除拉黑后复活已删除的好友关系。
