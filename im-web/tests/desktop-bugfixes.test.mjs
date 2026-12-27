@@ -657,3 +657,27 @@ test('Bug #12: Multi-monitor popout coordinates allow negative bounds and E2EE k
     });
   }
 });
+
+test('Bug #13: No modal mixes Top-Layer GlassDialog with AlertDialog requestConfirm (prevents total-app freeze)', () => {
+  const componentsDir = path.join(repoRoot, 'im-web/src/components');
+  const tsxFiles = fs.readdirSync(componentsDir).filter((f) => f.endsWith('.tsx'));
+
+  for (const file of tsxFiles) {
+    const src = fs.readFileSync(path.join(componentsDir, file), 'utf8');
+    const usesGlassDialog = /<\s*GlassDialog\b/.test(src);
+    const usesRequestConfirm = /\brequestConfirm\s*\(/.test(src);
+    assert.equal(
+      usesGlassDialog && usesRequestConfirm,
+      false,
+      `${file} must not combine Top-Layer <GlassDialog> (showModal) with Radix AlertDialog requestConfirm()`
+    );
+  }
+
+  const devicesModal = readRepoFile('im-web/src/components/DevicesModal.tsx');
+  assert.ok(!devicesModal.includes('GlassDialog'), 'DevicesModal must not use native Top-Layer GlassDialog');
+  assert.ok(!devicesModal.includes('requestConfirm'), 'DevicesModal must use inline two-step confirm instead of nested AlertDialog');
+  assert.ok(devicesModal.includes("from '@/components/ui/dialog'"), 'DevicesModal must use Radix Dialog');
+  assert.ok(devicesModal.includes('confirmingId'), 'DevicesModal must support inline per-device confirmation');
+  assert.ok(devicesModal.includes('confirmingAll'), 'DevicesModal must support inline kick-all confirmation');
+  assert.ok(devicesModal.includes('onEscapeKeyDown'), 'DevicesModal must handle Esc for layered cancel/back/close');
+});
