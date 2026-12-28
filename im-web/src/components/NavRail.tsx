@@ -205,14 +205,9 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
   const availableUpdate = useDesktopUpdateStore((s) => s.availableUpdate);
   const checkingUpdate = useDesktopUpdateStore((s) => s.checking);
   const checkDesktopUpdateNow = useDesktopUpdateStore((s) => s.checkUpdate);
-  const openDesktopUpdateModal = useDesktopUpdateStore((s) => s.openModal);
 
   const handleCheckUpdate = async () => {
-    if (availableUpdate?.available) {
-      openDesktopUpdateModal();
-      return;
-    }
-    await checkDesktopUpdateNow({ silent: false });
+    await checkDesktopUpdateNow({ silent: false, manual: true, force: true });
   };
 
   const handleExportLogs = async () => {
@@ -525,7 +520,7 @@ export function NavRail({ onOpenDevicesModal }: NavRailProps) {
       role="navigation"
       aria-label="主导航"
     >
-      <div className="nav-rail-inner">
+      <div className="nav-rail-inner" data-tauri-drag-region>
         {/* 顶部脉信品牌标识（替代原顶部标题栏，支持桌面拖拽窗口；悬停在右侧弹出冰川玻璃版本胶囊并触发单次心电脉动） */}
         <div
           className="nav-brand-badge"

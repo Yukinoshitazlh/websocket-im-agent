@@ -137,18 +137,42 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
     }
   };
 
+  const resolveSeekDuration = (audio: HTMLAudioElement): number => {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      return audio.duration;
+    }
+    if (Number.isFinite(effectiveDuration) && effectiveDuration > 0) {
+      return effectiveDuration;
+    }
+    return 0;
+  };
+
+  const applySeekToAudio = (audio: HTMLAudioElement, ratio: number): boolean => {
+    const dur = resolveSeekDuration(audio);
+    if (audio.readyState < 1 || dur <= 0) {
+      return false;
+    }
+    const targetSec = Math.max(0, Math.min(dur, ratio * dur));
+    try {
+      audio.currentTime = targetSec;
+      setCurrentTime(targetSec);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const seekToRatio = (ratio: number) => {
     const audio = audioRef.current;
     if (!audio || !src) return;
     const clamped = Math.max(0, Math.min(1, ratio));
     ensureAudioSource(audio);
-    if (audio.readyState < 1 || !Number.isFinite(audio.duration) || audio.duration <= 0) {
-      // 元数据尚未就绪时暂存目标比例，loadedmetadata 后再精确跳转，避免被浏览器归零
+    if (!applySeekToAudio(audio, clamped)) {
+      // 元数据尚未就绪时暂存目标比例，loadedmetadata / canplay 后再按实际时长或 durationSec 精确跳转
       pendingSeekRatioRef.current = clamped;
       setCurrentTime(clamped * effectiveDuration);
     } else {
-      audio.currentTime = clamped * audio.duration;
-      setCurrentTime(audio.currentTime);
+      pendingSeekRatioRef.current = null;
     }
     if (audio.paused) {
       window.dispatchEvent(new CustomEvent(VOICE_PLAY_EVENT, { detail: { id: instanceId } }));
@@ -190,17 +214,39 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
         ref={audioRef}
         preload="none"
         onLoadedMetadata={(e) => {
-          const dur = e.currentTarget.duration;
+          const audio = e.currentTarget;
+          const dur = audio.duration;
           if (Number.isFinite(dur) && dur > 0) {
             setTotalDuration(dur);
-            if (pendingSeekRatioRef.current !== null) {
-              e.currentTarget.currentTime = pendingSeekRatioRef.current * dur;
-              setCurrentTime(e.currentTarget.currentTime);
+          }
+          if (pendingSeekRatioRef.current !== null) {
+            const ratio = pendingSeekRatioRef.current;
+            if (applySeekToAudio(audio, ratio)) {
               pendingSeekRatioRef.current = null;
             }
           }
         }}
+        onCanPlay={(e) => {
+          const audio = e.currentTarget;
+          const dur = audio.duration;
+          if (Number.isFinite(dur) && dur > 0 && totalDuration <= 0) {
+            setTotalDuration(dur);
+          }
+          if (pendingSeekRatioRef.current !== null) {
+            const ratio = pendingSeekRatioRef.current;
+            if (applySeekToAudio(audio, ratio)) {
+              pendingSeekRatioRef.current = null;
+            }
+          }
+        }}
+        onDurationChange={(e) => {
+          const dur = e.currentTarget.duration;
+          if (Number.isFinite(dur) && dur > 0) {
+            setTotalDuration(dur);
+          }
+        }}
         onTimeUpdate={(e) => {
+          if (pendingSeekRatioRef.current !== null) return;
           setCurrentTime(e.currentTarget.currentTime);
         }}
         onPlay={() => {
@@ -211,10 +257,12 @@ export const VoiceMessageBubble = memo(function VoiceMessageBubble({
           setPlaying(false);
         }}
         onEnded={() => {
+          pendingSeekRatioRef.current = null;
           setPlaying(false);
           setCurrentTime(0);
         }}
         onError={() => {
+          pendingSeekRatioRef.current = null;
           setPlaying(false);
           setLoading(false);
         }}

@@ -10,6 +10,8 @@ import {
 const IS_MAC =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
+const SUPPORTS_POPOVER =
+  typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
 
 function isInputOrTextarea(el: EditableElement | null): el is HTMLInputElement | HTMLTextAreaElement {
   if (!el) return false;
@@ -101,7 +103,7 @@ function dispatchClipboardImagesIfAny(target: EditableElement, files: File[]): b
       cancelable: true
     });
     target.dispatchEvent(evt);
-    return true;
+    return evt.defaultPrevented;
   } catch {
     return false;
   }
@@ -129,8 +131,20 @@ export function GlobalTextContextMenu() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!menu || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
+    const el = menuRef.current;
+    if (!menu || !el) return;
+
+    if (SUPPORTS_POPOVER && typeof el.showPopover === 'function') {
+      try {
+        if (!el.matches(':popover-open')) {
+          el.showPopover();
+        }
+      } catch {
+        // Fallback cleanly to fixed z-index layering when Popover API rejects promotion
+      }
+    }
+
+    const rect = el.getBoundingClientRect();
     const margin = 10;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -148,6 +162,18 @@ export function GlobalTextContextMenu() {
     top = Math.max(margin, Math.min(top, vh - rect.height - margin));
 
     setCoords({ left, top });
+
+    return () => {
+      if (SUPPORTS_POPOVER && typeof el.hidePopover === 'function') {
+        try {
+          if (el.matches(':popover-open')) {
+            el.hidePopover();
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [menu]);
 
   useEffect(() => {
@@ -288,6 +314,7 @@ export function GlobalTextContextMenu() {
   return (
     <div
       ref={menuRef}
+      popover={SUPPORTS_POPOVER ? 'manual' : undefined}
       role="menu"
       aria-label={menu.mode === 'editable' ? '文本编辑菜单' : '选中文本菜单'}
       className="global-text-ctx-menu"

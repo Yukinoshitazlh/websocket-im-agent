@@ -109,12 +109,20 @@ export function PopoutChatPane({
   const atBottomRef = useRef(true);
   const hydratedRef = useRef(false);
   const prevLenRef = useRef(0);
+  const prevLastMsgKeyRef = useRef('');
   const dragDepthRef = useRef(0);
   const lastAckedSeqRef = useRef(0);
+
+  const lastMsgKey = useMemo(() => {
+    if (messages.length === 0) return '';
+    const last = messages[messages.length - 1];
+    return last.clientMsgId || last.id || String(last.seq || messages.length);
+  }, [messages]);
 
   useEffect(() => {
     hydratedRef.current = false;
     prevLenRef.current = 0;
+    prevLastMsgKeyRef.current = '';
     lastAckedSeqRef.current = 0;
     void loadPopoutThread(convId);
   }, [convId, loadPopoutThread]);
@@ -186,22 +194,25 @@ export function PopoutChatPane({
     };
   }, []);
 
-  // Pre-paint scroll-to-bottom on first hydrate & when new messages arrive while pinned to bottom
+  // Pre-paint scroll-to-bottom on first hydrate, reconnect sync, & when new messages arrive while pinned to bottom
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     if (!hydratedRef.current && messages.length > 0) {
       hydratedRef.current = true;
       prevLenRef.current = messages.length;
+      prevLastMsgKeyRef.current = lastMsgKey;
       el.scrollTop = el.scrollHeight;
       atBottomRef.current = true;
       return;
     }
-    if (messages.length > prevLenRef.current && atBottomRef.current) {
+    const tailChanged = Boolean(lastMsgKey && lastMsgKey !== prevLastMsgKeyRef.current);
+    if ((messages.length > prevLenRef.current || tailChanged) && atBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
     prevLenRef.current = messages.length;
-  }, [messages.length]);
+    prevLastMsgKeyRef.current = lastMsgKey;
+  }, [messages.length, lastMsgKey]);
 
   // Auto-size textarea
   useLayoutEffect(() => {
@@ -414,15 +425,22 @@ export function PopoutChatPane({
       {/* 顶部栏：左侧头像 + 名称 + 状态；右侧图钉置顶 + 通话 + 窗控并排 */}
       <header
         className="popout-header"
-        data-tauri-drag-region={mode === 'desktop' ? true : undefined}
-        onPointerDown={(e) => {
+        onMouseDown={(e) => {
+          if (mode !== 'desktop') return;
+          if (e.button !== 0 || e.detail !== 1) return;
           const target = e.target as HTMLElement | null;
-          if (target?.closest('button, input, a')) return;
+          if (target?.closest('button, input, a, select, [role="button"]')) return;
+          onHeaderPointerDown?.(e as unknown as ReactPointerEvent<HTMLElement>);
+        }}
+        onPointerDown={(e) => {
+          if (mode === 'desktop' || e.button !== 0) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, input, a, select, [role="button"]')) return;
           onHeaderPointerDown?.(e);
         }}
         onDoubleClick={(e) => {
           const target = e.target as HTMLElement | null;
-          if (target?.closest('button')) return;
+          if (target?.closest('button, input, a, select, [role="button"]')) return;
           onToggleMaximize?.();
         }}
       >

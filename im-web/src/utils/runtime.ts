@@ -406,13 +406,73 @@ export function resolveDefaultWsUrl(): string {
   return 'ws://127.0.0.1:9001/ws';
 }
 
+export function isDesktopChildWindow(): boolean {
+  if (!isTauriRuntime() || typeof window === 'undefined') return false;
+  if (Boolean(getPopoutConversationIdFromUrl()) || isRtcWindowFromUrl()) {
+    return true;
+  }
+  const internals = window.__TAURI_INTERNALS__ as
+    | { metadata?: { currentWindow?: { label?: string } } }
+    | undefined;
+  const label = internals?.metadata?.currentWindow?.label;
+  return Boolean(label && label !== 'main');
+}
+
+export class SecureSecretError extends Error {
+  readonly key: string;
+  readonly cause?: unknown;
+
+  constructor(key: string, message: string, cause?: unknown) {
+    super(message);
+    this.name = 'SecureSecretError';
+    this.key = key;
+    this.cause = cause;
+  }
+}
+
+export type SecureSecretReadResult =
+  | { status: 'found'; value: string }
+  | { status: 'missing' }
+  | { status: 'error'; error: SecureSecretError };
+
+/**
+ * 读取系统安全密钥链，并严格区分「确无记录（null -> missing）」与「系统/IPC 异常（throw -> error）」，
+ * 防止密钥链临时锁定或权限拒绝时被静默视作无密钥而覆盖原有凭据/私钥。
+ */
+export async function readDesktopSecureSecretStatus(key: string): Promise<SecureSecretReadResult> {
+  if (!isTauriRuntime()) {
+    return { status: 'missing' };
+  }
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<string | null>('read_secure_secret', { key });
+    if (typeof raw === 'string' && raw.length > 0) {
+      return { status: 'found', value: raw };
+    }
+    return { status: 'missing' };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err || '未知错误');
+    return {
+      status: 'error',
+      error: new SecureSecretError(key, `系统安全密钥链读取失败（${key}）：${detail}`, err)
+    };
+  }
+}
+
 function getAuthStorage(): Storage | null {
   if (typeof window === 'undefined') return null;
+  if (isDesktopChildWindow()) return window.sessionStorage;
   return isTauriRuntime() ? window.localStorage : window.sessionStorage;
 }
 
 export function readStoredToken(): string {
   try {
+    if (isDesktopChildWindow()) {
+      return (
+        (typeof window !== 'undefined' ? window.sessionStorage.getItem(AUTH_TOKEN_KEY) || '' : '') ||
+        (typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_TOKEN_KEY) || '' : '')
+      );
+    }
     return (
       getAuthStorage()?.getItem(AUTH_TOKEN_KEY) ||
       (typeof window !== 'undefined' ? window.sessionStorage.getItem(AUTH_TOKEN_KEY) || '' : '')
@@ -423,6 +483,7 @@ export function readStoredToken(): string {
 }
 
 export function readStoredRefreshTokenSync(): string {
+  if (isDesktopChildWindow()) return '';
   try {
     return getAuthStorage()?.getItem(AUTH_REFRESH_KEY) || '';
   } catch {
@@ -431,25 +492,29 @@ export function readStoredRefreshTokenSync(): string {
 }
 
 /**
- * 桌面端优先从系统密钥链（Windows 凭据管理器 / macOS Keychain）读取 Refresh Token
+ * 桌面端优先从系统密钥链（Windows 凭据管理器 / macOS Keychain）读取 Refresh Token。
+ * 子窗（popout-* / rtc-call）严禁直接访问主窗刷新令牌密钥，必须通过事件委托主窗执行续期。
  */
 export async function loadSecureRefreshToken(): Promise<string> {
+  if (isDesktopChildWindow()) {
+    return '';
+  }
   if (isTauriRuntime()) {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const secret = await invoke<string | null>('read_secure_secret', { key: AUTH_REFRESH_KEY });
-      if (secret && secret.trim()) {
-        return secret.trim();
-      }
-    } catch {
-      // fallback to localStorage if OS keyring unavailable
+    const res = await readDesktopSecureSecretStatus(AUTH_REFRESH_KEY);
+    if (res.status === 'found' && res.value.trim()) {
+      return res.value.trim();
+    }
+    if (res.status === 'error') {
+      const fallback = readStoredRefreshTokenSync();
+      if (fallback) return fallback;
+      throw res.error;
     }
   }
   return readStoredRefreshTokenSync();
 }
 
 export async function persistSecureRefreshToken(refreshToken: string): Promise<void> {
-  if (!refreshToken) return;
+  if (!refreshToken || isDesktopChildWindow()) return;
   if (isTauriRuntime()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -469,6 +534,14 @@ export async function persistSecureRefreshToken(refreshToken: string): Promise<v
 }
 
 export async function clearSecureRefreshToken(): Promise<void> {
+  if (isDesktopChildWindow()) {
+    try {
+      window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+    } catch {
+      // ignore
+    }
+    return;
+  }
   if (isTauriRuntime()) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -487,6 +560,12 @@ export async function clearSecureRefreshToken(): Promise<void> {
 
 export function readStoredUserRaw(): string | null {
   try {
+    if (isDesktopChildWindow()) {
+      return (
+        (typeof window !== 'undefined' ? window.sessionStorage.getItem(AUTH_USER_KEY) : null) ||
+        (typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_USER_KEY) : null)
+      );
+    }
     return (
       getAuthStorage()?.getItem(AUTH_USER_KEY) ||
       (typeof window !== 'undefined' ? window.sessionStorage.getItem(AUTH_USER_KEY) : null)
@@ -498,6 +577,10 @@ export function readStoredUserRaw(): string | null {
 
 export function persistAuthToken(token: string, remember = true): void {
   try {
+    if (isDesktopChildWindow() && typeof window !== 'undefined') {
+      window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+      return;
+    }
     if (!remember && typeof window !== 'undefined') {
       window.localStorage.removeItem(AUTH_TOKEN_KEY);
       window.sessionStorage.setItem(AUTH_TOKEN_KEY, token);
@@ -511,6 +594,10 @@ export function persistAuthToken(token: string, remember = true): void {
 
 export function persistAuthUserRaw(rawJson: string, remember = true): void {
   try {
+    if (isDesktopChildWindow() && typeof window !== 'undefined') {
+      window.sessionStorage.setItem(AUTH_USER_KEY, rawJson);
+      return;
+    }
     if (!remember && typeof window !== 'undefined') {
       window.localStorage.removeItem(AUTH_USER_KEY);
       window.sessionStorage.setItem(AUTH_USER_KEY, rawJson);
@@ -537,6 +624,17 @@ export function persistChildWindowSession(token: string, rawUserJson: string): v
 }
 
 export function clearStoredAuthSession(opts?: { keepRefreshToken?: boolean }): void {
+  // 桌面端子窗严禁清理与主窗共享的 localStorage 及 OS 密钥链
+  if (isDesktopChildWindow()) {
+    try {
+      window.sessionStorage.removeItem(AUTH_TOKEN_KEY);
+      window.sessionStorage.removeItem(AUTH_USER_KEY);
+      window.sessionStorage.removeItem(AUTH_REFRESH_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
   const keepRefresh = Boolean(opts?.keepRefreshToken);
   try {
     window.localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -860,8 +958,23 @@ export async function listenDesktopEvent<T>(
   }
 }
 
+export async function forwardDesktopToast(
+  text: string,
+  type: 'info' | 'success' | 'error' = 'info',
+  options?: Record<string, unknown>
+): Promise<void> {
+  if (!text) return;
+  await emitDesktopEvent('pulseim:forward-toast', { text, type, options });
+}
+
+export async function focusDesktopConversation(conversationId: string): Promise<void> {
+  const cid = String(conversationId || '').trim();
+  if (!cid) return;
+  await emitDesktopEvent('pulseim:focus-conversation', { conversationId: cid });
+}
+
 export async function syncDesktopUnreadCount(count: number): Promise<void> {
-  if (!isTauriRuntime()) return;
+  if (!isTauriRuntime() || isDesktopChildWindow()) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('sync_unread_badge', { count });
@@ -1082,12 +1195,12 @@ export async function downloadFileDirectly(
 }
 
 export async function getDesktopAppVersion(): Promise<string> {
-  if (!isTauriRuntime()) return '4.3.4-web';
+  if (!isTauriRuntime()) return '4.3.5-web';
   try {
     const { getVersion } = await import('@tauri-apps/api/app');
     return await getVersion();
   } catch {
-    return '4.3.4';
+    return '4.3.5';
   }
 }
 
@@ -1103,10 +1216,16 @@ export interface DesktopUpdateResult {
   version?: string;
   body?: string;
   install?: (onProgress?: (progress: DesktopUpdateProgress) => void) => Promise<void>;
+  dispose?: () => Promise<void>;
 }
 
+export type DesktopUpdateInfo = DesktopUpdateResult;
+
 /**
- * 复用官方 tauri-plugin-updater 检查 GitHub Releases 最新版本并支持热更新重启
+ * 复用官方 tauri-plugin-updater 检查 GitHub Releases 最新版本并支持热更新重启：
+ * - 提供幂等 `dispose()` 释放原生 `Update` 资源句柄（rid），杜绝重复检查/重试泄漏；
+ * - Windows 平台 `downloadAndInstall()` 会自动拉起 NSIS 安装器并退出主进程；若因用户取消 UAC 等原因
+ *   未退出进程，不再盲目调用 `relaunch()`，而是正常返回交由调用方恢复可关闭/可重试态。
  */
 export async function checkDesktopUpdate(): Promise<DesktopUpdateResult> {
   const currentVersion = await getDesktopAppVersion();
@@ -1116,12 +1235,29 @@ export async function checkDesktopUpdate(): Promise<DesktopUpdateResult> {
   if (!update) {
     return { available: false, currentVersion };
   }
+  let disposed = false;
+  const dispose = async (): Promise<void> => {
+    if (disposed) return;
+    disposed = true;
+    try {
+      const closable = update as { close?: () => Promise<void> };
+      if (typeof closable.close === 'function') {
+        await closable.close();
+      }
+    } catch {
+      // ignore native handle close failure
+    }
+  };
   return {
     available: true,
     currentVersion,
     version: update.version,
     body: update.body || '',
+    dispose,
     install: async (onProgress) => {
+      if (disposed) {
+        throw new Error('更新安装包句柄已释放，请重新检查更新');
+      }
       let downloaded = 0;
       let total = 0;
       await update.downloadAndInstall((event) => {
@@ -1136,8 +1272,12 @@ export async function checkDesktopUpdate(): Promise<DesktopUpdateResult> {
           onProgress?.({ percent: 100, downloaded: total || downloaded, total: total || downloaded });
         }
       });
-      const { relaunch } = await import('@tauri-apps/plugin-process');
-      await relaunch();
+      const isWindows =
+        typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent || '');
+      if (!isWindows) {
+        const { relaunch } = await import('@tauri-apps/plugin-process');
+        await relaunch();
+      }
     }
   };
 }

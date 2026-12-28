@@ -1,6 +1,10 @@
 import type { E2eeKeyInfo } from '../types/im';
 import { apiRequest } from './api';
-import { isTauriRuntime } from './runtime';
+import {
+  isTauriRuntime,
+  readDesktopSecureSecretStatus,
+  SecureSecretError
+} from './runtime';
 
 /**
  * 单聊端到端加密（E2EE）模块 —— 基于原生 WebCrypto API：
@@ -41,8 +45,24 @@ const peerKeyCache = new Map<string, E2eeKeyInfo>();
 const derivedAesCache = new Map<string, CryptoKey>();
 const memoryKeyPairCache = new Map<string, StoredKeyPair>();
 const inFlightKeyPairPromises = new Map<string, Promise<StoredKeyPair>>();
-const pinnedPeerMapCache = new Map<string, Record<string, string>>();
+const pinnedPeerMapCache = new Map<string, { raw: string | null; map: Record<string, string> }>();
 const parsedPubJwkCache = new Map<string, { jwk: JsonWebKey; thumb: string }>();
+let pinnedStorageListenerBound = false;
+
+function ensurePinnedStorageSyncListener(): void {
+  if (pinnedStorageListenerBound) return;
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  pinnedStorageListenerBound = true;
+  window.addEventListener('storage', (ev: StorageEvent) => {
+    if (!ev || ev.key === null) {
+      pinnedPeerMapCache.clear();
+      return;
+    }
+    if (ev.key.startsWith(PINNED_KEYS_PREFIX)) {
+      pinnedPeerMapCache.delete(ev.key.slice(PINNED_KEYS_PREFIX.length));
+    }
+  });
+}
 
 function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, maxSize: number): void {
   if (cache.has(key)) {
@@ -105,21 +125,42 @@ export function isWebCryptoE2eeSupported(): boolean {
   return typeof window !== 'undefined' && Boolean(window.crypto?.subtle);
 }
 
-async function readDesktopKeyPair(storageKey: string): Promise<StoredKeyPair | null> {
-  if (!isTauriRuntime()) return null;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    const raw = await invoke<string | null>('read_secure_secret', { key: storageKey });
-    if (raw) {
-      const parsed = JSON.parse(raw) as StoredKeyPair;
-      if (parsed?.publicJwk?.kty === 'EC' && parsed?.privateJwk?.d) {
-        return parsed;
-      }
-    }
-  } catch {
-    // fallback below
+type DesktopKeyPairReadResult =
+  | { status: 'found'; keyPair: StoredKeyPair }
+  | { status: 'missing' }
+  | { status: 'error'; error: SecureSecretError };
+
+async function readDesktopKeyPair(storageKey: string): Promise<DesktopKeyPairReadResult> {
+  if (!isTauriRuntime()) return { status: 'missing' };
+  const res = await readDesktopSecureSecretStatus(storageKey);
+  if (res.status === 'error') {
+    return { status: 'error', error: res.error };
   }
-  return null;
+  if (res.status === 'missing') {
+    return { status: 'missing' };
+  }
+  try {
+    const parsed = JSON.parse(res.value) as StoredKeyPair;
+    if (parsed?.publicJwk?.kty === 'EC' && parsed?.privateJwk?.d) {
+      return { status: 'found', keyPair: parsed };
+    }
+    return {
+      status: 'error',
+      error: new SecureSecretError(
+        storageKey,
+        '系统密钥链中的端到端私钥数据受损，已中止自动重建以防覆盖原密钥'
+      )
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      error: new SecureSecretError(
+        storageKey,
+        '系统密钥链中的端到端私钥解析失败，已中止自动重建以防覆盖原密钥',
+        err
+      )
+    };
+  }
 }
 
 async function writeDesktopKeyPair(storageKey: string, stored: StoredKeyPair): Promise<boolean> {
@@ -138,10 +179,14 @@ async function loadOrGenerateKeyPairUnlocked(userId: string): Promise<StoredKeyP
   if (cached) return cached;
 
   const storageKey = `${KEYPAIR_PREFIX}${userId}`;
-  const desktopStored = await readDesktopKeyPair(storageKey);
-  if (desktopStored) {
-    memoryKeyPairCache.set(userId, desktopStored);
-    return desktopStored;
+  const desktopRes = await readDesktopKeyPair(storageKey);
+  if (desktopRes.status === 'found') {
+    memoryKeyPairCache.set(userId, desktopRes.keyPair);
+    return desktopRes.keyPair;
+  }
+  if (desktopRes.status === 'error') {
+    // 密钥链读取异常或密钥内容异常时严禁静默重新生成，防止覆盖用户原 ECDH 私钥导致历史密文永久不可解密
+    throw desktopRes.error;
   }
 
   try {
@@ -169,11 +214,15 @@ async function loadOrGenerateKeyPairUnlocked(userId: string): Promise<StoredKeyP
   const publicJwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
   const privateJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
   const stored: StoredKeyPair = { publicJwk, privateJwk };
-  memoryKeyPairCache.set(userId, stored);
 
-  if (!(await writeDesktopKeyPair(storageKey, stored))) {
+  if (isTauriRuntime()) {
+    if (!(await writeDesktopKeyPair(storageKey, stored))) {
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+    }
+  } else {
     localStorage.setItem(storageKey, JSON.stringify(stored));
   }
+  memoryKeyPairCache.set(userId, stored);
   return stored;
 }
 
@@ -199,20 +248,42 @@ async function getOrCreateLocalKeyPair(userId: string): Promise<StoredKeyPair> {
   return task;
 }
 
-function getPinnedPeerMap(myUserId: string): Record<string, string> {
-  const cached = pinnedPeerMapCache.get(myUserId);
-  if (cached) return cached;
+function readPinnedPeerMapFromStorage(myUserId: string): {
+  raw: string | null;
+  map: Record<string, string>;
+} {
   try {
     const raw = localStorage.getItem(`${PINNED_KEYS_PREFIX}${myUserId}`);
     if (!raw) {
-      const empty: Record<string, string> = {};
-      setBoundedCache(pinnedPeerMapCache, myUserId, empty, 4);
-      return empty;
+      return { raw: null, map: {} };
     }
     const parsed = JSON.parse(raw);
-    const map = parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
-    setBoundedCache(pinnedPeerMapCache, myUserId, map, 4);
-    return map;
+    const map: Record<string, string> = {};
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string' && v) {
+          map[k] = v;
+        }
+      }
+    }
+    return { raw, map };
+  } catch {
+    return { raw: null, map: {} };
+  }
+}
+
+function getPinnedPeerMap(myUserId: string): Record<string, string> {
+  ensurePinnedStorageSyncListener();
+  try {
+    const storageKey = `${PINNED_KEYS_PREFIX}${myUserId}`;
+    const raw = localStorage.getItem(storageKey);
+    const cached = pinnedPeerMapCache.get(myUserId);
+    if (cached && cached.raw === raw) {
+      return cached.map;
+    }
+    const fresh = readPinnedPeerMapFromStorage(myUserId);
+    setBoundedCache(pinnedPeerMapCache, myUserId, fresh, 4);
+    return fresh.map;
   } catch {
     return {};
   }
@@ -221,11 +292,19 @@ function getPinnedPeerMap(myUserId: string): Record<string, string> {
 function pinPeerPublicKey(myUserId: string, peerUserId: string, jwk: JsonWebKey, precomputedThumb?: string): void {
   const thumb = precomputedThumb || jwkThumbIdentity(jwk);
   if (!thumb) return;
+  ensurePinnedStorageSyncListener();
   try {
-    const map = getPinnedPeerMap(myUserId);
-    if (map[peerUserId] === thumb) return;
-    map[peerUserId] = thumb;
-    localStorage.setItem(`${PINNED_KEYS_PREFIX}${myUserId}`, JSON.stringify(map));
+    // 写前强制重读磁盘最新映射并合并，防止主窗与独立小窗并发写入发生丢更新覆盖
+    const { raw: diskRaw, map: diskMap } = readPinnedPeerMapFromStorage(myUserId);
+    if (diskMap[peerUserId]) {
+      // 严禁静默覆盖已固定 TOFU 指纹；同步更新本地缓存后直接返回
+      setBoundedCache(pinnedPeerMapCache, myUserId, { raw: diskRaw, map: diskMap }, 4);
+      return;
+    }
+    const nextMap: Record<string, string> = { ...diskMap, [peerUserId]: thumb };
+    const serialized = JSON.stringify(nextMap);
+    localStorage.setItem(`${PINNED_KEYS_PREFIX}${myUserId}`, serialized);
+    setBoundedCache(pinnedPeerMapCache, myUserId, { raw: serialized, map: nextMap }, 4);
   } catch {
     // ignore storage quota
   }
@@ -368,25 +447,35 @@ export async function decryptE2eeMessage(
       return '🔒 缺少合法的对端公钥，无法解密此私密消息';
     }
 
-    // 收到他人发来的密文时，核验信封 senderPub 必须匹配已知对端公钥或本地 TOFU 固定公钥，防止恶意服务端替换公钥伪造消息
+    // 收到他人发来的密文时：
+    // 1. 无条件优先核验本地已固定的 TOFU 信任指纹，严禁服务端下发公钥绕过或静默覆盖；
+    // 2. 若存在服务端/缓存对端公钥，再执行交叉核验，且解析失败按 Fail-Closed 拒绝解密；
+    // 3. 仅在未固定过该对端指纹且两道校验均通过时写入首次 TOFU 记录。
     if (!isSelfSender) {
-      const expectedStr = options?.expectedPeerPubJwk || peerKeyCache.get(String(senderId))?.publicKeyJwk || null;
+      const senderKey = String(senderId);
+      const pinned = getPinnedPeerMap(myUserId)[senderKey];
+      if (pinned && pinned !== otherThumb) {
+        return '⚠️ 端到端加密校验失败：发送方公钥与历史信任指纹不一致（可能存在服务端公钥篡改或对方更换了设备）';
+      }
+
+      const expectedStr = options?.expectedPeerPubJwk || peerKeyCache.get(senderKey)?.publicKeyJwk || null;
       if (expectedStr) {
+        let expectedThumb = '';
         try {
-          const { thumb: expectedThumb } = getParsedPubJwk(expectedStr);
-          if (expectedThumb && expectedThumb !== otherThumb) {
-            return '⚠️ 端到端加密校验失败：发送方公钥与已注册公钥不匹配（可能被篡改或对方更换了设备）';
-          }
-          pinPeerPublicKey(myUserId, String(senderId), otherPub, otherThumb);
+          expectedThumb = getParsedPubJwk(expectedStr).thumb;
         } catch {
-          // ignore parse error on cached key
+          return '⚠️ 端到端加密校验失败：对端已注册公钥格式异常（已拦截解密）';
         }
-      } else {
-        const pinned = getPinnedPeerMap(myUserId)[String(senderId)];
-        if (pinned && pinned !== otherThumb) {
-          return '⚠️ 端到端加密校验失败：发送方公钥与历史信任指纹不一致';
+        if (!expectedThumb) {
+          return '⚠️ 端到端加密校验失败：对端已注册公钥缺少有效坐标（已拦截解密）';
         }
-        pinPeerPublicKey(myUserId, String(senderId), otherPub, otherThumb);
+        if (expectedThumb !== otherThumb) {
+          return '⚠️ 端到端加密校验失败：发送方公钥与已注册公钥不匹配（可能被篡改或对方更换了设备）';
+        }
+      }
+
+      if (!pinned) {
+        pinPeerPublicKey(myUserId, senderKey, otherPub, otherThumb);
       }
     }
 
@@ -412,7 +501,10 @@ export async function decryptE2eeMessage(
 
     const plainBuf = await crypto.subtle.decrypt(decryptParams, aesKey, ctBytes.buffer as ArrayBuffer);
     return TEXT_DECODER.decode(plainBuf);
-  } catch {
+  } catch (err) {
+    if (err instanceof SecureSecretError) {
+      return '🔒 系统安全密钥链暂时不可用，无法读取本机端到端私钥（请解锁系统凭据库后重试）';
+    }
     return '🔒 该消息由其他设备密钥端到端加密，或校验未通过，当前设备无法解密';
   }
 }

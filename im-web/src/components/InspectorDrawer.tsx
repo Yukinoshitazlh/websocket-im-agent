@@ -27,7 +27,7 @@ import { Switch } from '@/components/ui/switch';
 import { selectActiveConversation, useChatStore } from '../stores/chat';
 import type { ChatMessage, ConversationMember, UserProfile } from '../types/im';
 import { formatIsoDateTime, formatTimeShort } from '../utils/format';
-import { isTauriRuntime, toggleMaximizeDesktopWindow } from '../utils/runtime';
+import { isTauriRuntime } from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 import { WindowControls } from './WindowControls';
 
@@ -1312,26 +1312,24 @@ export function InspectorDrawer({
       <header
         className="sc-mod4-header"
         data-tauri-drag-region
-        onDoubleClick={() => void toggleMaximizeDesktopWindow()}
       >
         <div className="sc-mod4-head-left" data-tauri-drag-region>
           {showBackButton ? (
             <button
               type="button"
               className="sc-back-pill"
-              onDoubleClick={(e) => e.stopPropagation()}
               onClick={() => setInfoSubView('main')}
             >
               <ChevronLeft size={14} />
               <span>返回</span>
             </button>
           ) : null}
-          <span className="sc-mod4-title" data-tauri-drag-region>
+          <span className="sc-mod4-title pointer-events-none" data-tauri-drag-region>
             {headerTitle}
           </span>
         </div>
 
-        <div className="sc-mod4-head-right" onDoubleClick={(e) => e.stopPropagation()}>
+        <div className="sc-mod4-head-right">
           <Tooltip content="收起右侧模块">
             <button
               type="button"

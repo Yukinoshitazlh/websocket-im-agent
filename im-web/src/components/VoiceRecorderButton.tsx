@@ -6,7 +6,8 @@ interface VoiceRecorderButtonProps {
   disabled?: boolean;
   variant?: 'orb' | 'toolbar';
   tabIndex?: number;
-  onSendAudio: (blob: Blob, durationSec: number, transcript?: string) => Promise<void>;
+  conversationId?: string | null;
+  onSendAudio: (blob: Blob, durationSec: number, transcript?: string, targetConvId?: string) => Promise<void>;
   onError: (msg: string) => void;
   onRecordingChange?: (recording: boolean) => void;
 }
@@ -31,6 +32,7 @@ export function VoiceRecorderButton({
   disabled,
   variant = 'toolbar',
   tabIndex,
+  conversationId,
   onSendAudio,
   onError,
   onRecordingChange
@@ -44,13 +46,23 @@ export function VoiceRecorderButton({
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const startMsRef = useRef<number>(0);
+  const startingRef = useRef<boolean>(false);
+  const recordingActiveRef = useRef<boolean>(false);
   const cancelledRef = useRef<boolean>(false);
+  const conversationIdRef = useRef<string | null | undefined>(conversationId);
+  conversationIdRef.current = conversationId;
+  const lockedConvIdRef = useRef<string | undefined>(undefined);
+  const prevConvIdRef = useRef<string | null | undefined>(conversationId);
   const recognitionRef = useRef<any>(null);
   const finalTranscriptRef = useRef<string>('');
   const interimTranscriptRef = useRef<string>('');
   const prevRecordingRef = useRef<boolean>(false);
   const onRecordingChangeRef = useRef(onRecordingChange);
   onRecordingChangeRef.current = onRecordingChange;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const onSendAudioRef = useRef(onSendAudio);
+  onSendAudioRef.current = onSendAudio;
 
   const stopSpeechRecognition = () => {
     const rec = recognitionRef.current;
@@ -69,15 +81,29 @@ export function VoiceRecorderButton({
 
   const cleanup = () => {
     stopSpeechRecognition();
-    if (timerRef.current) {
+    if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (recorderRef.current) {
+      const activeRec = recorderRef.current;
+      recorderRef.current = null;
+      try {
+        activeRec.ondataavailable = null;
+        activeRec.onstop = null;
+        activeRec.onerror = null;
+      } catch {
+        // ignore
+      }
+    }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
       streamRef.current = null;
     }
-    recorderRef.current = null;
+    recordingActiveRef.current = false;
     chunksRef.current = [];
   };
 
@@ -95,24 +121,94 @@ export function VoiceRecorderButton({
     return () => {
       unmountedRef.current = true;
       cancelledRef.current = true;
+      startingRef.current = false;
       if (prevRecordingRef.current) {
         prevRecordingRef.current = false;
         onRecordingChangeRef.current?.(false);
+      }
+      const rec = recorderRef.current;
+      if (rec && rec.state === 'recording') {
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
       }
       cleanup();
     };
   }, []);
 
+  // 会话切换时安全取消正在进行或初始化中的录音，彻底防止私密语音误发至新切入会话
+  useEffect(() => {
+    const prev = prevConvIdRef.current;
+    prevConvIdRef.current = conversationId;
+    if (prev === conversationId) return;
+    if (!startingRef.current && !recordingActiveRef.current && !recorderRef.current) return;
+    cancelledRef.current = true;
+    const rec = recorderRef.current;
+    if (rec) {
+      try {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        rec.onerror = null;
+        if (rec.state === 'recording') {
+          rec.stop();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    cleanup();
+    setRecording(false);
+    setSeconds(0);
+  }, [conversationId]);
+
+  const abortRecordingWithError = (msg: string) => {
+    if (cancelledRef.current) return;
+    cancelledRef.current = true;
+    const rec = recorderRef.current;
+    if (rec) {
+      try {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        rec.onerror = null;
+        if (rec.state === 'recording') {
+          rec.stop();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    cleanup();
+    if (!unmountedRef.current) {
+      setRecording(false);
+      setSeconds(0);
+      onErrorRef.current(msg);
+    }
+  };
+
   const startRecording = async () => {
-    if (disabled || recording || sending) return;
+    if (disabled || recording || sending || startingRef.current || recordingActiveRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       onError('当前环境不支持麦克风录音（需 HTTPS 或本地桌面端）');
       return;
     }
+
+    startingRef.current = true;
+    cancelledRef.current = false;
+    const lockedConvId = conversationIdRef.current || undefined;
+    lockedConvIdRef.current = lockedConvId;
+
+    let acquiredStream: MediaStream | null = null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (unmountedRef.current) {
-        // 组件在等待权限/设备期间已卸载，立即释放麦克风硬件轨防泄漏
+      acquiredStream = stream;
+      if (
+        unmountedRef.current ||
+        cancelledRef.current ||
+        (conversationIdRef.current || undefined) !== lockedConvId
+      ) {
+        // 组件卸载、被取消或等待权限期间切换了会话，立即释放麦克风硬件轨防泄漏
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -120,12 +216,19 @@ export function VoiceRecorderButton({
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
 
       chunksRef.current = [];
-      cancelledRef.current = false;
       finalTranscriptRef.current = '';
       interimTranscriptRef.current = '';
       streamRef.current = stream;
       recorderRef.current = recorder;
       startMsRef.current = Date.now();
+      recordingActiveRef.current = true;
+
+      // 监听音轨意外断连（如 USB/蓝牙耳机拔出、系统独占抢占），防止界面卡死在录音态
+      stream.getAudioTracks().forEach((track) => {
+        track.onended = () => {
+          abortRecordingWithError('麦克风设备已断开，录音已取消');
+        };
+      });
 
       // 录音同时尝试启动浏览器/WebView2 实时语音识别，静默降级不影响录音主流程
       try {
@@ -166,20 +269,39 @@ export function VoiceRecorderButton({
         }
       };
 
+      recorder.onerror = () => {
+        abortRecordingWithError('麦克风录音异常中断，请检查设备后重试');
+      };
+
       recorder.onstop = () => {
         const wasCancelled = cancelledRef.current;
         const durationSec = Math.max(1, Math.round((Date.now() - startMsRef.current) / 1000));
         const chunks = [...chunksRef.current];
         const finalMime = recorder.mimeType || mimeType || 'audio/webm';
         const capturedTranscript = `${finalTranscriptRef.current}${interimTranscriptRef.current}`.trim();
+        const targetConvId = lockedConvIdRef.current;
         cleanup();
-        setRecording(false);
-        setSeconds(0);
+        if (!unmountedRef.current) {
+          setRecording(false);
+          setSeconds(0);
+        }
 
         if (wasCancelled || chunks.length === 0) return;
         const blob = new Blob(chunks, { type: finalMime });
-        setSending(true);
-        void onSendAudio(blob, durationSec, capturedTranscript || undefined).finally(() => setSending(false));
+        if (!unmountedRef.current) {
+          setSending(true);
+        }
+        void onSendAudioRef.current(blob, durationSec, capturedTranscript || undefined, targetConvId)
+          .catch((err: any) => {
+            if (!unmountedRef.current) {
+              onErrorRef.current(err?.message || '语音消息发送失败');
+            }
+          })
+          .finally(() => {
+            if (!unmountedRef.current) {
+              setSending(false);
+            }
+          });
       };
 
       recorder.start(250);
@@ -189,32 +311,85 @@ export function VoiceRecorderButton({
         const elapsed = Math.floor((Date.now() - startMsRef.current) / 1000);
         setSeconds(elapsed);
         if (elapsed >= MAX_RECORD_SECONDS) {
-          recorder.stop();
+          if (timerRef.current !== null) {
+            window.clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+          if (recorder.state === 'recording') {
+            try {
+              recorder.stop();
+            } catch {
+              abortRecordingWithError('语音录音自动结束异常，请重试');
+            }
+          } else {
+            cleanup();
+            if (!unmountedRef.current) {
+              setRecording(false);
+              setSeconds(0);
+            }
+          }
         }
       }, 300);
     } catch (err: any) {
+      if (acquiredStream && streamRef.current !== acquiredStream) {
+        acquiredStream.getTracks().forEach((t) => t.stop());
+      }
       cleanup();
-      onError(err?.name === 'NotAllowedError' ? '请允许麦克风权限后再录制语音消息' : '无法启动麦克风录音');
+      if (!unmountedRef.current) {
+        setRecording(false);
+        setSeconds(0);
+        onError(err?.name === 'NotAllowedError' ? '请允许麦克风权限后再录制语音消息' : '无法启动麦克风录音');
+      }
+    } finally {
+      startingRef.current = false;
     }
   };
 
   const cancelRecording = () => {
     cancelledRef.current = true;
-    const rec = recorderRef.current;
-    if (rec && rec.state !== 'inactive') {
-      rec.stop();
-    } else {
-      cleanup();
-      setRecording(false);
-      setSeconds(0);
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
     }
+    const rec = recorderRef.current;
+    if (rec) {
+      try {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        rec.onerror = null;
+        if (rec.state === 'recording') {
+          rec.stop();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    cleanup();
+    setRecording(false);
+    setSeconds(0);
   };
 
   const finishAndSend = () => {
     cancelledRef.current = false;
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
     const rec = recorderRef.current;
-    if (rec && rec.state !== 'inactive') {
-      rec.stop();
+    if (rec && rec.state === 'recording') {
+      try {
+        rec.stop();
+      } catch {
+        cleanup();
+        setRecording(false);
+        setSeconds(0);
+        onError('语音录音状态异常，请重新录制');
+      }
+    } else {
+      cleanup();
+      setRecording(false);
+      setSeconds(0);
+      onError('语音录音已中断，请重新录制');
     }
   };
 

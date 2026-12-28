@@ -16,6 +16,7 @@ const { useDesktopUpdateStore } = await import('../src/stores/updater.ts');
 const { useChatStore } = await import('../src/stores/chat.ts');
 const { showDesktopNotification } = await import('../src/utils/notification.ts');
 const { clearE2eeRuntimeCaches, encryptE2eeMessage } = await import('../src/utils/e2ee.ts');
+const { humanizeToast } = await import('../src/utils/userFeedback.ts');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -293,7 +294,11 @@ test('Bug #4 & #5: Async non-blocking Rust commands & single-instance registered
   assert.match(libRs, /async fn read_secure_secret\s*\(/);
   assert.match(libRs, /async fn delete_secure_secret\s*\(/);
   assert.match(libRs, /async fn collect_diagnostic_logs\s*\(/);
+  assert.match(libRs, /async fn begin_download_file\s*\(/);
+  assert.match(libRs, /async fn append_download_chunk\s*\(/);
   assert.match(libRs, /async fn finish_download_file\s*\(/);
+  assert.match(libRs, /async fn abort_download_file\s*\(/);
+  assert.match(libRs, /async fn save_file_to_downloads\s*\(/);
 
   const singleIdx = libRs.indexOf('tauri_plugin_single_instance::init');
   const healPluginIdx = libRs.indexOf('pulseim-media-heal');
@@ -680,4 +685,170 @@ test('Bug #13: No modal mixes Top-Layer GlassDialog with AlertDialog requestConf
   assert.ok(devicesModal.includes('confirmingId'), 'DevicesModal must support inline per-device confirmation');
   assert.ok(devicesModal.includes('confirmingAll'), 'DevicesModal must support inline kick-all confirmation');
   assert.ok(devicesModal.includes('onEscapeKeyDown'), 'DevicesModal must handle Esc for layered cancel/back/close');
+});
+
+test('Phase 1 [P1-20]: Windows file download success toast preserves saved path instead of misclassifying as network error', () => {
+  const winPath = 'C:\\Users\\Lenovo\\Downloads\\需求文档.pdf';
+  const asciiPath = 'C:\\Users\\Administrator\\Downloads\\architecture-design-v2.pdf';
+
+  // Legacy single-string format with tone='success' must NOT be replaced by network error fallback
+  const r1 = humanizeToast(`已下载至：${winPath}`, 'success');
+  assert.equal(r1.tone, 'success');
+  assert.equal(r1.title, '已下载至');
+  assert.equal(r1.description, winPath);
+  assert.ok(!r1.description?.includes('请检查网络'));
+
+  const r2 = humanizeToast(`已下载至：${asciiPath}`, 'success');
+  assert.equal(r2.tone, 'success');
+  assert.equal(r2.description, asciiPath);
+
+  // Explicit description format used by FileMessageCard
+  const r3 = humanizeToast('文件已下载', 'success', winPath);
+  assert.equal(r3.tone, 'success');
+  assert.equal(r3.title, '文件已下载');
+  assert.equal(r3.description, winPath);
+
+  // English technical error with tone='error' still maps cleanly to friendly Chinese
+  const errToast = humanizeToast('下载失败：ECONNRESET socket hang up upstream', 'error');
+  assert.equal(errToast.tone, 'error');
+  assert.equal(errToast.title, '下载失败');
+  assert.equal(errToast.description, '请检查网络或稍后再试');
+
+  const fileCardSrc = readRepoFile('im-web/src/components/FileMessageCard.tsx');
+  assert.match(fileCardSrc, /pushToast\(\s*result\.savedPath\s*\?\s*'文件已下载'\s*:\s*'已开始下载',\s*'success',\s*\{\s*description:/);
+});
+
+test('Phase 1 [P1-18]: Global overlays remain interactive over Radix Dialogs and PresenceModal uses Radix Dialog (no Top-Layer GlassDialog)', () => {
+  const styleCss = readRepoFile('im-web/src/style.css');
+  assert.match(styleCss, /\.lightbox\s*\{[^}]*pointer-events:\s*auto;/);
+  assert.match(styleCss, /\.global-text-ctx-menu\s*\{[^}]*pointer-events:\s*auto;/);
+  assert.match(styleCss, /\.global-text-ctx-menu\s*\{[^}]*inset:\s*auto;/);
+  assert.match(styleCss, /\.update-modal-backdrop\s*\{[^}]*pointer-events:\s*auto;/);
+
+  const ctxMenuSrc = readRepoFile('im-web/src/components/GlobalTextContextMenu.tsx');
+  assert.ok(ctxMenuSrc.includes('showPopover'), 'GlobalTextContextMenu must promote to Top Layer via Popover API when supported');
+  assert.ok(ctxMenuSrc.includes("'manual'"), 'GlobalTextContextMenu must use popover="manual"');
+
+  const dialogUiSrc = readRepoFile('im-web/src/components/ui/dialog.tsx');
+  assert.ok(dialogUiSrc.includes('.global-text-ctx-menu'), 'DialogContent must ignore global text context menu outside events');
+  assert.ok(dialogUiSrc.includes('.lightbox'), 'DialogContent must ignore lightbox outside events');
+  assert.ok(dialogUiSrc.includes('.update-modal-backdrop'), 'DialogContent must ignore update modal outside events');
+  assert.ok(dialogUiSrc.includes('onPointerDownOutside'));
+  assert.ok(dialogUiSrc.includes('onInteractOutside'));
+  assert.ok(dialogUiSrc.includes('onEscapeKeyDown'));
+
+  const profileModalSrc = readRepoFile('im-web/src/components/ProfileModal.tsx');
+  assert.match(profileModalSrc, /onEscapeKeyDown[\s\S]*lightboxUrl[\s\S]*setLightboxUrl\(null\)/);
+
+  const presenceModalSrc = readRepoFile('im-web/src/components/PresenceModal.tsx');
+  assert.ok(!/<\s*GlassDialog\b/.test(presenceModalSrc), 'PresenceModal must not use native Top-Layer GlassDialog');
+  assert.ok(presenceModalSrc.includes("from '@/components/ui/dialog'"), 'PresenceModal must use unified Radix Dialog');
+  assert.ok(presenceModalSrc.includes('trackNode'), 'PresenceModal must sync sliding lens & usePull after Radix Portal mounts');
+});
+
+test('Phase 1 [P1-19]: Main window frameless headers avoid duplicate double-click maximize and keep display elements drag-transparent', () => {
+  const headerFiles = [
+    'im-web/src/components/ChatStageHeader.tsx',
+    'im-web/src/components/ContactDetailStage.tsx',
+    'im-web/src/components/InspectorDrawer.tsx'
+  ];
+  for (const rel of headerFiles) {
+    const src = readRepoFile(rel);
+    assert.ok(src.includes('data-tauri-drag-region'), `${rel} must retain native data-tauri-drag-region`);
+    assert.ok(
+      !src.includes('toggleMaximizeDesktopWindow'),
+      `${rel} must not bind duplicate onDoubleClick(toggleMaximizeDesktopWindow) alongside data-tauri-drag-region`
+    );
+  }
+
+  const chatHeaderSrc = readRepoFile('im-web/src/components/ChatStageHeader.tsx');
+  assert.match(chatHeaderSrc, /conv-heading pointer-events-none/);
+  assert.match(chatHeaderSrc, /presence-pill pointer-events-none/);
+  assert.match(chatHeaderSrc, /peer-status-pill pointer-events-none/);
+  assert.match(chatHeaderSrc, /typing-pill pointer-events-none/);
+
+  const brandLogoSrc = readRepoFile('im-web/src/components/BrandLogo.tsx');
+  assert.ok(
+    brandLogoSrc.includes('pointer-events-none') || brandLogoSrc.includes("pointerEvents: 'none'"),
+    'BrandLogo SVG must not swallow mousedown intended for nav-brand-badge data-tauri-drag-region'
+  );
+  const styleCss = readRepoFile('im-web/src/style.css');
+  assert.match(styleCss, /\.brand-logo-svg\s*\{[^}]*pointer-events:\s*none;/);
+});
+
+test('Phase 2 [P1-21]: Narrow desktop viewport switches inspector drawer to overlay and prevents toolbar/header/card overflow', () => {
+  const schemeC = readRepoFile('im-web/src/styles/scheme-c.css');
+  assert.match(
+    schemeC,
+    /@media\s*\(min-width:\s*769px\)\s*and\s*\(max-width:\s*1180px\)\s*\{[\s\S]*?\.sc-glass-chassis\s+\.inspector-drawer-shell\s*\{[\s\S]*?position:\s*absolute\s*!important;[\s\S]*?z-index:\s*32\s*!important;/
+  );
+  assert.match(
+    schemeC,
+    /@media\s*\(min-width:\s*769px\)\s*and\s*\(max-width:\s*1180px\)\s*\{[\s\S]*?\.sc-glass-chassis\s+\.inspector-drawer-shell\.is-open\s*\{[\s\S]*?transform:\s*translate3d\(0,\s*0,\s*0\)\s*!important;/
+  );
+  assert.match(schemeC, /\.sc-composer-toolbar\s*\{[^}]*min-height:\s*42px;[^}]*flex-wrap:\s*wrap;/);
+  assert.match(schemeC, /\.sc-toolbar-right\s*\{[^}]*flex-wrap:\s*wrap;/);
+
+  const schemeA = readRepoFile('im-web/src/styles/scheme-a.css');
+  assert.match(schemeA, /\.voice-bubble-player\s*\{[^}]*min-width:\s*min\(220px,\s*100%\);/);
+  assert.match(schemeA, /\.file-doc-card\s*\{[^}]*width:\s*min\(274px,\s*100%\);/);
+
+  const styleCss = readRepoFile('im-web/src/style.css');
+  assert.match(styleCss, /\.header-left\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/);
+  assert.match(styleCss, /\.header-right\s*\{[^}]*flex-shrink:\s*1;[^}]*min-width:\s*0;/);
+});
+
+test('Phase 2 [P1-22]: VoiceRecorderButton guards re-entrancy, locks/cancels on conversation switch, handles mic interruption, and guards 60s auto-stop', () => {
+  const voiceRecSrc = readRepoFile('im-web/src/components/VoiceRecorderButton.tsx');
+  assert.ok(voiceRecSrc.includes('startingRef'), 'VoiceRecorderButton must guard getUserMedia re-entrancy');
+  assert.ok(voiceRecSrc.includes('recordingActiveRef'), 'VoiceRecorderButton must track active recording ref');
+  assert.ok(voiceRecSrc.includes('lockedConvIdRef'), 'VoiceRecorderButton must lock target conversationId at record start');
+  assert.match(voiceRecSrc, /useEffect\(\(\)\s*=>\s*\{[\s\S]*?prevConvIdRef[\s\S]*?cancelledRef\.current\s*=\s*true;[\s\S]*?\},\s*\[conversationId\]\)/);
+  assert.match(voiceRecSrc, /conversationIdRef\.current\s*\|\|\s*undefined\)\s*!==\s*lockedConvId/);
+  assert.ok(voiceRecSrc.includes('recorder.onerror ='), 'VoiceRecorderButton must handle MediaRecorder error events');
+  assert.ok(voiceRecSrc.includes('track.onended ='), 'VoiceRecorderButton must handle audio track disconnection');
+  assert.match(
+    voiceRecSrc,
+    /elapsed\s*>=\s*MAX_RECORD_SECONDS[\s\S]*?window\.clearInterval\(timerRef\.current\)[\s\S]*?recorder\.state\s*===\s*'recording'/
+  );
+  assert.match(voiceRecSrc, /onSendAudioRef\.current\(blob,\s*durationSec,\s*capturedTranscript\s*\|\|\s*undefined,\s*targetConvId\)/);
+
+  const composerSrc = readRepoFile('im-web/src/components/ChatComposer.tsx');
+  assert.match(
+    composerSrc,
+    /<VoiceRecorderButton[\s\S]*?conversationId=\{activeConversation\?\.id\}[\s\S]*?targetConvId\s*\?\?\s*activeConversation\?\.id/
+  );
+});
+
+test('Phase 2 [P1-23]: VoiceMessageBubble falls back to durationSec when WebM/Opus audio.duration is Infinity', () => {
+  const voiceBubbleSrc = readRepoFile('im-web/src/components/VoiceMessageBubble.tsx');
+  assert.match(
+    voiceBubbleSrc,
+    /const\s+resolveSeekDuration\s*=\s*\(audio:\s*HTMLAudioElement\):\s*number\s*=>\s*\{[\s\S]*?Number\.isFinite\(audio\.duration\)[\s\S]*?effectiveDuration/
+  );
+  assert.match(voiceBubbleSrc, /const\s+applySeekToAudio\s*=[\s\S]*?resolveSeekDuration\(audio\)[\s\S]*?audio\.readyState\s*<\s*1/);
+  assert.match(voiceBubbleSrc, /onLoadedMetadata=\{[\s\S]*?applySeekToAudio\(audio,\s*ratio\)/);
+  assert.match(voiceBubbleSrc, /onCanPlay=\{[\s\S]*?applySeekToAudio\(audio,\s*ratio\)/);
+  assert.match(voiceBubbleSrc, /onDurationChange=\{[\s\S]*?Number\.isFinite\(dur\)/);
+  assert.match(voiceBubbleSrc, /onTimeUpdate=\{[\s\S]*?if\s*\(pendingSeekRatioRef\.current\s*!==\s*null\)\s*return;/);
+});
+
+test('Phase 2 [P1-24]: GlobalTextContextMenu image paste only short-circuits text fallback when target calls preventDefault', () => {
+  const ctxMenuSrc = readRepoFile('im-web/src/components/GlobalTextContextMenu.tsx');
+  assert.match(
+    ctxMenuSrc,
+    /function\s+dispatchClipboardImagesIfAny[\s\S]*?target\.dispatchEvent\(evt\);\s*return\s+evt\.defaultPrevented;/
+  );
+});
+
+test('Phase 2 [P1-17 NavRail]: Manual check-update in NavRail always re-checks with force instead of reusing stale modal', () => {
+  const navRailSrc = readRepoFile('im-web/src/components/NavRail.tsx');
+  assert.match(
+    navRailSrc,
+    /const\s+handleCheckUpdate\s*=\s*async\s*\(\)\s*=>\s*\{\s*await\s+checkDesktopUpdateNow\(\{\s*silent:\s*false,\s*manual:\s*true,\s*force:\s*true\s*\}\);\s*\};/
+  );
+  assert.ok(
+    !navRailSrc.includes('openDesktopUpdateModal'),
+    'NavRail must not short-circuit manual update checks by reopening stale cached update modal'
+  );
 });

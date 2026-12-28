@@ -16,10 +16,13 @@ import type {
   WsTicketResp
 } from '../types/im';
 import {
+  ApiError,
   apiRequest,
+  requestTokenRefresh,
   setRefreshTokenHandler,
   setUnauthorizedHandler,
-  uploadFileWithInstantCheck
+  uploadFileWithInstantCheck,
+  type RefreshTokenResult
 } from '../utils/api';
 import {
   cacheConversationMessages,
@@ -50,6 +53,7 @@ import {
   getConfiguredServerBaseUrl,
   getOrCreateDeviceIdentity,
   getPopoutConversationIdFromUrl,
+  isDesktopChildWindow,
   isRtcWindowFromUrl,
   isLocalDevTarget,
   isTauriRuntime,
@@ -66,12 +70,14 @@ import {
   resolveDefaultWsUrl,
   saveLastLoginProfile,
   saveServerEndpoints,
+  SecureSecretError,
   syncDesktopUnreadCount,
   syncDesktopWindowTheme
 } from '../utils/runtime';
 import { playMessageChime } from '../utils/sound';
 import { clearMarkdownCache } from '../utils/markdown';
 import { syncWebPushSubscription } from '../utils/webpush';
+import type { ToastOptions, ToastTone } from '../utils/userFeedback';
 import {
   applyReactionToMessageList,
   applyReadReceiptToMembers,
@@ -94,9 +100,9 @@ import {
   clearChatRuntimeCaches,
   clearSendTimeoutTimer,
   dispatchToast,
-  E2EE_CONVS_STORAGE_KEY,
   emitRtcSignal,
   formatWsLabel,
+  loadE2eeEnabledConvsForUser,
   markAgentTaskTerminated,
   memoryThreadCache,
   mergeMembersMonotonic,
@@ -193,14 +199,15 @@ function isAppBackgroundOrUnfocused(): boolean {
 }
 
 function emitDesktopSessionSyncToChildren() {
-  if (!isTauriRuntime() || getPopoutConversationIdFromUrl() || isRtcWindowFromUrl()) return;
+  if (!isTauriRuntime() || isDesktopChildWindow()) return;
   const st = useChatStore.getState();
   if (!st.token || !st.currentUser) return;
   void emitDesktopEvent('pulseim:session-sync', {
     token: st.token,
     currentUser: st.currentUser,
     theme: st.theme,
-    hoverActionsEnabled: st.hoverActionsEnabled
+    hoverActionsEnabled: st.hoverActionsEnabled,
+    e2eeEnabledConvs: st.e2eeEnabledConvs
   });
 }
 
@@ -258,6 +265,41 @@ function pruneBackgroundMemory() {
 
 const initialTheme: 'light' | 'dark' =
   typeof localStorage !== 'undefined' && localStorage.getItem('im_theme') === 'dark' ? 'dark' : 'light';
+
+function inferInitialRememberSession(): boolean {
+  if (typeof window === 'undefined') return true;
+  if (isDesktopChildWindow()) return false;
+  if (isTauriRuntime()) {
+    try {
+      const hasLocalToken = Boolean(window.localStorage.getItem('im_token'));
+      const hasSessionToken = Boolean(window.sessionStorage.getItem('im_token'));
+      if (hasLocalToken) return true;
+      if (hasSessionToken) return false;
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return readLastLoginProfile()?.rememberSession !== false;
+}
+
+function isPopoutConvMetaChanged(prev: Conversation | undefined, next: Conversation | undefined): boolean {
+  if (!prev && !next) return false;
+  if (!prev || !next) return true;
+  return (
+    prev.title !== next.title ||
+    prev.groupRemark !== next.groupRemark ||
+    prev.peerOnline !== next.peerOnline ||
+    prev.peerAvatar !== next.peerAvatar ||
+    prev.memberCount !== next.memberCount ||
+    prev.showMemberNickname !== next.showMemberNickname ||
+    prev.announcement !== next.announcement ||
+    prev.muted !== next.muted ||
+    prev.pinned !== next.pinned ||
+    prev.unreadCount !== next.unreadCount ||
+    prev.lastReadSeq !== next.lastReadSeq ||
+    prev.joinApprovalRequired !== next.joinApprovalRequired
+  );
+}
 
 export const useChatStore = create<ChatStoreState>((set, get) => {
   const draftStorageKey = () => `im_drafts_${get().currentUser?.id || 'anon'}`;
@@ -346,7 +388,28 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             nextMsgs = res.next;
             if (res.added) batchAdded++;
           }
-          return { messages: nextMsgs };
+          const prevPopout = s.popoutMessagesByConv[convId];
+          let nextPopout: ChatMessage[] | null = null;
+          let trimmedPopout = false;
+          if (prevPopout) {
+            let acc = prevPopout;
+            for (const m of missed) {
+              acc = mergeMessageIntoList(acc, m).next;
+            }
+            trimmedPopout = acc.length > MAX_POPOUT_MESSAGES;
+            nextPopout = trimmedPopout ? acc.slice(-MAX_POPOUT_MESSAGES) : acc;
+          }
+          return {
+            messages: nextMsgs,
+            ...(nextPopout
+              ? {
+                  popoutMessagesByConv: { ...s.popoutMessagesByConv, [convId]: nextPopout },
+                  ...(trimmedPopout
+                    ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [convId]: true } }
+                    : {})
+                }
+              : {})
+          };
         });
         totalAdded += batchAdded;
         if (missedRaw.length < 100) {
@@ -361,6 +424,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (get().activeConvId !== convId) return;
       if (totalAdded > 0) {
         sendMsgAck(convId, getMaxLoadedSeq());
+        const afterMsgs = get().messages;
+        writeMemoryThreadCache(convId, { messages: afterMsgs, hasMoreHistory: get().hasMoreHistory });
+        const user = get().currentUser;
+        if (user) {
+          safeCacheConversationMessages(user.id, convId, afterMsgs);
+        }
         set({ syncNotice: `重连已补齐 ${totalAdded} 条离线消息` });
         get().pushToast(`断线重连成功，自动增量补齐 ${totalAdded} 条消息`, 'success');
       } else {
@@ -780,17 +849,21 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
   };
 
   const onConvUpdate = (data: { conversationId: string; eventType?: string }) => {
+    const convIdStr = String(data.conversationId || '');
     get().loadConversations();
     const activeConvId = get().activeConvId;
-    if (String(data.conversationId) === activeConvId && activeConvId) {
-      get().loadActiveMembers(activeConvId);
+    if (convIdStr && convIdStr === activeConvId) {
+      get().loadActiveMembers(convIdStr);
       if (
         data.eventType === 'JOIN_REQUEST_CREATED' ||
         data.eventType === 'JOIN_REQUEST_REVIEWED' ||
         data.eventType === 'MEMBERS_CHANGED'
       ) {
-        get().loadActiveJoinRequests(activeConvId);
+        get().loadActiveJoinRequests(convIdStr);
       }
+    } else if (convIdStr && get().openPopoutConvIds.includes(convIdStr)) {
+      // 同步刷新非当前激活但已开独立小窗的会话成员与群昵称状态
+      get().loadActiveMembers(convIdStr);
     }
   };
 
@@ -1239,6 +1312,23 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           get().loadActiveMembers(cid);
           get().loadActivePins(cid);
         }
+        // 断线/休眠唤醒重连后，通知所有桌面独立小窗按各自 maxLoadedSeq 增量补拉离线消息，并刷新成员状态
+        const openPopouts = get().openPopoutConvIds;
+        if (isTauriRuntime() && !isDesktopChildWindow()) {
+          void emitDesktopEvent('pulseim:ws-reconnected', { timestamp: Date.now() });
+          for (const popId of openPopouts) {
+            if (popId !== cid) {
+              void get().loadActiveMembers(popId);
+            }
+          }
+        } else {
+          for (const popId of openPopouts) {
+            if (popId !== cid) {
+              void get().syncPopoutAfterReconnect(popId);
+              void get().loadActiveMembers(popId);
+            }
+          }
+        }
       }
     };
 
@@ -1252,6 +1342,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (get().manualOffline) return;
 
       if (event.code === 4001) {
+        // 主动改密期间旧连接必然收到网关 4001 踢出帧，禁止误判为异地顶号触发 logout 清空新会话
+        if (changingPassword) {
+          return;
+        }
         get().logout('当前设备会话已被替换或移出，请重新登录');
         return;
       }
@@ -1311,10 +1405,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     set({
       authNotice: '',
       manualOffline: false,
+      rememberSession: remember,
       token: data.token,
-      currentUser: data.user
+      currentUser: data.user,
+      e2eeEnabledConvs: loadE2eeEnabledConvsForUser(data.user?.id)
     });
     loadDraftsFromStorage();
+    emitDesktopSessionSyncToChildren();
     get().loadMyPresence();
     get().loadConversations();
     get().loadContactsData();
@@ -1322,9 +1419,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     connectWs();
   };
 
+  const initialStoredUser = safeJsonParse<UserProfile | null>(readStoredUserRaw(), null);
+
   return {
     token: readStoredToken(),
-    currentUser: safeJsonParse<UserProfile | null>(readStoredUserRaw(), null),
+    currentUser: initialStoredUser,
+    rememberSession: inferInitialRememberSession(),
     serverBaseUrl: getConfiguredServerBaseUrl(),
     customWsUrl: getConfiguredCustomWsUrl(),
     wsUrl:
@@ -1403,10 +1503,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     lightboxUrl: null,
     confirmDialog: null,
     devices: [],
-    e2eeEnabledConvs:
-      typeof localStorage !== 'undefined'
-        ? safeJsonParse<Record<string, boolean>>(localStorage.getItem(E2EE_CONVS_STORAGE_KEY), {})
-        : {},
+    e2eeEnabledConvs: loadE2eeEnabledConvsForUser(initialStoredUser?.id),
     myE2eeFingerprint: '',
     peerE2eeKeys: {},
     globalSearchResult: null,
@@ -1623,6 +1720,12 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     ...createChatGroupSlice(set, get),
 
     changeMyPassword: async (oldPassword, newPassword) => {
+      // 提前快照持久化标志，避免改密期间任何并发异步事件影响持久化判断
+      const keepPersisted =
+        !isTauriRuntime() ||
+        (get().rememberSession &&
+          typeof window !== 'undefined' &&
+          Boolean(window.localStorage.getItem('im_token')));
       changingPassword = true;
       try {
         const refreshed = await apiRequest<AuthResponse>('/api/users/me/password', get().token, {
@@ -1630,20 +1733,26 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           body: JSON.stringify({ oldPassword, newPassword })
         });
         if (refreshed?.token) {
-          const keepPersisted =
-            !isTauriRuntime() ||
-            (typeof window !== 'undefined' && Boolean(window.localStorage.getItem('im_token')));
           persistAuthToken(refreshed.token, keepPersisted);
           persistAuthUserRaw(JSON.stringify(refreshed.user), keepPersisted);
           if (keepPersisted && refreshed.refreshToken) {
-            void persistSecureRefreshToken(refreshed.refreshToken);
+            await persistSecureRefreshToken(refreshed.refreshToken);
           }
           set({ token: refreshed.token, currentUser: refreshed.user, manualOffline: false });
           emitDesktopSessionSyncToChildren();
           clearRuntimeTimers();
           const prev = ws;
           ws = null;
-          prev?.close();
+          if (prev) {
+            prev.onopen = null;
+            prev.onclose = null;
+            prev.onmessage = null;
+            try {
+              prev.close();
+            } catch {
+              // ignore
+            }
+          }
           reconnectAttempt = 0;
           connectWs();
         }
@@ -1746,8 +1855,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
     logout: (reason) => {
       const prevToken = get().token;
       const prevUser = get().currentUser;
+      const currentRemember = get().rememberSession;
+      const isChildWindow = isDesktopChildWindow();
       const isForcedLogout = Boolean(reason && reason.trim());
-      if (!isForcedLogout && prevUser) {
+      if (!isChildWindow && !isForcedLogout && prevUser && currentRemember) {
         const existingProfile = readLastLoginProfile();
         if (!existingProfile || existingProfile.username === prevUser.username) {
           saveLastLoginProfile({
@@ -1755,12 +1866,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
             nickname: prevUser.nickname || prevUser.username || '用户',
             username: prevUser.username || '',
             avatar: prevUser.avatar ?? null,
-            rememberSession: existingProfile?.rememberSession !== false
+            rememberSession: true
           });
         }
       }
-      const keepRefreshForQuickEnter =
-        !isForcedLogout && readLastLoginProfile()?.rememberSession !== false;
+      const keepRefreshForQuickEnter = !isChildWindow && !isForcedLogout && currentRemember;
       // 登出前尽力解绑当前浏览器的 Web Push 订阅，防止同机换号后仍收到上一个账号的离线推送
       if (prevToken && !isTauriRuntime() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         void navigator.serviceWorker.getRegistration().then(async (reg) => {
@@ -1817,15 +1927,18 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       } else if (currentSocket) {
         currentSocket.close();
       }
-      if (isTauriRuntime()) {
+      if (isTauriRuntime() && !isChildWindow) {
         void emitDesktopEvent('pulseim:logout', true);
       }
       clearStoredAuthSession({ keepRefreshToken: keepRefreshForQuickEnter });
       clearE2eeRuntimeCaches();
       clearMarkdownCache();
-      void syncDesktopUnreadCount(0);
+      if (!isChildWindow) {
+        void syncDesktopUnreadCount(0);
+      }
       set({
         manualOffline: true,
+        rememberSession: false,
         token: '',
         currentUser: null,
         navTab: 'chats',
@@ -2540,7 +2653,33 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
-    sendAudioMessage: async (blob, durationSec, transcript, conversationId) => {
+    sendAudioMessage: async (blob, durationSec, transcript, targetConvId) => {
+      const resolvedConvId = (targetConvId || get().activeConvId || '').trim();
+      if (!resolvedConvId) {
+        get().pushToast('请先选择一个会话再发送语音', 'error');
+        return;
+      }
+      const { conversations, blockedUsers, friends } = get();
+      const targetConv = conversations.find((c) => c.id === resolvedConvId);
+      if (!targetConv) {
+        get().pushToast('目标会话已不存在或已退出，语音未发送', 'error');
+        return;
+      }
+      if (targetConv.type === 1 && targetConv.peerUserId) {
+        const peerIdStr = String(targetConv.peerUserId);
+        if (blockedUsers.some((u) => String(u.id) === peerIdStr)) {
+          get().pushToast('已将对方加入黑名单，无法发送语音消息', 'error');
+          return;
+        }
+        if (
+          friends.length > 0 &&
+          peerIdStr !== '10000' &&
+          !friends.some((f) => String(f.id) === peerIdStr)
+        ) {
+          get().pushToast('对方已不是你的好友，无法发送语音消息', 'error');
+          return;
+        }
+      }
       const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
       const file = new File([blob], `voice-${Date.now()}.${ext}`, {
         type: blob.type || 'audio/webm'
@@ -2548,7 +2687,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       await get().sendFileMessage(file, {
         durationSec: Math.max(1, Math.round(durationSec)),
         forceMsgType: 'AUDIO',
-        conversationId,
+        conversationId: resolvedConvId,
         transcript
       });
     },
@@ -2680,6 +2819,96 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
+    syncPopoutAfterReconnect: async (convId) => {
+      const cid = String(convId || '');
+      const token = get().token;
+      if (!cid || !token) return 0;
+      const sessionAtStart = sessionEpoch;
+      const currentList = get().popoutMessagesByConv[cid] || [];
+      let cursorSeq = currentList.reduce((max, m) => (m.seq > max ? m.seq : max), 0);
+      if (cursorSeq <= 0) {
+        await get().loadPopoutThread(cid);
+        return (get().popoutMessagesByConv[cid] || []).length;
+      }
+      let totalAdded = 0;
+      try {
+        for (let page = 0; page < 5; page++) {
+          const missedRaw = await apiRequest<ChatMessage[]>(
+            `/api/messages/sync?conversationId=${encodeURIComponent(cid)}&afterSeq=${cursorSeq}&limit=100`,
+            token
+          );
+          if (sessionAtStart !== sessionEpoch || !get().token) return totalAdded;
+          const missed = await decryptListIfNeeded(missedRaw);
+          if (sessionAtStart !== sessionEpoch || !get().token) return totalAdded;
+          let batchAdded = 0;
+          if (missed.length > 0) {
+            set((s) => {
+              let nextList = s.popoutMessagesByConv[cid] || [];
+              for (const m of missed) {
+                const res = mergeMessageIntoList(nextList, m);
+                nextList = res.next;
+                if (res.added) batchAdded++;
+              }
+              const trimmed = nextList.length > MAX_POPOUT_MESSAGES;
+              return {
+                popoutMessagesByConv: {
+                  ...s.popoutMessagesByConv,
+                  [cid]: trimmed ? nextList.slice(-MAX_POPOUT_MESSAGES) : nextList
+                },
+                ...(trimmed
+                  ? { popoutHasMoreByConv: { ...s.popoutHasMoreByConv, [cid]: true } }
+                  : {})
+              };
+            });
+            totalAdded += batchAdded;
+          }
+          if (missedRaw.length < 100) break;
+          const batchMax = missedRaw.reduce((max, m) => (m.seq > max ? m.seq : max), cursorSeq);
+          if (batchMax <= cursorSeq) break;
+          cursorSeq = batchMax;
+        }
+        const latestMsgs = get().popoutMessagesByConv[cid];
+        if (latestMsgs && latestMsgs.length > 0 && totalAdded > 0) {
+          writeMemoryThreadCache(cid, { messages: latestMsgs });
+          const user = get().currentUser;
+          if (user) {
+            safeCacheConversationMessages(user.id, cid, latestMsgs);
+          }
+        }
+        void get().loadConversations();
+      } catch (e) {
+        console.error('独立小窗重连增量同步失败:', e);
+      }
+      return totalAdded;
+    },
+
+    applyPopoutConvSync: (payload) => {
+      const cid = String(payload?.conversationId || '');
+      if (!cid) return;
+      if (payload.removed || !payload.conversation) {
+        const existed = get().conversations.some((c) => c.id === cid);
+        set((s) => ({
+          conversations: s.conversations.filter((c) => c.id !== cid)
+        }));
+        if (existed) {
+          get().pushToast('该会话已被删除或你已离开该群聊', 'info');
+        }
+        return;
+      }
+      const incomingConv = payload.conversation;
+      set((s) => {
+        const idx = s.conversations.findIndex((c) => c.id === cid);
+        const nextConvs =
+          idx >= 0
+            ? s.conversations.map((c, i) => (i === idx ? { ...c, ...incomingConv } : c))
+            : [incomingConv, ...s.conversations];
+        return { conversations: nextConvs };
+      });
+      if (Array.isArray(payload.members) && payload.members.length > 0) {
+        get().applyMembersSyncForPopout(cid, payload.members);
+      }
+    },
+
     loadOlderPopoutMessages: async (convId) => {
       const token = get().token;
       const list = get().popoutMessagesByConv[convId] || [];
@@ -2785,9 +3014,13 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       const prevUserId = get().currentUser?.id;
       // 仅写入当前子窗 sessionStorage，绝不删改 localStorage，兼顾 rememberSession=false 不落盘与 rememberSession=true 持久态
       persistChildWindowSession(payload.token, JSON.stringify(payload.currentUser));
+      const isInitialHydration = !prevToken || prevUserId !== payload.currentUser.id;
       set({
         token: payload.token,
         currentUser: payload.currentUser,
+        ...(isInitialHydration
+          ? { e2eeEnabledConvs: loadE2eeEnabledConvsForUser(payload.currentUser.id) }
+          : {}),
         ...(typeof payload.hoverActionsEnabled === 'boolean'
           ? { hoverActionsEnabled: payload.hoverActionsEnabled }
           : {})
@@ -2795,7 +3028,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (payload.theme === 'light' || payload.theme === 'dark') {
         get().applyTheme(payload.theme);
       }
-      const isInitialHydration = !prevToken || prevUserId !== payload.currentUser.id;
       if (isInitialHydration) {
         void get().loadConversations();
         if (payload.popoutConvId) {
@@ -2994,9 +3226,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       }
     },
 
-    sendRtcSignal: (payload) => {
+    sendRtcSignal: async (payload) => {
       if (isTauriRuntime() && isRtcWindowFromUrl()) {
-        void emitDesktopEvent('pulseim:rtc-signal-out', payload);
+        await emitDesktopEvent('pulseim:rtc-signal-out', payload);
         return true;
       }
       const isTerminal = payload.signalType === 'HANGUP' || payload.signalType === 'REJECT';
@@ -3142,12 +3374,122 @@ export function selectPresenceSummaryText(s: ChatStoreState): string {
   return '在线可见';
 }
 
+const CHILD_DELEGATED_REFRESH_TIMEOUT_MS = 8000;
+
+/**
+ * 桌面端子窗（popout-* / rtc-call）4010 续期委托协议：
+ * 严禁子窗直接读 OS 密钥链或自行登出；通过 `pulseim:refresh-request` 委托主窗执行单飞续期，
+ * 等待 `pulseim:refresh-response` / `pulseim:session-sync` / `pulseim:logout`（含超时与监听清理）。
+ */
+async function delegateRefreshToDesktopMain(failedToken?: string): Promise<RefreshTokenResult> {
+  const latest = readStoredToken();
+  if (failedToken && latest && latest !== failedToken) {
+    useChatStore.setState({ token: latest });
+    return { status: 'ok', token: latest };
+  }
+
+  const requestId = `ref-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  return new Promise<RefreshTokenResult>((resolve) => {
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const unlisteners: Array<() => void> = [];
+
+    const cleanup = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      while (unlisteners.length > 0) {
+        const fn = unlisteners.pop();
+        try {
+          void Promise.resolve(fn?.()).catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const finish = (result: RefreshTokenResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    timeoutId = setTimeout(() => {
+      finish({ status: 'transient_error', message: '主窗口登录续期超时，请稍后重试' });
+    }, CHILD_DELEGATED_REFRESH_TIMEOUT_MS);
+
+    void Promise.all([
+      listenDesktopEvent<{
+        requestId?: string;
+        status?: 'ok' | 'revoked' | 'transient_error';
+        token?: string;
+        message?: string;
+      }>('pulseim:refresh-response', (payload) => {
+        if (!payload || payload.requestId !== requestId) return;
+        if (payload.status === 'ok' && payload.token) {
+          persistAuthToken(payload.token, false);
+          useChatStore.setState({ token: payload.token });
+          finish({ status: 'ok', token: payload.token });
+        } else if (payload.status === 'revoked') {
+          finish({ status: 'revoked', message: payload.message || '登录状态已失效，请重新登录' });
+        } else {
+          finish({
+            status: 'transient_error',
+            message: payload.message || '主窗口登录续期暂时不可用，请稍后重试'
+          });
+        }
+      }),
+      listenDesktopEvent<{ token?: string; currentUser?: UserProfile }>(
+        'pulseim:session-sync',
+        (payload) => {
+          if (payload?.token && (!failedToken || payload.token !== failedToken)) {
+            persistAuthToken(payload.token, false);
+            useChatStore.setState((s) => ({
+              token: payload.token!,
+              currentUser: payload.currentUser || s.currentUser
+            }));
+            finish({ status: 'ok', token: payload.token });
+          }
+        }
+      ),
+      listenDesktopEvent<boolean>('pulseim:logout', () => {
+        finish({ status: 'revoked', message: '登录状态已失效，请重新登录' });
+      })
+    ])
+      .then((fns) => {
+        if (settled) {
+          fns.forEach((fn) => fn());
+          return;
+        }
+        unlisteners.push(...fns);
+        return emitDesktopEvent('pulseim:refresh-request', {
+          requestId,
+          failedToken
+        });
+      })
+      .catch(() => {
+        finish({ status: 'transient_error', message: '无法连接主窗口完成登录续期，请稍后重试' });
+      });
+  });
+}
+
 // Bootstrap global listeners and initial session restoration
-setRefreshTokenHandler(async () => {
+setRefreshTokenHandler(async (failedToken): Promise<RefreshTokenResult> => {
+  if (isDesktopChildWindow()) {
+    return delegateRefreshToDesktopMain(failedToken);
+  }
   const epochAtStart = sessionEpoch;
   try {
     const refreshToken = await loadSecureRefreshToken();
-    if (!refreshToken || epochAtStart !== sessionEpoch) return null;
+    if (epochAtStart !== sessionEpoch) {
+      return { status: 'revoked' };
+    }
+    if (!refreshToken) {
+      return { status: 'revoked', message: '登录状态已失效，请重新登录' };
+    }
     const dev = getOrCreateDeviceIdentity();
     const data = await apiRequest<AuthResponse>('/api/auth/refresh', '', {
       method: 'POST',
@@ -3157,10 +3499,17 @@ setRefreshTokenHandler(async () => {
       })
     });
     // 若刷新期间用户已主动登出，丢弃本次返回绝不复活已退出会话
-    if (!data?.token || epochAtStart !== sessionEpoch) return null;
+    if (epochAtStart !== sessionEpoch) {
+      return { status: 'revoked' };
+    }
+    if (!data?.token) {
+      return { status: 'revoked', message: '登录状态已失效，请重新登录' };
+    }
     const keepPersisted =
       !isTauriRuntime() ||
-      (typeof window !== 'undefined' && Boolean(window.localStorage.getItem('im_token')));
+      (useChatStore.getState().rememberSession &&
+        typeof window !== 'undefined' &&
+        Boolean(window.localStorage.getItem('im_token')));
     persistAuthToken(data.token, keepPersisted);
     if (data.user) {
       persistAuthUserRaw(JSON.stringify(data.user), keepPersisted);
@@ -3168,19 +3517,49 @@ setRefreshTokenHandler(async () => {
     if (keepPersisted && data.refreshToken) {
       await persistSecureRefreshToken(data.refreshToken);
     }
-    if (epochAtStart !== sessionEpoch) return null;
+    if (epochAtStart !== sessionEpoch) {
+      return { status: 'revoked' };
+    }
     useChatStore.setState((s) => ({
       token: data.token,
       currentUser: data.user || s.currentUser
     }));
     emitDesktopSessionSyncToChildren();
-    return data.token;
-  } catch {
-    return null;
+    return { status: 'ok', token: data.token };
+  } catch (err) {
+    if (epochAtStart !== sessionEpoch) {
+      return { status: 'revoked' };
+    }
+    // 严格区分「服务端明确拒绝/吊销（4010/401/403）」与「网络/5xx/超时/密钥链瞬时故障」：
+    // 瞬时故障返回 transient_error，绝不触发 logout 或清空 OS 密钥链中的有效 Refresh Token。
+    if (err instanceof SecureSecretError) {
+      return { status: 'transient_error', message: err.message };
+    }
+    if (err instanceof ApiError) {
+      if (
+        !err.isNetworkError &&
+        (err.code === 4010 || err.httpStatus === 401 || err.httpStatus === 403)
+      ) {
+        return { status: 'revoked', message: err.message || '登录状态已失效，请重新登录' };
+      }
+      return {
+        status: 'transient_error',
+        message: err.message || '网络波动导致登录续期暂未完成，请稍后重试'
+      };
+    }
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : '网络波动导致登录续期暂未完成，请稍后重试';
+    return { status: 'transient_error', message: msg };
   }
 });
 
 setUnauthorizedHandler((message) => {
+  // 桌面端子窗严禁自行登出、广播 pulseim:logout 或清理共享 localStorage；仅由主窗统一确认后广播退场
+  if (isDesktopChildWindow()) {
+    return;
+  }
   if (useChatStore.getState().token) {
     useChatStore.getState().logout(message || '你的账号已在其他设备或页面登录，当前会话已下线');
   }
@@ -3210,8 +3589,19 @@ function triggerImmediateReconnectIfNeeded(forceCloseStale = false) {
 }
 
 let bootstrapped = false;
-export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcWindow?: boolean }) {
-  if (bootstrapped) return;
+let childBootstrapReadyPromise: Promise<void> = Promise.resolve();
+const popoutEpochByLabel = new Map<string, number>();
+
+/**
+ * 供桌面独立子窗（如 RtcCallWindowApp）在发射 `pulseim:rtc-window-ready` 前 await，
+ * 确保 `bootstrapChatStore` 中的 `pulseim:session-sync` 与 `pulseim:rtc-signal-in` 监听已全部挂载完成。
+ */
+export function waitForChildBootstrapReady(): Promise<void> {
+  return childBootstrapReadyPromise;
+}
+
+export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcWindow?: boolean }): Promise<void> {
+  if (bootstrapped) return childBootstrapReadyPromise;
   bootstrapped = true;
   const popoutConvId = opts?.popoutConvId ?? getPopoutConversationIdFromUrl();
   const isRtcWindow = opts?.isRtcWindow ?? isRtcWindowFromUrl();
@@ -3294,6 +3684,51 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
 
   // Tauri 主窗无论启动时是否已登录，均提前注册独立小窗/独立视频通话窗的事件桥接，避免新登录后视频通话信令失联
   if (!isPopoutChild && isTauriRuntime()) {
+    // 处理来自独立子窗（popout-* / rtc-call）的 4010 委托续期请求：经主窗单飞锁统一刷新并回传结果，防并发风暴
+    void listenDesktopEvent<{ requestId?: string; failedToken?: string }>(
+      'pulseim:refresh-request',
+      async (payload) => {
+        const requestId = String(payload?.requestId || '');
+        const failedToken = typeof payload?.failedToken === 'string' ? payload.failedToken : undefined;
+        const respond = (res: RefreshTokenResult) => {
+          if (!requestId) return;
+          void emitDesktopEvent('pulseim:refresh-response', {
+            requestId,
+            ...res
+          });
+        };
+
+        const st = useChatStore.getState();
+        if (!st.token || !st.currentUser) {
+          respond({ status: 'revoked', message: '登录状态已失效，请重新登录' });
+          void emitDesktopEvent('pulseim:logout', true);
+          return;
+        }
+        // 主窗已持有更新的 token 时直接回传并同步，绝不重复消费一次性 Refresh Token
+        if (failedToken && st.token !== failedToken) {
+          emitDesktopSessionSyncToChildren();
+          respond({ status: 'ok', token: st.token });
+          return;
+        }
+
+        const result = await requestTokenRefresh(failedToken || st.token);
+        if (result.status === 'ok' && result.token) {
+          emitDesktopSessionSyncToChildren();
+          respond(result);
+          return;
+        }
+        if (result.status === 'revoked') {
+          const msg = result.message || '登录状态已失效，请重新登录';
+          respond({ status: 'revoked', message: msg });
+          if (useChatStore.getState().token) {
+            useChatStore.getState().logout(msg);
+          }
+          return;
+        }
+        // 瞬时故障保留主窗会话与密钥链，仅通知子窗暂缓重试
+        respond(result);
+      }
+    );
     void listenDesktopEvent<{
       conversationId: string;
       clientMsgId?: string;
@@ -3318,10 +3753,19 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       st.registerPopoutConv(cid);
       // 无论是否勾选“记住登录态”，均向就绪子窗同步当前内存态 Token/用户信息，解决 sessionStorage 跨窗隔离问题
       emitDesktopSessionSyncToChildren();
+      const convSnapshot = st.conversations.find((c) => c.id === cid) || null;
       const knownMembers =
         st.activeConvId === cid && st.activeMembers.length > 0
           ? st.activeMembers
           : memoryThreadCache.get(cid)?.members;
+      if (convSnapshot) {
+        void emitDesktopEvent('pulseim:popout-conv-sync', {
+          conversationId: cid,
+          conversation: convSnapshot,
+          removed: false,
+          members: knownMembers && knownMembers.length > 0 ? knownMembers : undefined
+        });
+      }
       if (knownMembers && knownMembers.length > 0) {
         void emitDesktopEvent('pulseim:ws-members-sync', {
           conversationId: cid,
@@ -3348,15 +3792,53 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       if (!cid || seq <= 0) return;
       useChatStore.getState().ackPopoutRead(cid, seq);
     });
-    void listenDesktopEvent<string>('pulseim:popout-closed', (label) => {
-      if (typeof label === 'string' && label.startsWith('popout-')) {
-        const cid = label.slice('popout-'.length);
-        useChatStore.getState().unregisterPopoutConv(cid);
+    void listenDesktopEvent<{ label?: string; epoch?: number }>('pulseim:popout-opened', (payload) => {
+      const label = typeof payload?.label === 'string' ? payload.label : '';
+      const epoch = typeof payload?.epoch === 'number' ? payload.epoch : 0;
+      if (label && epoch > 0) {
+        const prev = popoutEpochByLabel.get(label) || 0;
+        if (epoch > prev) popoutEpochByLabel.set(label, epoch);
       }
+    });
+    void listenDesktopEvent<string | { label?: string; epoch?: number }>('pulseim:popout-closed', (payload) => {
+      const rawLabel = typeof payload === 'string' ? payload : payload?.label;
+      if (typeof rawLabel !== 'string' || !rawLabel.startsWith('popout-')) return;
+      if (typeof payload === 'object' && payload !== null && typeof payload.epoch === 'number') {
+        const latestEpoch = popoutEpochByLabel.get(rawLabel) || 0;
+        if (payload.epoch < latestEpoch) {
+          return;
+        }
+      }
+      const cid = rawLabel.slice('popout-'.length);
+      useChatStore.getState().unregisterPopoutConv(cid);
+    });
+    void listenDesktopEvent<{
+      text?: string;
+      type?: ToastTone;
+      options?: ToastOptions;
+    }>('pulseim:forward-toast', (payload) => {
+      if (!payload?.text) return;
+      useChatStore.getState().pushToast(payload.text, payload.type || 'info', payload.options);
     });
     void listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-out', (sig) => {
       if (!sig?.signalType) return;
-      useChatStore.getState().sendRtcSignal(sig);
+      void useChatStore.getState().sendRtcSignal(sig);
+    });
+    // 主窗会话列表元信息变动（上下线/群改名/备注/成员数/删除退群）实时同步至所有已开桌面独立小窗
+    useChatStore.subscribe((state, prevState) => {
+      if (state.conversations === prevState.conversations) return;
+      if (!state.token || state.openPopoutConvIds.length === 0) return;
+      for (const cid of state.openPopoutConvIds) {
+        const prevConv = prevState.conversations.find((c) => c.id === cid);
+        const nextConv = state.conversations.find((c) => c.id === cid);
+        if (isPopoutConvMetaChanged(prevConv, nextConv)) {
+          void emitDesktopEvent('pulseim:popout-conv-sync', {
+            conversationId: cid,
+            conversation: nextConv || null,
+            removed: Boolean(prevConv && !nextConv)
+          });
+        }
+      }
     });
     // 主窗隐藏到系统托盘时立即切入低功耗静止态并裁剪后台会话内存缓存，显著降低常驻 CPU 与内存
     void listenDesktopEvent<boolean>('pulseim:window-hidden', () => {
@@ -3374,25 +3856,41 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
   // 独立子窗（小窗/通话窗）在判断 token 前即无条件注册全部跨窗事件桥接，
   // 彻底解决 rememberSession=false 时子窗 sessionStorage 为空导致监听器未注册、白屏或信令失联的问题
   if (isPopoutChild && isTauriRuntime()) {
-    if (!isRtcWindow) {
-      // 独立通话窗由 RtcCallWindowApp 自行处理 pulseim:logout（先发 HANGUP/REJECT 再销毁），避免提前强关
-      void listenDesktopEvent<boolean>('pulseim:logout', () => {
-        void closeDesktopWindow();
-      });
-    }
+    const logoutListener = !isRtcWindow
+      ? [
+          // 独立通话窗由 RtcCallWindowApp 自行处理 pulseim:logout（先发 HANGUP/REJECT 再销毁），避免提前强关
+          listenDesktopEvent<boolean>('pulseim:logout', () => {
+            void closeDesktopWindow();
+          })
+        ]
+      : [];
     const baseChildListeners = [
+      ...logoutListener,
       listenDesktopEvent<{
         token: string;
         currentUser: UserProfile;
         theme?: 'light' | 'dark';
         hoverActionsEnabled?: boolean;
+        e2eeEnabledConvs?: Record<string, boolean>;
       }>('pulseim:session-sync', (payload) => {
         if (!payload?.token || !payload?.currentUser) return;
         useChatStore.getState().hydrateDesktopChildSession({
           ...payload,
           popoutConvId
         });
+        if (payload.e2eeEnabledConvs && typeof payload.e2eeEnabledConvs === 'object') {
+          useChatStore.setState({ e2eeEnabledConvs: payload.e2eeEnabledConvs });
+        }
       }),
+      listenDesktopEvent<{ userId?: string; e2eeEnabledConvs?: Record<string, boolean> }>(
+        'pulseim:e2ee-convs-change',
+        (payload) => {
+          if (!payload?.e2eeEnabledConvs || typeof payload.e2eeEnabledConvs !== 'object') return;
+          const myId = useChatStore.getState().currentUser?.id;
+          if (payload.userId && myId && String(payload.userId) !== String(myId)) return;
+          useChatStore.setState({ e2eeEnabledConvs: payload.e2eeEnabledConvs });
+        }
+      ),
       listenDesktopEvent<'light' | 'dark'>('pulseim:theme-change', (nextTheme) => {
         if (nextTheme === 'light' || nextTheme === 'dark') {
           useChatStore.getState().applyTheme(nextTheme);
@@ -3406,16 +3904,32 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
     ];
 
     if (isRtcWindow) {
-      void Promise.all([
+      childBootstrapReadyPromise = Promise.all([
         ...baseChildListeners,
         listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-signal-in', (sig) => {
           if (!sig?.signalType) return;
           emitRtcSignal(sig);
         })
-      ]);
+      ]).then(
+        () => undefined,
+        () => undefined
+      );
     } else if (popoutConvId) {
       const listenersReady = Promise.all([
         ...baseChildListeners,
+        listenDesktopEvent<{ timestamp?: number }>('pulseim:ws-reconnected', () => {
+          void useChatStore.getState().syncPopoutAfterReconnect(popoutConvId);
+        }),
+        listenDesktopEvent<{
+          conversationId: string;
+          conversation: Conversation | null;
+          removed?: boolean;
+          members?: ConversationMember[];
+        }>('pulseim:popout-conv-sync', (payload) => {
+          if (String(payload?.conversationId) === popoutConvId) {
+            useChatStore.getState().applyPopoutConvSync(payload);
+          }
+        }),
         listenDesktopEvent<ChatMessage>('pulseim:ws-chat-push', (msg) => {
           if (msg?.conversationId === popoutConvId) {
             useChatStore.getState().mergeIncomingForPopout(msg);
@@ -3486,7 +4000,11 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
           }
         })
       ]);
-      void listenersReady.then(() => {
+      childBootstrapReadyPromise = listenersReady.then(
+        () => undefined,
+        () => undefined
+      );
+      void childBootstrapReadyPromise.then(() => {
         void emitDesktopEvent('pulseim:popout-ready', popoutConvId);
       });
     }
@@ -3498,7 +4016,8 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
         localStorage.getItem(`im_drafts_${store.currentUser.id}`),
         {}
       );
-      useChatStore.setState({ drafts });
+      const e2eeEnabledConvs = loadE2eeEnabledConvsForUser(store.currentUser.id);
+      useChatStore.setState({ drafts, e2eeEnabledConvs });
     } catch {
       // ignore
     }
@@ -3522,4 +4041,5 @@ export function bootstrapChatStore(opts?: { popoutConvId?: string | null; isRtcW
       void store.loadPopoutThread(popoutConvId);
     }
   }
+  return childBootstrapReadyPromise;
 }

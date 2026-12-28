@@ -12,6 +12,61 @@ import {
 } from './chatMessageDomain';
 
 export const E2EE_CONVS_STORAGE_KEY = 'pulseim_e2ee_convs';
+export const E2EE_CONVS_STORAGE_PREFIX = 'pulseim_e2ee_convs_';
+
+function normalizeE2eeConvsMap(raw: unknown): Record<string, boolean> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (k && v === true) {
+      out[k] = true;
+    }
+  }
+  return out;
+}
+
+export function e2eeConvsStorageKeyForUser(userId?: string | null): string {
+  const clean = userId ? String(userId).trim() : '';
+  return clean ? `${E2EE_CONVS_STORAGE_PREFIX}${clean}` : '';
+}
+
+/**
+ * 按账号隔离读取端到端加密会话开关；首次加载时兼容迁移旧版全局键并清理旧键防跨账号污染。
+ */
+export function loadE2eeEnabledConvsForUser(userId?: string | null): Record<string, boolean> {
+  const scopedKey = e2eeConvsStorageKeyForUser(userId);
+  if (!scopedKey || typeof localStorage === 'undefined') return {};
+  try {
+    const scopedRaw = localStorage.getItem(scopedKey);
+    if (scopedRaw !== null) {
+      return normalizeE2eeConvsMap(safeJsonParse<Record<string, boolean>>(scopedRaw, {}));
+    }
+    const legacyRaw = localStorage.getItem(E2EE_CONVS_STORAGE_KEY);
+    if (legacyRaw !== null) {
+      const migrated = normalizeE2eeConvsMap(safeJsonParse<Record<string, boolean>>(legacyRaw, {}));
+      localStorage.setItem(scopedKey, JSON.stringify(migrated));
+      localStorage.removeItem(E2EE_CONVS_STORAGE_KEY);
+      return migrated;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+export function saveE2eeEnabledConvsForUser(
+  userId: string | null | undefined,
+  nextMap: Record<string, boolean>
+): void {
+  const scopedKey = e2eeConvsStorageKeyForUser(userId);
+  if (!scopedKey || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(scopedKey, JSON.stringify(normalizeE2eeConvsMap(nextMap)));
+    localStorage.removeItem(E2EE_CONVS_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface MemoryThreadEntry {
   messages: ChatMessage[];

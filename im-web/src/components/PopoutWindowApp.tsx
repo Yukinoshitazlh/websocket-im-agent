@@ -6,6 +6,16 @@ import {
   GlassProvider,
   type GlassStrings
 } from '@ttqtt/liquid-glass-react';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog';
 import { useChatStore } from '../stores/chat';
 import type { Conversation, ConversationMember, UserProfile } from '../types/im';
 import {
@@ -62,6 +72,8 @@ function PopoutWindowShell({ convId }: { convId: string }) {
   const setViewingBundle = useChatStore((s) => s.setViewingBundle);
   const viewingProfile = useChatStore((s) => s.viewingProfile);
   const setViewingProfile = useChatStore((s) => s.setViewingProfile);
+  const confirmDialog = useChatStore((s) => s.confirmDialog);
+  const resolveConfirm = useChatStore((s) => s.resolveConfirm);
   const popoutMembers = useChatStore((s) => s.popoutMembersByConv[convId] || EMPTY_MEMBERS);
 
   // 订阅系统级最大化状态（兼容 Windows 贴边/Win+Up 快捷键与按钮同步）
@@ -115,6 +127,10 @@ function PopoutWindowShell({ convId }: { convId: string }) {
     [convId]
   );
 
+  const handleOpenDirectChatFromProfile = useCallback((targetConvId: string) => {
+    void emitDesktopEvent('pulseim:focus-conversation', { conversationId: targetConvId });
+  }, []);
+
   return (
     <div className="desktop-popout-root">
       <PopoutChatPane
@@ -163,9 +179,37 @@ function PopoutWindowShell({ convId }: { convId: string }) {
             profile={viewingProfile}
             onClose={() => setViewingProfile(null)}
             onStartCall={handleStartCallFromProfile}
+            onOpenDirectChat={handleOpenDirectChatFromProfile}
           />
         ) : null}
       </Suspense>
+
+      <AlertDialog
+        open={Boolean(confirmDialog)}
+        onOpenChange={(next) => {
+          if (!next) resolveConfirm(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmDialog?.title || ''}</AlertDialogTitle>
+            {confirmDialog?.message ? (
+              <AlertDialogDescription>{confirmDialog.message}</AlertDialogDescription>
+            ) : null}
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => resolveConfirm(false)}>
+              {confirmDialog?.cancelLabel || '取消'}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              destructive={Boolean(confirmDialog?.destructive)}
+              onClick={() => resolveConfirm(true)}
+            >
+              {confirmDialog?.confirmLabel || '确定'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {lightboxUrl ? (
         <div className="lightbox" onClick={() => setLightboxUrl(null)}>

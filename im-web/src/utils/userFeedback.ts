@@ -145,7 +145,7 @@ export function humanizeToast(
     const head = cleaned.slice(0, sepIdx).trim();
     const tail = cleaned.slice(sepIdx + 1).trim();
     if (tail) {
-      if (looksTechnicalEnglish(tail)) {
+      if (tone !== 'success' && looksTechnicalEnglish(tail)) {
         return {
           title: head,
           description: '请检查网络或稍后再试',
@@ -160,8 +160,8 @@ export function humanizeToast(
     }
   }
 
-  // 5. 兜底：如果整段文本都是英文报错，转换成友好中文
-  if (looksTechnicalEnglish(cleaned)) {
+  // 5. 兜底：如果整段文本都是英文报错，转换成友好中文（成功提示保留原始路径/文件名，不做错误替换）
+  if (tone !== 'success' && looksTechnicalEnglish(cleaned)) {
     return {
       title: tone === 'error' ? '操作未能完成' : '系统提示',
       description: '请稍后重试',

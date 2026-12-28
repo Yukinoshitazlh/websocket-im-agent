@@ -41,9 +41,11 @@ interface ProfileModalProps {
   profile: UserProfile | null;
   onClose: () => void;
   onStartCall?: (user: UserProfile, callType: 'AUDIO' | 'VIDEO') => Promise<void>;
+  /** 独立小窗等子窗口模式下点击「发消息」时通知宿主聚焦主窗并切换到目标会话 */
+  onOpenDirectChat?: (convId: string) => void;
 }
 
-export function ProfileModal({ profile, onClose, onStartCall }: ProfileModalProps) {
+export function ProfileModal({ profile, onClose, onStartCall, onOpenDirectChat }: ProfileModalProps) {
   const currentUser = useChatStore((s) => s.currentUser);
   const wsState = useChatStore((s) => s.wsState);
   const demoMode = useChatStore((s) => s.demoMode);
@@ -380,6 +382,10 @@ export function ProfileModal({ profile, onClose, onStartCall }: ProfileModalProp
     setRelationBusy(true);
     try {
       await acceptFriendRequest(profile.pendingRequestId);
+      const nextConvId = useChatStore.getState().activeConvId;
+      if (onOpenDirectChat && nextConvId) {
+        onOpenDirectChat(nextConvId);
+      }
       onClose();
     } catch (err: any) {
       pushToast(err.message || '同意好友申请失败', 'error');
@@ -442,7 +448,12 @@ export function ProfileModal({ profile, onClose, onStartCall }: ProfileModalProp
     if (!profile) return;
     try {
       await startDirect(profile.id);
-      setNavTab('chats');
+      const targetConvId = useChatStore.getState().activeConvId;
+      if (onOpenDirectChat && targetConvId) {
+        onOpenDirectChat(targetConvId);
+      } else {
+        setNavTab('chats');
+      }
       onClose();
     } catch (err: any) {
       pushToast(err.message || '打开私聊失败', 'error');
@@ -474,12 +485,24 @@ export function ProfileModal({ profile, onClose, onStartCall }: ProfileModalProp
     <Dialog
       open={Boolean(profile)}
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next) {
+          if (useChatStore.getState().lightboxUrl) {
+            setLightboxUrl(null);
+            return;
+          }
+          onClose();
+        }
       }}
     >
       <DialogContent
         hideClose
         onOpenAutoFocus={(e) => e.preventDefault()}
+        onEscapeKeyDown={(e) => {
+          if (useChatStore.getState().lightboxUrl) {
+            e.preventDefault();
+            setLightboxUrl(null);
+          }
+        }}
         className={isSelf ? 'sc-self-profile-dialog' : 'sc-other-profile-dialog'}
       >
         <DialogTitle className="sr-only">{isSelf ? '个人资料与状态' : '用户资料名片'}</DialogTitle>

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GlassProvider } from '@ttqtt/liquid-glass-react';
-import { useChatStore } from '../stores/chat';
+import { useChatStore, waitForChildBootstrapReady } from '../stores/chat';
 import type { RtcSignalPayload } from '../types/im';
 import {
   closeDesktopWindow,
@@ -44,13 +44,26 @@ async function forceDestroyRtcWindow(): Promise<void> {
  */
 export function RtcCallWindowApp() {
   const theme = useChatStore((s) => s.theme);
+  const currentUser = useChatStore((s) => s.currentUser);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
   const [initialOffer, setInitialOffer] = useState<RtcSignalPayload | null>(null);
   const [maximized, setMaximized] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const closeFallbackTimerRef = useRef<number | null>(null);
+  const destroyingRef = useRef(false);
 
   const clearOutgoing = useCallback(() => setOutgoingCall(null), []);
   const clearInitialOffer = useCallback(() => setInitialOffer(null), []);
+
+  const handleStandaloneClose = useCallback(() => {
+    if (closeFallbackTimerRef.current) {
+      window.clearTimeout(closeFallbackTimerRef.current);
+      closeFallbackTimerRef.current = null;
+    }
+    if (destroyingRef.current) return;
+    destroyingRef.current = true;
+    void forceDestroyRtcWindow();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -75,32 +88,56 @@ export function RtcCallWindowApp() {
     let active = true;
     const unlisteners: Array<() => void> = [];
 
+    const register = async <T,>(event: string, handler: (payload: T) => void): Promise<boolean> => {
+      const unlisten = await listenDesktopEvent<T>(event, handler);
+      if (!active) {
+        unlisten();
+        return false;
+      }
+      unlisteners.push(unlisten);
+      return true;
+    };
+
     const requestGracefulHangupAndClose = (timeoutMs = 800) => {
+      if (closeFallbackTimerRef.current) {
+        window.clearTimeout(closeFallbackTimerRef.current);
+        closeFallbackTimerRef.current = null;
+      }
       window.dispatchEvent(new CustomEvent('pulseim:rtc-window-force-hangup'));
-      window.setTimeout(() => {
-        void forceDestroyRtcWindow();
+      closeFallbackTimerRef.current = window.setTimeout(() => {
+        closeFallbackTimerRef.current = null;
+        handleStandaloneClose();
       }, timeoutMs);
     };
 
     void (async () => {
-      const u1 = await listenDesktopEvent<OutgoingCallRequest>('pulseim:rtc-start-call', (req) => {
+      const ok1 = await register<OutgoingCallRequest>('pulseim:rtc-start-call', (req) => {
         if (!active || !req?.peerUserId) return;
         setOutgoingCall(req);
       });
-      const u2 = await listenDesktopEvent<RtcSignalPayload>('pulseim:rtc-incoming-offer', (sig) => {
+      if (!ok1) return;
+
+      const ok2 = await register<RtcSignalPayload>('pulseim:rtc-incoming-offer', (sig) => {
         if (!active || !sig?.callId) return;
         setInitialOffer(sig);
       });
-      const u3 = await listenDesktopEvent<boolean>('pulseim:logout', () => {
+      if (!ok2) return;
+
+      const ok3 = await register<boolean>('pulseim:logout', () => {
         if (!active) return;
         // 登出前先向对端发出 HANGUP/REJECT 并释放音视频轨，再销毁窗口（不再直接粗暴 kill）
         requestGracefulHangupAndClose(500);
       });
-      const u4 = await listenDesktopEvent<boolean>('pulseim:rtc-request-close', () => {
+      if (!ok3) return;
+
+      const ok4 = await register<boolean>('pulseim:rtc-request-close', () => {
         if (!active) return;
         requestGracefulHangupAndClose(800);
       });
-      unlisteners.push(u1, u2, u3, u4);
+      if (!ok4) return;
+
+      // 等待子窗 store 引导完成（pulseim:session-sync / pulseim:rtc-signal-in 等监听全部挂好）再通知宿主就绪
+      await waitForChildBootstrapReady().catch(() => {});
       if (active) {
         // 通知主窗口：独立通话窗已就绪，可以下发会话态、呼叫请求或来电 OFFER
         await emitDesktopEvent('pulseim:rtc-window-ready', true);
@@ -109,20 +146,24 @@ export function RtcCallWindowApp() {
 
     return () => {
       active = false;
+      if (closeFallbackTimerRef.current) {
+        window.clearTimeout(closeFallbackTimerRef.current);
+        closeFallbackTimerRef.current = null;
+      }
       unlisteners.forEach((fn) => fn());
     };
-  }, []);
+  }, [handleStandaloneClose]);
 
   return (
     <GlassProvider theme={theme} quality="balanced">
       <div className="desktop-rtc-root">
         <RtcCallModal
           standaloneMode="desktop"
-          outgoingRequest={outgoingCall}
+          outgoingRequest={currentUser ? outgoingCall : null}
           onClearOutgoing={clearOutgoing}
-          initialOfferSignal={initialOffer}
+          initialOfferSignal={currentUser ? initialOffer : null}
           onClearInitialOffer={clearInitialOffer}
-          onStandaloneClose={() => void forceDestroyRtcWindow()}
+          onStandaloneClose={handleStandaloneClose}
         />
         {!maximized && !fullscreen ? (
           <div className="desktop-subwin-resize-layer" aria-hidden="true">

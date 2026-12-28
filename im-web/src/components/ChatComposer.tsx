@@ -84,7 +84,12 @@ export interface ChatComposerProps {
   onRemovePendingFile: (id: string) => void;
   onEmojiOpenChange: (open: boolean) => void;
   onInsertEmoji: (emo: string) => void;
-  onSendAudioMessage: (blob: Blob, durationSec: number, transcript?: string) => Promise<void>;
+  onSendAudioMessage: (
+    blob: Blob,
+    durationSec: number,
+    transcript?: string,
+    targetConvId?: string
+  ) => Promise<void>;
   onAudioError: (msg: string) => void;
   onAiMenuOpenChange: (open: boolean) => void;
   onStartRtcCall: (req: OutgoingCallRequest) => void;
@@ -360,7 +365,10 @@ export function ChatComposer({
             <VoiceRecorderButton
               variant="toolbar"
               disabled={!activeConversation}
-              onSendAudio={onSendAudioMessage}
+              conversationId={activeConversation?.id}
+              onSendAudio={(blob, durationSec, transcript, targetConvId) =>
+                onSendAudioMessage(blob, durationSec, transcript, targetConvId ?? activeConversation?.id)
+              }
               onError={onAudioError}
             />
 

@@ -15,12 +15,13 @@ export function BrandLogo({ size = 40 }: BrandLogoProps) {
 
   return (
     <svg
-      className="brand-logo-svg"
+      className="brand-logo-svg pointer-events-none"
       width={size}
       height={size}
       viewBox="0 0 512 512"
       role="img"
       aria-label="脉信 PulseIM"
+      style={{ pointerEvents: 'none' }}
     >
       <defs>
         <linearGradient id={bgId} x1="0" y1="0" x2="1" y2="1">

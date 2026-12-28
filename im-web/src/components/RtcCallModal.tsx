@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
@@ -46,6 +53,7 @@ import {
 } from '../utils/rtcHelpers';
 import {
   closeDesktopWindow,
+  emitDesktopEvent,
   isDesktopWindowFullscreen,
   isTauriRuntime,
   listenDesktopWindowMaximized,
@@ -55,6 +63,7 @@ import {
   startDesktopWindowDragging,
   toggleMaximizeDesktopWindow
 } from '../utils/runtime';
+import type { ToastTone } from '../utils/userFeedback';
 import { UserAvatar } from './UserAvatar';
 
 export { openCallPopupWindow };
@@ -79,6 +88,8 @@ interface RtcCallModalProps {
   onClearInitialOffer?: () => void;
   /** 独立窗口挂断后通知宿主关闭 */
   onStandaloneClose?: () => void;
+  /** 通话回归 idle 时通知宿主（用于主窗回退模式自动复位 desktopRtcFallback） */
+  onCallIdle?: () => void;
   /** 当桌面端独立通话窗处于活跃状态时挂起主窗信令监听，避免双窗争抢信令 */
   suspended?: boolean;
 }
@@ -92,6 +103,7 @@ export function RtcCallModal({
   initialOfferSignal,
   onClearInitialOffer,
   onStandaloneClose,
+  onCallIdle,
   suspended = false
 }: RtcCallModalProps) {
   const currentUser = useChatStore((s) => s.currentUser);
@@ -166,6 +178,8 @@ export function RtcCallModal({
   const dockingBackRef = useRef(false);
   const onStandaloneCloseRef = useRef(onStandaloneClose);
   onStandaloneCloseRef.current = onStandaloneClose;
+  const onCallIdleRef = useRef(onCallIdle);
+  onCallIdleRef.current = onCallIdle;
   const suspendedRef = useRef(suspended);
   suspendedRef.current = suspended;
 
@@ -209,7 +223,15 @@ export function RtcCallModal({
   /** 双向同时呼叫碰撞时暂存对方 OFFER（用于兼容旧版客户端回复 BUSY 时的无缝回退接通） */
   const collidingIncomingOfferRef = useRef<{ offer: RtcSignalPayload; receivedAt: number } | null>(null);
   /** 正在进行中的本地媒体采集 Promise，双向呼叫礼让合并时直接复用，避免 Windows 重复抢占摄像头 */
-  const pendingMediaPromiseRef = useRef<{ wantVideo: boolean; promise: Promise<AcquiredMediaResult> } | null>(null);
+  const pendingMediaPromiseRef = useRef<{
+    wantVideo: boolean;
+    promise: Promise<AcquiredMediaResult>;
+    adopted: boolean;
+  } | null>(null);
+  const micSwitchSeqRef = useRef(0);
+  const camSwitchSeqRef = useRef(0);
+  const screenSharePendingRef = useRef(false);
+  const closingStandaloneRef = useRef(false);
   const acceptIncomingOfferRef = useRef<
     ((offerSig: RtcSignalPayload, opts?: { autoMerged?: boolean; existingPopup?: Window | null }) => Promise<void>) | null
   >(null);
@@ -244,12 +266,15 @@ export function RtcCallModal({
   const attachStreams = useCallback(() => {
     const localMedia = screenStreamRef.current || localStreamRef.current;
     if (localVideoRef.current && localMedia) {
+      localVideoRef.current.muted = true;
       if (localVideoRef.current.srcObject !== localMedia) {
         localVideoRef.current.srcObject = localMedia;
       }
       void localVideoRef.current.play().catch(() => {});
     }
     if (remoteVideoRef.current && remoteStreamRef.current) {
+      // 所有远端通话音频均由常驻 <audio ref={remoteAudioRef} /> 单轨承载，视频节点恒静音防双轨叠音及扬声器静音/切设备失效
+      remoteVideoRef.current.muted = true;
       if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
       }
@@ -269,19 +294,40 @@ export function RtcCallModal({
   }, []);
 
   const teardownCall = useCallback(
-    (notifyRemote = false, signalType: 'HANGUP' | 'REJECT' = 'HANGUP', reason?: string) => {
+    (
+      notifyRemote = false,
+      signalType: 'HANGUP' | 'REJECT' = 'HANGUP',
+      reason?: string,
+      terminalToast?: { text: string; type?: ToastTone }
+    ) => {
       clearCallTimers();
       const activePeer = peerRef.current;
       const activeCallId = callIdRef.current;
+      const activeBaseType = baseCallTypeRef.current;
+      let signalPromise: Promise<unknown> | null = null;
       if (notifyRemote && activePeer && activeCallId) {
-        sendRtcSignalRef.current({
+        const res = sendRtcSignalRef.current({
           callId: activeCallId,
           conversationId: activePeer.conversationId,
           toUserId: activePeer.userId,
           signalType,
-          mediaType: baseCallTypeRef.current,
+          mediaType: activeBaseType,
           reason
         });
+        if (res && typeof (res as Promise<unknown>).then === 'function') {
+          signalPromise = res as Promise<unknown>;
+        }
+      }
+      let toastPromise: Promise<unknown> | null = null;
+      if (terminalToast?.text) {
+        if (isDesktopStandalone && isTauriRuntime()) {
+          toastPromise = emitDesktopEvent('pulseim:forward-toast', {
+            text: terminalToast.text,
+            type: terminalToast.type || 'info'
+          });
+        } else {
+          pushToastRef.current(terminalToast.text, terminalToast.type || 'info');
+        }
       }
       if (screenStreamRef.current) {
         screenStreamRef.current.getTracks().forEach((t) => {
@@ -311,6 +357,9 @@ export function RtcCallModal({
       pendingOfferRef.current = null;
       collidingIncomingOfferRef.current = null;
       pendingMediaPromiseRef.current = null;
+      screenSharePendingRef.current = false;
+      micSwitchSeqRef.current++;
+      camSwitchSeqRef.current++;
       if (activeCallId) {
         pendingIceByCallIdRef.current.delete(activeCallId);
       }
@@ -370,9 +419,22 @@ export function RtcCallModal({
         void document.exitFullscreen().catch(() => {});
       }
 
-      if (isDesktopStandalone) {
-        void setDesktopWindowFullscreen(false);
-        onStandaloneCloseRef.current?.();
+      onCallIdleRef.current?.();
+
+      if (isDesktopStandalone && !closingStandaloneRef.current) {
+        closingStandaloneRef.current = true;
+        const flushAndClose = async () => {
+          const waits: Array<Promise<unknown>> = [];
+          if (signalPromise) waits.push(signalPromise.catch(() => {}));
+          if (toastPromise) waits.push(toastPromise.catch(() => {}));
+          waits.push(setDesktopWindowFullscreen(false).catch(() => {}));
+          await Promise.race([
+            Promise.allSettled(waits),
+            new Promise((resolve) => window.setTimeout(resolve, 450))
+          ]);
+          onStandaloneCloseRef.current?.();
+        };
+        void flushAndClose();
       }
     },
     [clearCallTimers, isDesktopStandalone]
@@ -479,8 +541,7 @@ export function RtcCallModal({
 
       if (connState === 'failed' || connState === 'closed' || iceState === 'failed' || iceState === 'closed') {
         if (statusRef.current !== 'idle') {
-          pushToastRef.current('音视频通话连接已断开', 'info');
-          teardownCall(false);
+          teardownCall(false, 'HANGUP', undefined, { text: '音视频通话连接已断开', type: 'info' });
         }
         return;
       }
@@ -493,8 +554,7 @@ export function RtcCallModal({
               pcRef.current === pc &&
               (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected')
             ) {
-              pushToastRef.current('网络波动导致通话断开', 'info');
-              teardownCall(false);
+              teardownCall(false, 'HANGUP', undefined, { text: '网络波动导致通话断开', type: 'info' });
             }
           }, 5000);
         }
@@ -607,6 +667,10 @@ export function RtcCallModal({
     }
   }, []);
 
+  const canRenegotiateNow = useCallback((pc: RTCPeerConnection | null): boolean => {
+    return Boolean(pc && pcRef.current === pc && statusRef.current === 'connected' && pc.signalingState === 'stable');
+  }, []);
+
   const renegotiateWithPeer = useCallback(
     async (
       pc: RTCPeerConnection,
@@ -615,7 +679,9 @@ export function RtcCallModal({
       iceRestart = false
     ) => {
       const activePeer = peerRef.current;
-      if (!activePeer || !callIdRef.current) return;
+      if (!activePeer || !callIdRef.current || pcRef.current !== pc) return;
+      if (pc.signalingState !== 'stable') return;
+      if (!iceRestart && statusRef.current !== 'connected') return;
       makingOfferRef.current = true;
       // 暂存重协商期间产生的新 ufrag ICE 候选，确保 RENEGOTIATE SDP 先于新候选送达对端
       sdpSentRef.current = false;
@@ -623,7 +689,8 @@ export function RtcCallModal({
       try {
         const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
         await pc.setLocalDescription(offer);
-        sendRtcSignalRef.current({
+        if (pcRef.current !== pc || !callIdRef.current) return;
+        await sendRtcSignalRef.current({
           callId: callIdRef.current,
           conversationId: activePeer.conversationId,
           toUserId: activePeer.userId,
@@ -676,13 +743,12 @@ export function RtcCallModal({
       connectTimeoutRef.current = window.setTimeout(() => {
         connectTimeoutRef.current = null;
         if (callIdRef.current === callId && statusRef.current === 'connecting') {
-          pushToastRef.current(
-            hasTurnRelayRef.current
+          teardownCall(true, 'HANGUP', '通话连接超时', {
+            text: hasTurnRelayRef.current
               ? '通话暂时未能接通：当前网络波动较大，请稍后重拨'
               : '通话暂时未能接通：当前网络环境受限，请切换网络后重拨',
-            'warning'
-          );
-          teardownCall(true, 'HANGUP', '通话连接超时');
+            type: 'warning'
+          });
         }
       }, 20000);
     },
@@ -699,6 +765,7 @@ export function RtcCallModal({
       if (req.popupWindow && !req.popupWindow.closed) {
         try { req.popupWindow.close(); } catch { /* ignore */ }
       }
+      onCallIdleRef.current?.();
       return;
     }
     if (statusRef.current !== 'idle') {
@@ -725,7 +792,10 @@ export function RtcCallModal({
       if (req.popupWindow && !req.popupWindow.closed) {
         try { req.popupWindow.close(); } catch { /* ignore */ }
       }
-      pushToastRef.current('当前环境不支持 WebRTC 音视频通话（需 HTTPS 或本地桌面端）', 'error');
+      teardownCall(false, 'HANGUP', undefined, {
+        text: '当前环境不支持 WebRTC 音视频通话（需 HTTPS 或本地桌面端）',
+        type: 'error'
+      });
       return;
     }
 
@@ -766,9 +836,10 @@ export function RtcCallModal({
           selectedMicIdRef.current,
           selectedCamIdRef.current
         );
-        pendingMediaPromiseRef.current = { wantVideo, promise: mediaPromise };
+        const mediaEntry = { wantVideo, promise: mediaPromise, adopted: false };
+        pendingMediaPromiseRef.current = mediaEntry;
         const acquired = await mediaPromise;
-        if (pendingMediaPromiseRef.current?.promise === mediaPromise) {
+        if (pendingMediaPromiseRef.current === mediaEntry) {
           pendingMediaPromiseRef.current = null;
         }
         const stream = acquired.stream;
@@ -776,8 +847,8 @@ export function RtcCallModal({
 
         const iceConfig = await iceConfigPromise;
         if (callIdRef.current !== callId || statusRef.current === 'idle') {
-          // 若已被双向呼叫自动合并接管并复用同一媒体流，则切勿停止正在使用的流
-          if (stream && localStreamRef.current !== stream) {
+          // 若已被双向呼叫自动合并接管（adopted）或已绑定 localStreamRef，切勿提前停止共享流音视频轨
+          if (stream && !mediaEntry.adopted && localStreamRef.current !== stream) {
             stream.getTracks().forEach((t) => t.stop());
           }
           return;
@@ -817,7 +888,11 @@ export function RtcCallModal({
           makingOfferRef.current = false;
         }
 
-        const ok = sendRtcSignalRef.current({
+        if (callIdRef.current !== callId || pcRef.current !== pc || (statusRef.current as CallStatus) === 'idle') {
+          return;
+        }
+
+        const ok = await sendRtcSignalRef.current({
           callId,
           conversationId: req.conversationId,
           toUserId: req.peerUserId,
@@ -836,8 +911,10 @@ export function RtcCallModal({
         // 45 秒无人接听自动挂断
         ringTimeoutRef.current = window.setTimeout(() => {
           if (callIdRef.current === callId && statusRef.current === 'ringing-out') {
-            pushToastRef.current('对方暂时无人接听，已自动挂断', 'info');
-            teardownCall(true, 'HANGUP', '呼叫超时');
+            teardownCall(true, 'HANGUP', '呼叫超时', {
+              text: '对方暂时无人接听，已自动挂断',
+              type: 'info'
+            });
           }
         }, 45000);
       } catch (err: any) {
@@ -851,8 +928,10 @@ export function RtcCallModal({
           void acceptIncomingOfferRef.current?.(fallbackOffer, { autoMerged: true });
           return;
         }
-        pushToastRef.current(formatMediaError(err, req.callType === 'VIDEO'), 'error');
-        teardownCall(false);
+        teardownCall(false, 'HANGUP', undefined, {
+          text: formatMediaError(err, req.callType === 'VIDEO'),
+          type: 'error'
+        });
       }
     })();
   }, [outgoingRequest, adoptWebPopupWindow, attachStreams, createPeerConnection, flushOutgoingIce, teardownCall]);
@@ -862,7 +941,22 @@ export function RtcCallModal({
     if (!initialOfferSignal) return;
     const sig = initialOfferSignal;
     onClearInitialOffer?.();
-    if (statusRef.current !== 'idle') return;
+    if (statusRef.current !== 'idle') {
+      if (sig.callId && sig.callId === callIdRef.current) return;
+      const incomingFrom = String(sig.fromUserId || '');
+      const activePeerId = String(peerRef.current?.userId || '');
+      if (!incomingFrom || incomingFrom !== activePeerId) {
+        void sendRtcSignalRef.current({
+          callId: sig.callId,
+          conversationId: sig.conversationId,
+          toUserId: incomingFrom,
+          signalType: 'BUSY',
+          mediaType: sig.mediaType,
+          reason: '对方正在通话中'
+        });
+      }
+      return;
+    }
     callIdRef.current = sig.callId;
     isCallerRef.current = false;
     iceRestartTriedRef.current = false;
@@ -904,8 +998,7 @@ export function RtcCallModal({
           (!sig.callId || !callIdRef.current || sig.callId === callIdRef.current) &&
           (sig.signalType === 'ANSWER' || sig.signalType === 'REJECT' || sig.signalType === 'HANGUP')
         ) {
-          pushToastRef.current('已在其他登录端处理该通话', 'info');
-          teardownCall(false);
+          teardownCall(false, 'HANGUP', undefined, { text: '已在其他登录端处理该通话', type: 'info' });
         }
         return;
       }
@@ -1016,6 +1109,17 @@ export function RtcCallModal({
         return;
       }
 
+      // 空闲态或尚未绑定 callId 时，直接忽略旧通话迟到的终态与媒体状态信令，绝不误杀刚打开的新通话窗
+      if (
+        (statusRef.current === 'idle' || !callIdRef.current) &&
+        (sig.signalType === 'HANGUP' ||
+          sig.signalType === 'REJECT' ||
+          sig.signalType === 'BUSY' ||
+          sig.signalType === 'MEDIA_STATE')
+      ) {
+        return;
+      }
+
       // 双向屏幕共享媒体状态通知（兼容复用的 video transceiver，不依赖二次 ontrack）
       if (sig.signalType === 'MEDIA_STATE') {
         if (sig.reason === 'SCREEN_START') {
@@ -1056,7 +1160,7 @@ export function RtcCallModal({
               setRemoteHasVideo(false);
             }
 
-            sendRtcSignalRef.current({
+            await sendRtcSignalRef.current({
               callId: sig.callId,
               conversationId: sig.conversationId,
               toUserId: peerUid,
@@ -1101,8 +1205,10 @@ export function RtcCallModal({
               checkPeerConnected(pc);
             }
           } catch (e: any) {
-            pushToastRef.current('建立通话连接失败：' + (e?.message || ''), 'error');
-            teardownCall(true);
+            teardownCall(true, 'HANGUP', undefined, {
+              text: '建立通话连接失败：' + (e?.message || ''),
+              type: 'error'
+            });
           }
         })();
         return;
@@ -1151,8 +1257,10 @@ export function RtcCallModal({
       }
 
       if (sig.signalType === 'REJECT') {
-        pushToastRef.current(sig.reason || `${peerRef.current?.nickname || '对方'} 拒绝了通话邀请`, 'info');
-        teardownCall(false);
+        teardownCall(false, 'HANGUP', undefined, {
+          text: sig.reason || `${peerRef.current?.nickname || '对方'} 拒绝了通话邀请`,
+          type: 'info'
+        });
         return;
       }
 
@@ -1195,14 +1303,18 @@ export function RtcCallModal({
           void acceptIncomingOfferRef.current?.(colliding.offer, { autoMerged: true });
           return;
         }
-        pushToastRef.current(sig.reason || '对方正在通话中', 'info');
-        teardownCall(false);
+        teardownCall(false, 'HANGUP', undefined, {
+          text: sig.reason || '对方正在通话中',
+          type: 'info'
+        });
         return;
       }
 
       if (sig.signalType === 'HANGUP') {
-        pushToastRef.current(sig.reason || '对方已挂断通话', 'info');
-        teardownCall(false);
+        teardownCall(false, 'HANGUP', undefined, {
+          text: sig.reason || '对方已挂断通话',
+          type: 'info'
+        });
       }
     });
   }, [armConnectingWatchdog, attachStreams, checkPeerConnected, clearCallTimers, flushOutgoingIce, flushPendingIce, teardownCall]);
@@ -1247,7 +1359,9 @@ export function RtcCallModal({
         const endSig = statusRef.current === 'ringing-in' ? 'REJECT' : 'HANGUP';
         teardownCall(true, endSig, '通话已结束');
       } else {
-        onStandaloneCloseRef.current?.();
+        void setDesktopWindowFullscreen(false).catch(() => {}).finally(() => {
+          onStandaloneCloseRef.current?.();
+        });
       }
     };
     window.addEventListener('pulseim:rtc-window-force-hangup', onForceHangup);
@@ -1331,8 +1445,10 @@ export function RtcCallModal({
       const wantVideo = offerSig.mediaType === 'VIDEO' || offerSig.mediaType === 'SCREEN';
 
       if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
-        pushToastRef.current('当前环境不支持 WebRTC 音视频通话（需 HTTPS 或本地桌面端）', 'error');
-        teardownCall(true, 'REJECT', '对方浏览器不支持 WebRTC');
+        teardownCall(true, 'REJECT', '对方浏览器不支持 WebRTC', {
+          text: '当前环境不支持 WebRTC 音视频通话（需 HTTPS 或本地桌面端）',
+          type: 'error'
+        });
         return;
       }
 
@@ -1361,6 +1477,8 @@ export function RtcCallModal({
         if (opts?.autoMerged) {
           let existingStream = localStreamRef.current;
           if (!existingStream && pendingMediaPromiseRef.current) {
+            // 同步标记 adopted=true，防止外呼协程在 mediaPromise resolve 后误把共享流音视频轨提前 stop()
+            pendingMediaPromiseRef.current.adopted = true;
             try {
               const inflight = await pendingMediaPromiseRef.current.promise;
               existingStream = inflight.stream;
@@ -1470,7 +1588,11 @@ export function RtcCallModal({
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
 
-        const ok = sendRtcSignalRef.current({
+        if (callIdRef.current !== offerSig.callId || pcRef.current !== pc || (statusRef.current as CallStatus) === 'idle') {
+          return;
+        }
+
+        const ok = await sendRtcSignalRef.current({
           callId: offerSig.callId,
           conversationId: activePeer.conversationId,
           toUserId: activePeer.userId,
@@ -1493,8 +1615,10 @@ export function RtcCallModal({
         if (callIdRef.current !== offerSig.callId) {
           return;
         }
-        pushToastRef.current(formatMediaError(err, offerSig.mediaType === 'VIDEO'), 'error');
-        teardownCall(true, 'REJECT', '接听失败，请稍后重试');
+        teardownCall(true, 'REJECT', '接听失败，请稍后重试', {
+          text: formatMediaError(err, offerSig.mediaType === 'VIDEO'),
+          type: 'error'
+        });
       } finally {
         acceptingRef.current = false;
         setAccepting(false);
@@ -1526,19 +1650,27 @@ export function RtcCallModal({
     const liveAudioTracks = stream?.getAudioTracks().filter((t) => t.readyState === 'live') || [];
     if (liveAudioTracks.length === 0) {
       // 降级仅收听模式中点击麦克风：按需重新申请麦克风权限并热挂载到当前通话
+      const startCallId = callIdRef.current;
+      const opSeq = ++micSwitchSeqRef.current;
       void (async () => {
         if (!navigator.mediaDevices?.getUserMedia) {
           pushToastRef.current('当前环境不支持麦克风权限', 'error');
           return;
         }
+        let micStream: MediaStream | null = null;
+        let committed = false;
         try {
-          const micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
           const audioTrack = micStream.getAudioTracks()[0];
-          if (!audioTrack) return;
-          if (!localStreamRef.current) {
-            localStreamRef.current = micStream;
-          } else {
-            localStreamRef.current.addTrack(audioTrack);
+          if (
+            !audioTrack ||
+            !startCallId ||
+            callIdRef.current !== startCallId ||
+            statusRef.current === 'idle' ||
+            opSeq !== micSwitchSeqRef.current
+          ) {
+            micStream.getTracks().forEach((t) => t.stop());
+            return;
           }
           const pc = pcRef.current;
           if (pc) {
@@ -1551,17 +1683,36 @@ export function RtcCallModal({
                 audioTransceiver.currentDirection !== 'sendonly';
               audioTransceiver.direction = 'sendrecv';
               await audioTransceiver.sender.replaceTrack(audioTrack);
-              if (needsRenegotiate) {
+              if (needsRenegotiate && canRenegotiateNow(pc)) {
                 await renegotiateWithPeer(pc, baseCallTypeRef.current);
               }
             } else {
-              pc.addTrack(audioTrack, localStreamRef.current);
-              await renegotiateWithPeer(pc, baseCallTypeRef.current);
+              const hostStream = localStreamRef.current || micStream;
+              localStreamRef.current = hostStream;
+              if (hostStream !== micStream) {
+                hostStream.addTrack(audioTrack);
+              }
+              committed = true;
+              pc.addTrack(audioTrack, hostStream);
+              if (canRenegotiateNow(pc)) {
+                await renegotiateWithPeer(pc, baseCallTypeRef.current);
+              }
             }
+          }
+          if (!committed) {
+            if (!localStreamRef.current) {
+              localStreamRef.current = micStream;
+            } else {
+              localStreamRef.current.addTrack(audioTrack);
+            }
+            committed = true;
           }
           setMuted(false);
           pushToastRef.current('已开启麦克风', 'success');
         } catch (err: any) {
+          if (micStream && !committed) {
+            micStream.getTracks().forEach((t) => t.stop());
+          }
           pushToastRef.current(formatMediaError(err, false), 'warning');
         }
       })();
@@ -1579,22 +1730,31 @@ export function RtcCallModal({
     const liveVideoTracks = stream?.getVideoTracks().filter((t) => t.readyState === 'live') || [];
     if (liveVideoTracks.length === 0) {
       // 降级语音画面模式中点击摄像头：按需重新申请摄像头并热切换到当前通话
+      const startCallId = callIdRef.current;
+      const opSeq = ++camSwitchSeqRef.current;
       void (async () => {
         if (!navigator.mediaDevices?.getUserMedia) {
           pushToastRef.current('当前环境不支持摄像头权限', 'error');
           return;
         }
+        let camStream: MediaStream | null = null;
+        let committed = false;
         try {
-          const camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+          camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
           const videoTrack = camStream.getVideoTracks()[0];
-          if (!videoTrack) return;
-          if (!localStreamRef.current) {
-            localStreamRef.current = camStream;
-          } else {
-            localStreamRef.current.addTrack(videoTrack);
+          if (
+            !videoTrack ||
+            !startCallId ||
+            callIdRef.current !== startCallId ||
+            statusRef.current === 'idle' ||
+            opSeq !== camSwitchSeqRef.current
+          ) {
+            camStream.getTracks().forEach((t) => t.stop());
+            return;
           }
           const pc = pcRef.current;
-          if (pc) {
+          // 屏幕共享进行中开启摄像头时，仅写入 localStreamRef 供停止共享后恢复，严禁 replaceTrack 顶掉共享屏幕轨
+          if (pc && !screenSharingRef.current) {
             const videoTransceiver = pc
               .getTransceivers()
               .find((t) => t.sender === screenSenderRef.current || t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
@@ -1605,20 +1765,42 @@ export function RtcCallModal({
               videoTransceiver.direction = 'sendrecv';
               await videoTransceiver.sender.replaceTrack(videoTrack);
               screenSenderRef.current = videoTransceiver.sender;
-              if (needsRenegotiate) {
+              if (needsRenegotiate && canRenegotiateNow(pc)) {
                 await renegotiateWithPeer(pc, 'VIDEO');
               }
             } else {
-              screenSenderRef.current = pc.addTrack(videoTrack, localStreamRef.current);
-              await renegotiateWithPeer(pc, 'VIDEO');
+              const hostStream = localStreamRef.current || camStream;
+              localStreamRef.current = hostStream;
+              if (hostStream !== camStream) {
+                hostStream.addTrack(videoTrack);
+              }
+              committed = true;
+              screenSenderRef.current = pc.addTrack(videoTrack, hostStream);
+              if (canRenegotiateNow(pc)) {
+                await renegotiateWithPeer(pc, 'VIDEO');
+              }
             }
+          }
+          if (!committed) {
+            if (!localStreamRef.current) {
+              localStreamRef.current = camStream;
+            } else {
+              localStreamRef.current.addTrack(videoTrack);
+            }
+            committed = true;
           }
           baseCallTypeRef.current = 'VIDEO';
           setBaseCallType('VIDEO');
           setCameraOff(false);
           attachStreams();
-          pushToastRef.current('已开启摄像头', 'success');
+          pushToastRef.current(
+            screenSharingRef.current ? '已开启摄像头（停止屏幕共享后自动切回摄像头画面）' : '已开启摄像头',
+            'success'
+          );
         } catch (err: any) {
+          if (camStream && !committed) {
+            camStream.getTracks().forEach((t) => t.stop());
+          }
           pushToastRef.current(formatMediaError(err, true), 'warning');
         }
       })();
@@ -1674,26 +1856,44 @@ export function RtcCallModal({
   }, [attachStreams]);
 
   const toggleScreenShare = async () => {
-    const pc = pcRef.current;
-    const activePeer = peerRef.current;
-    if (!pc || !activePeer) return;
+    const initialPc = pcRef.current;
+    const initialPeer = peerRef.current;
+    if (!initialPc || !initialPeer) return;
     if (screenSharingRef.current) {
       await stopScreenShare();
       return;
     }
+    if (screenSharePendingRef.current) return;
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
       pushToastRef.current('当前环境不支持屏幕共享', 'error');
       return;
     }
+    const startCallId = callIdRef.current;
+    screenSharePendingRef.current = true;
+    let screenStream: MediaStream | null = null;
+    let committed = false;
     try {
-      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const screenTrack = screenStream.getVideoTracks()[0];
-      if (!screenTrack) return;
-      screenStreamRef.current = screenStream;
+      const livePc = pcRef.current;
+      const livePeer = peerRef.current;
+      // 选屏弹窗等待期间若通话已挂断/切换或 PC 已关闭，立刻释放新采录屏流防止 Windows 录屏指示框常驻泄漏
+      if (
+        !screenTrack ||
+        !startCallId ||
+        callIdRef.current !== startCallId ||
+        statusRef.current === 'idle' ||
+        !livePc ||
+        livePc.signalingState === 'closed' ||
+        !livePeer
+      ) {
+        screenStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
 
       // 查找已存在的视频 transceiver（覆盖：视频通话、自己二次共享、以及接听过对方共享后方向为 recvonly 的场景）
-      const existingVideoTransceiver = pc
+      const existingVideoTransceiver = livePc
         .getTransceivers()
         .find((t) => t.sender === screenSenderRef.current || t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
 
@@ -1704,14 +1904,14 @@ export function RtcCallModal({
         existingVideoTransceiver.direction = 'sendrecv';
         await existingVideoTransceiver.sender.replaceTrack(screenTrack);
         screenSenderRef.current = existingVideoTransceiver.sender;
-        if (needsRenegotiate) {
-          await renegotiateWithPeer(pc, 'SCREEN', 'SCREEN_START');
+        if (needsRenegotiate && canRenegotiateNow(livePc)) {
+          await renegotiateWithPeer(livePc, 'SCREEN', 'SCREEN_START');
         } else {
           // 复用既有 sendrecv 通道时显式通知对方立即展开视频画面
-          sendRtcSignalRef.current({
+          void sendRtcSignalRef.current({
             callId: callIdRef.current,
-            conversationId: activePeer.conversationId,
-            toUserId: activePeer.userId,
+            conversationId: livePeer.conversationId,
+            toUserId: livePeer.userId,
             signalType: 'MEDIA_STATE',
             mediaType: 'SCREEN',
             reason: 'SCREEN_START'
@@ -1719,10 +1919,19 @@ export function RtcCallModal({
         }
       } else {
         // 语音通话首次开启屏幕共享：新增视频轨并向对端发起 RENEGOTIATE
-        screenSenderRef.current = pc.addTrack(screenTrack, screenStream);
-        await renegotiateWithPeer(pc, 'SCREEN', 'SCREEN_START');
+        screenSenderRef.current = livePc.addTrack(screenTrack, screenStream);
+        if (canRenegotiateNow(livePc)) {
+          await renegotiateWithPeer(livePc, 'SCREEN', 'SCREEN_START');
+        }
       }
 
+      if (callIdRef.current !== startCallId || (statusRef.current as CallStatus) === 'idle') {
+        screenStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      screenStreamRef.current = screenStream;
+      committed = true;
       screenTrack.onended = () => {
         if (screenStreamRef.current === screenStream) {
           void stopScreenShare();
@@ -1732,9 +1941,17 @@ export function RtcCallModal({
       setScreenSharing(true);
       attachStreams();
     } catch (err: any) {
+      if (screenStream && !committed) {
+        screenStream.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+      }
       if (err?.name && err.name !== 'AbortError' && err.name !== 'NotAllowedError') {
         pushToastRef.current('开启屏幕共享失败：' + (err.message || '请重试'), 'error');
       }
+    } finally {
+      screenSharePendingRef.current = false;
     }
   };
 
@@ -1862,16 +2079,51 @@ export function RtcCallModal({
 
   const switchAudioInput = async (deviceId: string, label: string) => {
     setDeviceMenu(null);
-    setSelectedMicId(deviceId);
-    saveDeviceId(RTC_MIC_DEVICE_KEY, deviceId);
     if (!navigator.mediaDevices?.getUserMedia) return;
+    const currentMicId =
+      localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live')?.getSettings?.().deviceId || '';
+    if (deviceId && currentMicId && deviceId === currentMicId) {
+      setSelectedMicId(deviceId);
+      saveDeviceId(RTC_MIC_DEVICE_KEY, deviceId);
+      return;
+    }
+
+    const startCallId = callIdRef.current;
+    const opSeq = ++micSwitchSeqRef.current;
+    const constraints: MediaStreamConstraints = {
+      audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+      video: false
+    };
+    let nextStream: MediaStream | null = null;
+    let committed = false;
     try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
-        audio: deviceId ? { deviceId: { exact: deviceId } } : true,
-        video: false
-      });
+      try {
+        nextStream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (firstErr: any) {
+        // Windows 独占音频/蓝牙设备被旧轨占用时，先停旧轨再重试采集一次
+        const errName = String(firstErr?.name || '');
+        if ((errName === 'NotReadableError' || errName === 'TrackStartError') && localStreamRef.current) {
+          localStreamRef.current.getAudioTracks().forEach((old) => {
+            old.stop();
+            localStreamRef.current?.removeTrack(old);
+          });
+          nextStream = await navigator.mediaDevices.getUserMedia(constraints);
+        } else {
+          throw firstErr;
+        }
+      }
+
       const newTrack = nextStream.getAudioTracks()[0];
-      if (!newTrack) return;
+      if (
+        !newTrack ||
+        !startCallId ||
+        callIdRef.current !== startCallId ||
+        statusRef.current === 'idle' ||
+        opSeq !== micSwitchSeqRef.current
+      ) {
+        nextStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       newTrack.enabled = !muted;
 
       const pc = pcRef.current;
@@ -1885,36 +2137,58 @@ export function RtcCallModal({
             audioTransceiver.currentDirection !== 'sendonly';
           audioTransceiver.direction = 'sendrecv';
           await audioTransceiver.sender.replaceTrack(newTrack);
-          if (needsRenegotiate) {
+          if (needsRenegotiate && canRenegotiateNow(pc)) {
             await renegotiateWithPeer(pc, baseCallTypeRef.current);
           }
         } else {
           const hostStream = localStreamRef.current || new MediaStream();
           localStreamRef.current = hostStream;
+          hostStream.getAudioTracks().forEach((old) => {
+            old.stop();
+            hostStream.removeTrack(old);
+          });
+          hostStream.addTrack(newTrack);
+          committed = true;
           pc.addTrack(newTrack, hostStream);
-          await renegotiateWithPeer(pc, baseCallTypeRef.current);
+          if (canRenegotiateNow(pc)) {
+            await renegotiateWithPeer(pc, baseCallTypeRef.current);
+          }
         }
       }
 
-      if (localStreamRef.current) {
-        localStreamRef.current.getAudioTracks().forEach((old) => {
-          old.stop();
-          localStreamRef.current?.removeTrack(old);
-        });
-        localStreamRef.current.addTrack(newTrack);
-      } else {
-        localStreamRef.current = nextStream;
+      if (callIdRef.current !== startCallId || (statusRef.current as CallStatus) === 'idle') {
+        if (!committed) nextStream.getTracks().forEach((t) => t.stop());
+        return;
       }
+
+      if (!committed) {
+        if (localStreamRef.current) {
+          localStreamRef.current.getAudioTracks().forEach((old) => {
+            old.stop();
+            localStreamRef.current?.removeTrack(old);
+          });
+          localStreamRef.current.addTrack(newTrack);
+        } else {
+          localStreamRef.current = nextStream;
+        }
+        committed = true;
+      }
+      setSelectedMicId(deviceId);
+      saveDeviceId(RTC_MIC_DEVICE_KEY, deviceId);
       pushToastRef.current(`已切换麦克风：${label}`, 'success');
     } catch (err: any) {
+      if (nextStream && !committed) {
+        nextStream.getTracks().forEach((t) => t.stop());
+      }
       pushToastRef.current(formatMediaError(err, false), 'warning');
     }
   };
 
   const switchAudioOutput = async (deviceId: string, label: string) => {
     setDeviceMenu(null);
-    setSelectedSpeakerId(deviceId);
-    saveDeviceId(RTC_SPEAKER_DEVICE_KEY, deviceId);
+    if (deviceId && deviceId === selectedSpeakerIdRef.current) {
+      return;
+    }
     const audioEl = remoteAudioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
     if (!audioEl || typeof audioEl.setSinkId !== 'function') {
       pushToastRef.current('当前浏览器暂不支持切换扬声器输出设备', 'warning');
@@ -1922,6 +2196,8 @@ export function RtcCallModal({
     }
     try {
       await audioEl.setSinkId(deviceId);
+      setSelectedSpeakerId(deviceId);
+      saveDeviceId(RTC_SPEAKER_DEVICE_KEY, deviceId);
       pushToastRef.current(`已切换扬声器：${label}`, 'success');
     } catch {
       pushToastRef.current('切换扬声器设备失败，请检查设备连接状态', 'warning');
@@ -1930,16 +2206,51 @@ export function RtcCallModal({
 
   const switchVideoInput = async (deviceId: string, label: string) => {
     setDeviceMenu(null);
-    setSelectedCamId(deviceId);
-    saveDeviceId(RTC_CAM_DEVICE_KEY, deviceId);
     if (!navigator.mediaDevices?.getUserMedia) return;
+    const currentCamId =
+      localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live')?.getSettings?.().deviceId || '';
+    if (deviceId && currentCamId && deviceId === currentCamId) {
+      setSelectedCamId(deviceId);
+      saveDeviceId(RTC_CAM_DEVICE_KEY, deviceId);
+      return;
+    }
+
+    const startCallId = callIdRef.current;
+    const opSeq = ++camSwitchSeqRef.current;
+    const constraints: MediaStreamConstraints = {
+      audio: false,
+      video: deviceId ? { deviceId: { exact: deviceId } } : true
+    };
+    let nextStream: MediaStream | null = null;
+    let committed = false;
     try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: deviceId ? { deviceId: { exact: deviceId } } : true
-      });
+      try {
+        nextStream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (firstErr: any) {
+        // Windows 独占摄像头（DirectShow / Media Foundation）报 NotReadableError 时先停旧轨再重试采集
+        const errName = String(firstErr?.name || '');
+        if ((errName === 'NotReadableError' || errName === 'TrackStartError') && localStreamRef.current) {
+          localStreamRef.current.getVideoTracks().forEach((old) => {
+            old.stop();
+            localStreamRef.current?.removeTrack(old);
+          });
+          nextStream = await navigator.mediaDevices.getUserMedia(constraints);
+        } else {
+          throw firstErr;
+        }
+      }
+
       const newTrack = nextStream.getVideoTracks()[0];
-      if (!newTrack) return;
+      if (
+        !newTrack ||
+        !startCallId ||
+        callIdRef.current !== startCallId ||
+        statusRef.current === 'idle' ||
+        opSeq !== camSwitchSeqRef.current
+      ) {
+        nextStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       newTrack.enabled = !cameraOff;
 
       const pc = pcRef.current;
@@ -1954,31 +2265,52 @@ export function RtcCallModal({
           videoTransceiver.direction = 'sendrecv';
           await videoTransceiver.sender.replaceTrack(newTrack);
           screenSenderRef.current = videoTransceiver.sender;
-          if (needsRenegotiate) {
+          if (needsRenegotiate && canRenegotiateNow(pc)) {
             await renegotiateWithPeer(pc, 'VIDEO');
           }
         } else {
           const hostStream = localStreamRef.current || new MediaStream();
           localStreamRef.current = hostStream;
+          hostStream.getVideoTracks().forEach((old) => {
+            old.stop();
+            hostStream.removeTrack(old);
+          });
+          hostStream.addTrack(newTrack);
+          committed = true;
           screenSenderRef.current = pc.addTrack(newTrack, hostStream);
-          await renegotiateWithPeer(pc, 'VIDEO');
+          if (canRenegotiateNow(pc)) {
+            await renegotiateWithPeer(pc, 'VIDEO');
+          }
         }
       }
 
-      if (localStreamRef.current) {
-        localStreamRef.current.getVideoTracks().forEach((old) => {
-          old.stop();
-          localStreamRef.current?.removeTrack(old);
-        });
-        localStreamRef.current.addTrack(newTrack);
-      } else {
-        localStreamRef.current = nextStream;
+      if (callIdRef.current !== startCallId || (statusRef.current as CallStatus) === 'idle') {
+        if (!committed) nextStream.getTracks().forEach((t) => t.stop());
+        return;
       }
+
+      if (!committed) {
+        if (localStreamRef.current) {
+          localStreamRef.current.getVideoTracks().forEach((old) => {
+            old.stop();
+            localStreamRef.current?.removeTrack(old);
+          });
+          localStreamRef.current.addTrack(newTrack);
+        } else {
+          localStreamRef.current = nextStream;
+        }
+        committed = true;
+      }
+      setSelectedCamId(deviceId);
+      saveDeviceId(RTC_CAM_DEVICE_KEY, deviceId);
       baseCallTypeRef.current = 'VIDEO';
       setBaseCallType('VIDEO');
       attachStreams();
       pushToastRef.current(`已切换摄像头：${label}`, 'success');
     } catch (err: any) {
+      if (nextStream && !committed) {
+        nextStream.getTracks().forEach((t) => t.stop());
+      }
       pushToastRef.current(formatMediaError(err, true), 'warning');
     }
   };
@@ -2021,6 +2353,32 @@ export function RtcCallModal({
       }
     }
   }, [status, baseCallType, screenSharing]);
+
+  const showVideoStageActive =
+    status !== 'idle' && ((baseCallType === 'VIDEO' && status !== 'ringing-in') || screenSharing || remoteHasVideo);
+
+  // 桌面独立通话窗：Esc 退出系统原生全屏
+  useEffect(() => {
+    if (!isDesktopStandalone || !isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deviceMenuRef.current) {
+        e.preventDefault();
+        void setDesktopWindowFullscreen(false).then((ok) => {
+          if (ok) setIsFullscreen(false);
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDesktopStandalone, isFullscreen]);
+
+  // 桌面独立通话窗：语音通话中对方结束屏幕共享导致视频舞台消失时，自动退出系统全屏防止用户被困死
+  useEffect(() => {
+    if (!isDesktopStandalone || !isFullscreen || showVideoStageActive) return;
+    void setDesktopWindowFullscreen(false).then((ok) => {
+      if (ok) setIsFullscreen(false);
+    });
+  }, [isDesktopStandalone, isFullscreen, showVideoStageActive]);
 
   if (status === 'idle' || !peerInfo) {
     return null;
@@ -2122,14 +2480,18 @@ export function RtcCallModal({
     setIsMaximized(next);
   };
 
+  // 桌面独立窗原生拖拽必须绑定在 MouseEvent(onMouseDown)：W3C 规范下 PointerEvent.detail 恒为 0，仅 MouseEvent.detail 在双击第二次按下时为 2
+  const handleDragMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
+    if (!isDesktopStandalone || isFullscreen) return;
+    if (e.button !== 0 || e.detail !== 1) return;
+    if ((e.target as HTMLElement | null)?.closest('button, a, input, select, [role="button"]')) return;
+    void startDesktopWindowDragging();
+  };
+
   const handleDragPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (isDesktopStandalone || isPoppedOut) return;
     if (e.button !== 0 || isFullscreen) return;
-    if ((e.target as HTMLElement | null)?.closest('button, a, input')) return;
-    if (isDesktopStandalone) {
-      void startDesktopWindowDragging();
-      return;
-    }
-    if (isPoppedOut) return;
+    if ((e.target as HTMLElement | null)?.closest('button, a, input, select, [role="button"]')) return;
     const el = shellRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -2267,7 +2629,7 @@ export function RtcCallModal({
         : 'rtc-live-dot';
 
   const headerActions = (
-    <div className="rtc-header-actions">
+    <div className="rtc-header-actions" onDoubleClick={(e) => e.stopPropagation()}>
       {isDesktopStandalone ? (
         <>
           <button
@@ -2288,6 +2650,17 @@ export function RtcCallModal({
           >
             <Minus size={13} />
           </button>
+          {isFullscreen || showVideoStage ? (
+            <button
+              type="button"
+              className={`rtc-float-icon-btn${isFullscreen ? ' active' : ''}`}
+              title={isFullscreen ? '退出全屏 (Esc)' : '全屏显示'}
+              aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+              onClick={() => void handleToggleFullscreen()}
+            >
+              {isFullscreen ? <Shrink size={13} /> : <Expand size={13} />}
+            </button>
+          ) : null}
           <button
             type="button"
             className={`rtc-float-icon-btn${isMaximized ? ' active' : ''}`}
@@ -2413,7 +2786,7 @@ export function RtcCallModal({
               {mainShowsLocalOnly ? (
                 <video ref={localVideoRef} autoPlay playsInline muted className="rtc-remote-video" />
               ) : (
-                <video ref={remoteVideoRef} autoPlay playsInline className="rtc-remote-video" />
+                <video ref={remoteVideoRef} autoPlay playsInline muted className="rtc-remote-video" />
               )}
               <div className="rtc-pip-badge">
                 <span className={dotClass} />
@@ -2527,15 +2900,21 @@ export function RtcCallModal({
                   ? '独立通话窗口 · 拖拽边框调整大小'
                   : '拖动移动位置 · 拖拽边缘自由缩放'
             }
+            onMouseDown={handleDragMouseDown}
             onPointerDown={handleDragPointerDown}
             onPointerMove={handleDragPointerMove}
             onPointerUp={handleDragPointerUp}
             onPointerCancel={handleDragPointerUp}
-            onDoubleClick={
-              isDesktopStandalone
-                ? () => void handleToggleMaximizeDesktop()
-                : () => void handleToggleFullscreen()
-            }
+            onDoubleClick={(e) => {
+              if ((e.target as HTMLElement | null)?.closest('button, a, input, select, [role="button"]')) {
+                return;
+              }
+              if (isDesktopStandalone) {
+                void handleToggleMaximizeDesktop();
+              } else {
+                void handleToggleFullscreen();
+              }
+            }}
           >
             <div className="rtc-float-title">
               {!isStandaloneView && !isFullscreen ? (
@@ -2563,7 +2942,7 @@ export function RtcCallModal({
                 ref={mainShowsLocalOnly || swapLocalMain ? localVideoRef : remoteVideoRef}
                 autoPlay
                 playsInline
-                muted={mainShowsLocalOnly || swapLocalMain}
+                muted
                 className={`rtc-remote-video${isScreenShareVideo ? ' is-contain' : ''}${showLiveRemoteVideo ? '' : ' is-hidden'}`}
               />
 
@@ -2602,7 +2981,7 @@ export function RtcCallModal({
                     ref={swapLocalMain ? remoteVideoRef : localVideoRef}
                     autoPlay
                     playsInline
-                    muted={!swapLocalMain}
+                    muted
                     className="rtc-local-video-el"
                   />
                 </button>

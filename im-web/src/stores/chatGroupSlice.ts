@@ -24,9 +24,9 @@ import {
 } from '../utils/runtime';
 import { areMembersEquivalent, arePinsEquivalent } from './chatMessageDomain';
 import {
-  E2EE_CONVS_STORAGE_KEY,
   memoryThreadCache,
   mergeMembersMonotonic,
+  saveE2eeEnabledConvsForUser,
   writeMemoryThreadCache
 } from './chatRuntimeState';
 import type { ChatStoreGet, ChatStoreSet, ChatStoreState } from './chatStoreTypes';
@@ -386,10 +386,13 @@ export function createChatGroupSlice(
         delete nextMap[convId];
       }
       set({ e2eeEnabledConvs: nextMap });
-      try {
-        localStorage.setItem(E2EE_CONVS_STORAGE_KEY, JSON.stringify(nextMap));
-      } catch {
-        // ignore
+      const uid = get().currentUser?.id;
+      saveE2eeEnabledConvsForUser(uid, nextMap);
+      if (isTauriRuntime() && !getPopoutConversationIdFromUrl()) {
+        void emitDesktopEvent('pulseim:e2ee-convs-change', {
+          userId: uid || '',
+          e2eeEnabledConvs: nextMap
+        });
       }
       get().pushToast(
         !current

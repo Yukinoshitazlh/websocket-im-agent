@@ -202,7 +202,7 @@ export function createChatSocialSlice(
       if (!token) return;
       try {
         const fresh = await apiRequest<UserProfile>('/api/users/me', token);
-        persistAuthUserRaw(JSON.stringify(fresh));
+        persistAuthUserRaw(JSON.stringify(fresh), get().rememberSession);
         set((s) => ({
           currentUser: fresh,
           viewingProfile:
@@ -246,7 +246,7 @@ export function createChatSocialSlice(
         method: 'PUT',
         body: JSON.stringify(payload)
       });
-      persistAuthUserRaw(JSON.stringify(updated));
+      persistAuthUserRaw(JSON.stringify(updated), get().rememberSession);
       set((s) => ({
         currentUser: updated,
         viewingProfile:
@@ -276,7 +276,7 @@ export function createChatSocialSlice(
         method: 'PUT',
         body: JSON.stringify(payload)
       });
-      persistAuthUserRaw(JSON.stringify(updated));
+      persistAuthUserRaw(JSON.stringify(updated), get().rememberSession);
       set((s) => ({
         currentUser: updated,
         viewingProfile:

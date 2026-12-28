@@ -69,7 +69,6 @@ import {
   setDesktopMainWindowMode,
   startDesktopWindowResize,
   syncDesktopUnreadCount,
-  toggleMaximizeDesktopWindow,
   type DesktopResizeDirection
 } from './utils/runtime';
 import { AuthView } from './components/AuthView';
@@ -424,7 +423,15 @@ function WorkbenchShell() {
   const [searchFocusNonce, setSearchFocusNonce] = useState(0);
   const [outgoingCall, setOutgoingCall] = useState<OutgoingCallRequest | null>(null);
   const clearOutgoingCall = useCallback(() => setOutgoingCall(null), []);
+  const [fallbackOffer, setFallbackOffer] = useState<RtcSignalPayload | null>(null);
+  const clearFallbackOffer = useCallback(() => setFallbackOffer(null), []);
   const [desktopRtcFallback, setDesktopRtcFallback] = useState(false);
+  const desktopRtcFallbackRef = useRef(false);
+  desktopRtcFallbackRef.current = desktopRtcFallback;
+  const handleFallbackCallIdle = useCallback(() => {
+    desktopRtcFallbackRef.current = false;
+    setDesktopRtcFallback(false);
+  }, []);
   const [desktopRtcOpen, setDesktopRtcOpen] = useState(false);
   const desktopRtcOpenRef = useRef(false);
   desktopRtcOpenRef.current = desktopRtcOpen;
@@ -432,6 +439,7 @@ function WorkbenchShell() {
   const pendingDesktopOfferRef = useRef<RtcSignalPayload | null>(null);
   const desktopRtcReadyRef = useRef(false);
   const pendingDesktopRtcSignalsRef = useRef<RtcSignalPayload[]>([]);
+  const rtcWindowEpochRef = useRef(0);
 
   const startRtcCall = useCallback(
     (req: Omit<OutgoingCallRequest, 'popupWindow'>) => {
@@ -440,7 +448,9 @@ function WorkbenchShell() {
 
       // 微信式统一独立系统窗口：语音与视频通话均默认以 360×540 竖版独立小窗停靠主窗右侧弹出
       if (isTauriRuntime()) {
+        desktopRtcFallbackRef.current = false;
         setDesktopRtcFallback(false);
+        setFallbackOffer(null);
         pendingDesktopRtcReqRef.current = req;
         desktopRtcOpenRef.current = true;
         setDesktopRtcOpen(true);
@@ -457,6 +467,7 @@ function WorkbenchShell() {
             desktopRtcReadyRef.current = false;
             desktopRtcOpenRef.current = false;
             setDesktopRtcOpen(false);
+            desktopRtcFallbackRef.current = true;
             setDesktopRtcFallback(true);
             setOutgoingCall(req);
             return;
@@ -489,8 +500,22 @@ function WorkbenchShell() {
     let active = true;
     const unsubs: Array<() => void> = [];
 
+    const registerDesktopListener = async <T,>(
+      event: string,
+      handler: (payload: T) => void
+    ): Promise<boolean> => {
+      const unlisten = await listenDesktopEvent<T>(event, handler);
+      if (!active) {
+        unlisten();
+        return false;
+      }
+      unsubs.push(unlisten);
+      return true;
+    };
+
     const openIncomingRtcWindow = (sig: RtcSignalPayload) => {
       pendingDesktopOfferRef.current = sig;
+      desktopRtcFallbackRef.current = false;
       setDesktopRtcFallback(false);
       setDesktopRtcOpen(true);
       desktopRtcOpenRef.current = true;
@@ -503,7 +528,9 @@ function WorkbenchShell() {
           desktopRtcReadyRef.current = false;
           desktopRtcOpenRef.current = false;
           setDesktopRtcOpen(false);
+          desktopRtcFallbackRef.current = true;
           setDesktopRtcFallback(true);
+          setFallbackOffer(sig);
           return;
         }
         if (desktopRtcReadyRef.current && pendingDesktopOfferRef.current === sig) {
@@ -517,7 +544,11 @@ function WorkbenchShell() {
               hoverActionsEnabled: st.hoverActionsEnabled
             });
           }
-          void emitDesktopEvent('pulseim:rtc-incoming-offer', sig);
+          if (pendingDesktopRtcReqRef.current) {
+            void emitDesktopEvent('pulseim:rtc-signal-in', sig);
+          } else {
+            void emitDesktopEvent('pulseim:rtc-incoming-offer', sig);
+          }
         }
       });
     };
@@ -525,6 +556,11 @@ function WorkbenchShell() {
     const unsubRtcDispatch = registerRtcSignalListener((sig) => {
       const myUserId = useChatStore.getState().currentUser?.id ? String(useChatStore.getState().currentUser?.id) : '';
       const isSelfEcho = Boolean(sig.fromUserId && myUserId && String(sig.fromUserId) === myUserId);
+
+      // 主窗处于独立通话窗建窗失败后的降级态时，直接交由主窗内嵌 RtcCallModal 处理信令，不再重复拉起独立窗
+      if (desktopRtcFallbackRef.current) {
+        return;
+      }
 
       // 桌面端收到来电 OFFER 且尚未打开独立通话窗时，像微信一样自动弹出 360×540 独立系统小窗
       if (sig.signalType === 'OFFER' && !isSelfEcho) {
@@ -535,7 +571,7 @@ function WorkbenchShell() {
         }
         // 防御性自愈：若上次通话窗被系统强杀导致状态陈旧，立即核验窗口存活并自动重置拉起
         void isDesktopRtcWindowOpen().then((alive) => {
-          if (!active || alive || !desktopRtcOpenRef.current) return;
+          if (!active || alive || !desktopRtcOpenRef.current || desktopRtcFallbackRef.current) return;
           desktopRtcReadyRef.current = false;
           desktopRtcOpenRef.current = false;
           pendingDesktopRtcReqRef.current = null;
@@ -553,7 +589,18 @@ function WorkbenchShell() {
       }
     });
     void (async () => {
-      const u1 = await listenDesktopEvent<boolean>('pulseim:rtc-window-ready', async () => {
+      const okOpened = await registerDesktopListener<{ epoch?: number }>(
+        'pulseim:rtc-window-opened',
+        (payload) => {
+          if (!active) return;
+          if (typeof payload?.epoch === 'number' && payload.epoch > rtcWindowEpochRef.current) {
+            rtcWindowEpochRef.current = payload.epoch;
+          }
+        }
+      );
+      if (!okOpened) return;
+
+      const okReady = await registerDesktopListener<boolean>('pulseim:rtc-window-ready', async () => {
         if (!active) return;
         desktopRtcReadyRef.current = true;
         desktopRtcOpenRef.current = true;
@@ -568,18 +615,21 @@ function WorkbenchShell() {
           });
         }
         const pendingOffer = pendingDesktopOfferRef.current;
-        if (pendingOffer) {
-          pendingDesktopOfferRef.current = null;
+        const pending = pendingDesktopRtcReqRef.current;
+        pendingDesktopOfferRef.current = null;
+        pendingDesktopRtcReqRef.current = null;
+        const buffered = pendingDesktopRtcSignalsRef.current.slice();
+        pendingDesktopRtcSignalsRef.current = [];
+        // 同时存在待发呼叫与待收来电时互斥下发：先发呼叫请求，再将来电 OFFER 并入信令队列以走完整 glare 合并/忙线裁决
+        if (pending) {
+          void emitDesktopEvent('pulseim:rtc-start-call', pending);
+          if (pendingOffer) {
+            buffered.unshift(pendingOffer);
+          }
+        } else if (pendingOffer) {
           void emitDesktopEvent('pulseim:rtc-incoming-offer', pendingOffer);
         }
-        const pending = pendingDesktopRtcReqRef.current;
-        if (pending) {
-          pendingDesktopRtcReqRef.current = null;
-          void emitDesktopEvent('pulseim:rtc-start-call', pending);
-        }
-        const buffered = pendingDesktopRtcSignalsRef.current;
         if (buffered.length > 0) {
-          pendingDesktopRtcSignalsRef.current = [];
           window.setTimeout(() => {
             buffered.forEach((sig) => {
               void emitDesktopEvent('pulseim:rtc-signal-in', sig);
@@ -587,16 +637,35 @@ function WorkbenchShell() {
           }, 60);
         }
       });
-      const u2 = await listenDesktopEvent<boolean>('pulseim:rtc-window-closed', () => {
-        if (!active) return;
-        desktopRtcReadyRef.current = false;
-        desktopRtcOpenRef.current = false;
-        pendingDesktopRtcReqRef.current = null;
-        pendingDesktopOfferRef.current = null;
-        pendingDesktopRtcSignalsRef.current = [];
-        setDesktopRtcOpen(false);
-      });
-      const u3 = await listenDesktopEvent<Omit<OutgoingCallRequest, 'popupWindow'>>(
+      if (!okReady) return;
+
+      const okClosed = await registerDesktopListener<boolean | { epoch?: number }>(
+        'pulseim:rtc-window-closed',
+        (payload) => {
+          if (!active) return;
+          const closedEpoch =
+            payload && typeof payload === 'object' && typeof payload.epoch === 'number'
+              ? payload.epoch
+              : undefined;
+          // 忽略旧世代通话窗延迟到达的关闭事件，避免误清空新拉起通话窗的 ready/open 状态
+          if (
+            typeof closedEpoch === 'number' &&
+            rtcWindowEpochRef.current > 0 &&
+            closedEpoch < rtcWindowEpochRef.current
+          ) {
+            return;
+          }
+          desktopRtcReadyRef.current = false;
+          desktopRtcOpenRef.current = false;
+          pendingDesktopRtcReqRef.current = null;
+          pendingDesktopOfferRef.current = null;
+          pendingDesktopRtcSignalsRef.current = [];
+          setDesktopRtcOpen(false);
+        }
+      );
+      if (!okClosed) return;
+
+      const okPopoutCall = await registerDesktopListener<Omit<OutgoingCallRequest, 'popupWindow'>>(
         'pulseim:popout-start-call',
         async (req) => {
           if (!active || !req?.peerUserId) return;
@@ -621,7 +690,24 @@ function WorkbenchShell() {
           });
         }
       );
-      unsubs.push(u1, u2, u3);
+      if (!okPopoutCall) return;
+
+      await registerDesktopListener<string | { conversationId?: string }>(
+        'pulseim:focus-conversation',
+        async (payload) => {
+          if (!active) return;
+          const cid = typeof payload === 'string' ? payload : payload?.conversationId;
+          if (!cid) return;
+          const st = useChatStore.getState();
+          st.setNavTab('chats');
+          if (!st.conversations.some((c) => c.id === cid)) {
+            await st.loadConversations();
+          }
+          if (!active) return;
+          await st.selectConversation(cid);
+          await focusDesktopWindow();
+        }
+      );
     })();
     return () => {
       active = false;
@@ -1681,7 +1767,6 @@ function WorkbenchShell() {
                 <header
                   className="sc-stage-bare-header"
                   data-tauri-drag-region
-                  onDoubleClick={() => void toggleMaximizeDesktopWindow()}
                 >
                   <WindowControls />
                 </header>
@@ -2034,6 +2119,9 @@ function WorkbenchShell() {
       <RtcCallModal
         outgoingRequest={outgoingCall}
         onClearOutgoing={clearOutgoingCall}
+        initialOfferSignal={fallbackOffer}
+        onClearInitialOffer={clearFallbackOffer}
+        onCallIdle={handleFallbackCallIdle}
         suspended={isTauriRuntime() ? !desktopRtcFallback : desktopRtcOpen}
       />
 

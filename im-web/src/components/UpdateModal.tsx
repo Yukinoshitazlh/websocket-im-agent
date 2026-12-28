@@ -94,7 +94,11 @@ export function UpdateModal({ update, onClose }: UpdateModalProps) {
           <p className="update-modal-meta">
             {currentVer ? `从 ${currentVer} 升级` : '新版本更新'}
             {' · '}
-            {stage === 'installing' ? '即将自动重启客户端' : '已通过安全签名校验'}
+            {stage === 'installing'
+              ? '即将自动重启客户端'
+              : stage === 'failed'
+                ? '更新未完成，可关闭或重试'
+                : '安装前自动校验官方签名'}
           </p>
         </div>
 

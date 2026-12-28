@@ -1,10 +1,13 @@
+use serde::Serialize;
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
+use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
     ipc::{InvokeBody, Request},
     menu::{Menu, MenuItem},
@@ -19,22 +22,120 @@ const KEYRING_SERVICE: &str = "com.pulseim.desktop";
 const MAX_DIRECT_DOWNLOAD_BYTES: usize = 100 * 1024 * 1024;
 const MAX_CONCURRENT_DOWNLOADS: usize = 16;
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const RTC_CLOSE_FALLBACK_TIMEOUT: Duration = Duration::from_millis(1200);
+const TRAY_QUIT_RTC_WAIT_TICKS: usize = 24;
+const TRAY_QUIT_WS_FLUSH_GRACE: Duration = Duration::from_millis(220);
 
 static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(1);
+static WINDOW_INSTANCE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Serialize)]
+struct RtcWindowEventPayload {
+    epoch: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct PopoutWindowEventPayload {
+    label: String,
+    epoch: u64,
+}
+
+#[derive(Default)]
+struct WindowLifecycleState {
+    create_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    active_epochs: Mutex<HashMap<String, u64>>,
+}
+
+impl WindowLifecycleState {
+    fn lock_for_label(&self, label: &str) -> Result<Arc<Mutex<()>>, String> {
+        let mut locks = self
+            .create_locks
+            .lock()
+            .map_err(|_| "窗口创建锁状态异常".to_string())?;
+        Ok(Arc::clone(
+            locks
+                .entry(label.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        ))
+    }
+
+    fn register_instance(&self, label: &str) -> u64 {
+        let epoch = WINDOW_INSTANCE_EPOCH.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut epochs) = self.active_epochs.lock() {
+            epochs.insert(label.to_string(), epoch);
+        }
+        epoch
+    }
+
+    fn is_current_epoch(&self, label: &str, epoch: u64) -> bool {
+        self.active_epochs
+            .lock()
+            .ok()
+            .and_then(|epochs| epochs.get(label).copied())
+            == Some(epoch)
+    }
+
+    fn clear_if_current(&self, label: &str, epoch: u64) {
+        if let Ok(mut epochs) = self.active_epochs.lock() {
+            if epochs.get(label).copied() == Some(epoch) {
+                epochs.remove(label);
+            }
+        }
+        if let Ok(mut locks) = self.create_locks.lock() {
+            if let Some(lock_arc) = locks.get(label) {
+                if Arc::strong_count(lock_arc) == 1 {
+                    locks.remove(label);
+                }
+            }
+        }
+    }
+}
 
 struct ActiveDownload {
     part_path: PathBuf,
-    file: fs::File,
+    file: Option<fs::File>,
     written: usize,
     safe_name: String,
     download_dir: PathBuf,
-    owner_label: String,
     last_activity: Instant,
+    aborted: bool,
+}
+
+impl ActiveDownload {
+    fn cleanup_temp_file(&mut self) {
+        self.aborted = true;
+        self.file.take();
+        let _ = fs::remove_file(&self.part_path);
+    }
+}
+
+struct DownloadEntry {
+    owner_label: String,
+    active: Arc<Mutex<ActiveDownload>>,
 }
 
 #[derive(Default)]
 struct DownloadState {
-    inner: Mutex<HashMap<String, ActiveDownload>>,
+    inner: Mutex<HashMap<String, DownloadEntry>>,
+}
+
+fn generate_download_id() -> String {
+    let mut h1 = RandomState::new().build_hasher();
+    let mut h2 = RandomState::new().build_hasher();
+    let seq = DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let nanos: u128 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    h1.write_u64(seq);
+    h1.write_u32(pid);
+    h1.write_u128(nanos);
+    let part1 = h1.finish();
+    h2.write_u64(part1);
+    h2.write_u128(nanos.rotate_left(17));
+    let part2 = h2.finish();
+    format!("dl-{part1:016x}{part2:016x}")
 }
 
 /// Windows WebView2 全局统一启动参数（裁剪多余 Edge 后台特性降低常驻内存，保留硬件加速与 SmartScreen）
@@ -114,6 +215,9 @@ fn reveal_main_window(app: &AppHandle) {
 
 #[tauri::command]
 fn sync_unread_badge(window: WebviewWindow, app: AppHandle, count: u32) {
+    if window.label() != "main" {
+        return;
+    }
     let title = if count > 0 {
         format!("({count}) 脉信 PulseIM")
     } else {
@@ -250,12 +354,76 @@ fn clamp_popout_position(app: &AppHandle, px: f64, py: f64, win_w: f64, win_h: f
     (clamped_x, clamped_y)
 }
 
+fn attach_popout_window_lifecycle(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    label: String,
+    epoch: u64,
+) {
+    let app_handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            cleanup_downloads_for_window(&app_handle, &label);
+            if let Some(state) = app_handle.try_state::<WindowLifecycleState>() {
+                state.clear_if_current(&label, epoch);
+            }
+            let _ = app_handle.emit(
+                "pulseim:popout-closed",
+                PopoutWindowEventPayload {
+                    label: label.clone(),
+                    epoch,
+                },
+            );
+        }
+    });
+}
+
+fn attach_rtc_window_lifecycle(app: &AppHandle, window: &WebviewWindow, epoch: u64) {
+    let app_handle = app.clone();
+    let fallback_armed = Arc::new(AtomicBool::new(false));
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            // 拦截 Alt+F4 / 系统关闭按钮：先通知通话窗发 HANGUP/REJECT 挂断并释放媒体设备，再由 force_close_rtc_window 销毁窗口
+            api.prevent_close();
+            let _ = app_handle.emit("pulseim:rtc-request-close", true);
+            // 1.2s Rust 侧兜底超时：防止渲染进程卡死或未挂载监听导致僵尸窗无法关闭（仅针对当前 epoch 实例）
+            if !fallback_armed.swap(true, Ordering::SeqCst) {
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    std::thread::sleep(RTC_CLOSE_FALLBACK_TIMEOUT);
+                    let still_same_instance = handle
+                        .try_state::<WindowLifecycleState>()
+                        .map(|st| st.is_current_epoch("rtc-call", epoch))
+                        .unwrap_or(false);
+                    if still_same_instance {
+                        if let Some(win) = handle.get_webview_window("rtc-call") {
+                            let _ = win.destroy();
+                        }
+                    }
+                });
+            }
+        }
+        WindowEvent::Destroyed => {
+            cleanup_downloads_for_window(&app_handle, "rtc-call");
+            if let Some(state) = app_handle.try_state::<WindowLifecycleState>() {
+                state.clear_if_current("rtc-call", epoch);
+            }
+            let _ = app_handle.emit(
+                "pulseim:rtc-window-closed",
+                RtcWindowEventPayload { epoch },
+            );
+        }
+        _ => {}
+    });
+}
+
 /// 打开或聚焦指定会话的独立无边框系统小窗（微信式多会话窗口）
 /// 必须使用 `async fn`：Tauri 2 在 Windows WebView2 下同步命令运行于主 UI 线程，
 /// 直接调用 `WebviewWindowBuilder::build()` 会造成主线程消息循环死锁。
 #[tauri::command]
 async fn open_chat_popout(
     app: AppHandle,
+    lifecycle: State<'_, WindowLifecycleState>,
     conv_id: String,
     title: String,
     x: Option<f64>,
@@ -270,48 +438,79 @@ async fn open_chat_popout(
         return Err("非法的会话 ID".to_string());
     }
     let label = format!("popout-{safe_id}");
+    let create_lock = lifecycle.lock_for_label(&label)?;
 
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = create_lock
+            .lock()
+            .map_err(|_| "窗口创建锁状态异常".to_string())?;
 
-    let win_w = 456.0;
-    let win_h = 560.0;
-    let url = WebviewUrl::App(format!("index.html?popout={safe_id}").into());
-    let mut builder = WebviewWindowBuilder::new(&app, &label, url)
-        .title(if title.trim().is_empty() {
-            "脉信独立会话".to_string()
-        } else {
-            title
-        })
-        .inner_size(win_w, win_h)
-        .min_inner_size(360.0, 420.0)
-        .resizable(true)
-        .decorations(false)
-        .shadow(true)
-        .disable_drag_drop_handler();
+        if let Some(existing) = app.get_webview_window(&label) {
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return Ok(());
+        }
 
-    #[cfg(target_os = "windows")]
-    {
-        builder = builder.additional_browser_args(WINDOWS_WEBVIEW_ARGS);
-    }
+        let win_w = 456.0;
+        let win_h = 560.0;
+        let url = WebviewUrl::App(format!("index.html?popout={safe_id}").into());
+        let mut builder = WebviewWindowBuilder::new(&app, &label, url)
+            .title(if title.trim().is_empty() {
+                "脉信独立会话".to_string()
+            } else {
+                title
+            })
+            .inner_size(win_w, win_h)
+            .min_inner_size(360.0, 420.0)
+            .resizable(true)
+            .decorations(false)
+            .shadow(true)
+            .disable_drag_drop_handler();
 
-    if let (Some(px), Some(py)) = (x, y) {
-        if px.is_finite() && py.is_finite() {
-            let (cx, cy) = clamp_popout_position(&app, px, py, win_w, win_h);
-            builder = builder.position(cx, cy);
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.additional_browser_args(WINDOWS_WEBVIEW_ARGS);
+        }
+
+        if let (Some(px), Some(py)) = (x, y) {
+            if px.is_finite() && py.is_finite() {
+                let (cx, cy) = clamp_popout_position(&app, px, py, win_w, win_h);
+                builder = builder.position(cx, cy);
+            } else {
+                builder = builder.center();
+            }
         } else {
             builder = builder.center();
         }
-    } else {
-        builder = builder.center();
-    }
 
-    builder.build().map_err(|e| e.to_string())?;
-    Ok(())
+        match builder.build() {
+            Ok(window) => {
+                let epoch = app
+                    .try_state::<WindowLifecycleState>()
+                    .map(|st| st.register_instance(&label))
+                    .unwrap_or_else(|| WINDOW_INSTANCE_EPOCH.fetch_add(1, Ordering::SeqCst));
+                attach_popout_window_lifecycle(&app, &window, label.clone(), epoch);
+                let _ = app.emit(
+                    "pulseim:popout-opened",
+                    PopoutWindowEventPayload { label, epoch },
+                );
+                Ok(())
+            }
+            Err(tauri::Error::WebviewLabelAlreadyExists(_)) => {
+                if let Some(existing) = app.get_webview_window(&label) {
+                    let _ = existing.unminimize();
+                    let _ = existing.show();
+                    let _ = existing.set_focus();
+                    return Ok(());
+                }
+                Err("窗口已存在但无法聚焦".to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 打开或聚焦微信式独立音视频通话系统窗口（默认 360×540 竖版停靠主窗右侧，可自由拖出、最大化与全屏）
@@ -319,82 +518,118 @@ async fn open_chat_popout(
 #[tauri::command]
 async fn open_rtc_call_window(
     app: AppHandle,
+    lifecycle: State<'_, WindowLifecycleState>,
     title: String,
     width: Option<f64>,
     height: Option<f64>,
 ) -> Result<(), String> {
     let label = "rtc-call";
-    if let Some(existing) = app.get_webview_window(label) {
-        if !title.trim().is_empty() {
-            let _ = existing.set_title(&title);
+    let create_lock = lifecycle.lock_for_label(label)?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = create_lock
+            .lock()
+            .map_err(|_| "窗口创建锁状态异常".to_string())?;
+
+        if let Some(existing) = app.get_webview_window(label) {
+            if !title.trim().is_empty() {
+                let _ = existing.set_title(&title);
+            }
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            return Ok(());
         }
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
 
-    let w = width.unwrap_or(360.0).clamp(320.0, 1600.0);
-    let h = height.unwrap_or(540.0).clamp(440.0, 1080.0);
-    let url = WebviewUrl::App("index.html?rtc=1".into());
-    let mut builder = WebviewWindowBuilder::new(&app, label, url)
-        .title(if title.trim().is_empty() {
-            "脉信通话".to_string()
-        } else {
-            title
-        })
-        .inner_size(w, h)
-        .min_inner_size(320.0, 440.0)
-        .resizable(true)
-        .decorations(false)
-        .shadow(true);
-
-    #[cfg(target_os = "windows")]
-    {
-        builder = builder.additional_browser_args(WINDOWS_WEBVIEW_ARGS);
-    }
-
-    // 优先紧贴主聊天窗口右侧弹出（微信式体验）；右侧空间不足时自动退回主窗左侧或屏幕右上角
-    let docked_pos: Option<(f64, f64)> = app.get_webview_window("main").and_then(|main_win| {
-        let scale = main_win.scale_factor().ok().filter(|s| *s > 0.0).unwrap_or(1.0);
-        let pos = main_win.outer_position().ok()?;
-        let size = main_win.outer_size().ok()?;
-        let main_x = pos.x as f64 / scale;
-        let main_y = pos.y as f64 / scale;
-        let main_w = size.width as f64 / scale;
-
-        if let Ok(Some(mon)) = main_win.current_monitor() {
-            let mon_x = mon.position().x as f64 / scale;
-            let mon_y = mon.position().y as f64 / scale;
-            let mon_w = mon.size().width as f64 / scale;
-            let mon_h = mon.size().height as f64 / scale;
-            let gap = 14.0;
-
-            let right_x = main_x + main_w + gap;
-            let left_x = main_x - w - gap;
-            let chosen_x = if right_x + w <= mon_x + mon_w - 12.0 {
-                right_x
-            } else if left_x >= mon_x + 12.0 {
-                left_x
+        let w = width.unwrap_or(360.0).clamp(320.0, 1600.0);
+        let h = height.unwrap_or(540.0).clamp(440.0, 1080.0);
+        let url = WebviewUrl::App("index.html?rtc=1".into());
+        let mut builder = WebviewWindowBuilder::new(&app, label, url)
+            .title(if title.trim().is_empty() {
+                "脉信通话".to_string()
             } else {
-                (mon_x + mon_w - w - 24.0).max(mon_x + 12.0)
-            };
-            let max_y = (mon_y + mon_h - h - 48.0).max(mon_y + 16.0);
-            let chosen_y = main_y.clamp(mon_y + 16.0, max_y);
-            Some((chosen_x, chosen_y))
-        } else {
-            Some((main_x + main_w + 14.0, main_y))
+                title.clone()
+            })
+            .inner_size(w, h)
+            .min_inner_size(320.0, 440.0)
+            .resizable(true)
+            .decorations(false)
+            .shadow(true);
+
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.additional_browser_args(WINDOWS_WEBVIEW_ARGS);
         }
-    });
 
-    if let Some((px, py)) = docked_pos {
-        builder = builder.position(px, py);
-    } else {
-        builder = builder.center();
-    }
+        // 优先紧贴主聊天窗口右侧弹出（微信式体验）；右侧空间不足时自动退回主窗左侧或屏幕右上角
+        let docked_pos: Option<(f64, f64)> = app.get_webview_window("main").and_then(|main_win| {
+            let scale = main_win.scale_factor().ok().filter(|s| *s > 0.0).unwrap_or(1.0);
+            let pos = main_win.outer_position().ok()?;
+            let size = main_win.outer_size().ok()?;
+            let main_x = pos.x as f64 / scale;
+            let main_y = pos.y as f64 / scale;
+            let main_w = size.width as f64 / scale;
 
-    builder.build().map_err(|e| e.to_string())?;
-    Ok(())
+            if let Ok(Some(mon)) = main_win.current_monitor() {
+                let mon_x = mon.position().x as f64 / scale;
+                let mon_y = mon.position().y as f64 / scale;
+                let mon_w = mon.size().width as f64 / scale;
+                let mon_h = mon.size().height as f64 / scale;
+                let gap = 14.0;
+
+                let right_x = main_x + main_w + gap;
+                let left_x = main_x - w - gap;
+                let chosen_x = if right_x + w <= mon_x + mon_w - 12.0 {
+                    right_x
+                } else if left_x >= mon_x + 12.0 {
+                    left_x
+                } else {
+                    (mon_x + mon_w - w - 24.0).max(mon_x + 12.0)
+                };
+                let max_y = (mon_y + mon_h - h - 48.0).max(mon_y + 16.0);
+                let chosen_y = main_y.clamp(mon_y + 16.0, max_y);
+                Some((chosen_x, chosen_y))
+            } else {
+                Some((main_x + main_w + 14.0, main_y))
+            }
+        });
+
+        if let Some((px, py)) = docked_pos {
+            builder = builder.position(px, py);
+        } else {
+            builder = builder.center();
+        }
+
+        match builder.build() {
+            Ok(window) => {
+                let epoch = app
+                    .try_state::<WindowLifecycleState>()
+                    .map(|st| st.register_instance(label))
+                    .unwrap_or_else(|| WINDOW_INSTANCE_EPOCH.fetch_add(1, Ordering::SeqCst));
+                attach_rtc_window_lifecycle(&app, &window, epoch);
+                let _ = app.emit(
+                    "pulseim:rtc-window-opened",
+                    RtcWindowEventPayload { epoch },
+                );
+                Ok(())
+            }
+            Err(tauri::Error::WebviewLabelAlreadyExists(_)) => {
+                if let Some(existing) = app.get_webview_window(label) {
+                    if !title.trim().is_empty() {
+                        let _ = existing.set_title(&title);
+                    }
+                    let _ = existing.unminimize();
+                    let _ = existing.show();
+                    let _ = existing.set_focus();
+                    return Ok(());
+                }
+                Err("独立通话窗口已存在但无法聚焦".to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 查询独立通话窗是否真实存活（用于主窗防状态陈旧）
@@ -593,90 +828,177 @@ fn publish_part_to_unique_download(
 }
 
 fn cleanup_downloads_for_window(app: &AppHandle, window_label: &str) {
-    if let Some(state) = app.try_state::<DownloadState>() {
-        if let Ok(mut guard) = state.inner.lock() {
-            let stale_ids: Vec<String> = guard
-                .iter()
-                .filter(|(_, entry)| entry.owner_label == window_label)
-                .map(|(k, _)| k.clone())
-                .collect();
-            for id in stale_ids {
-                if let Some(removed) = guard.remove(&id) {
-                    drop(removed.file);
-                    let _ = fs::remove_file(&removed.part_path);
+    let entries: Vec<Arc<Mutex<ActiveDownload>>> = {
+        let Some(state) = app.try_state::<DownloadState>() else {
+            return;
+        };
+        let Ok(mut guard) = state.inner.lock() else {
+            return;
+        };
+        let stale_ids: Vec<String> = guard
+            .iter()
+            .filter(|(_, entry)| entry.owner_label == window_label)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut removed = Vec::with_capacity(stale_ids.len());
+        for id in stale_ids {
+            if let Some(entry) = guard.remove(&id) {
+                removed.push(entry.active);
+            }
+        }
+        removed
+    };
+    if !entries.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || {
+            for active_arc in entries {
+                if let Ok(mut active) = active_arc.lock() {
+                    active.cleanup_temp_file();
                 }
             }
+        });
+    }
+}
+
+fn cleanup_all_downloads_sync(app: &AppHandle) {
+    let entries: Vec<Arc<Mutex<ActiveDownload>>> = {
+        let Some(state) = app.try_state::<DownloadState>() else {
+            return;
+        };
+        let Ok(mut guard) = state.inner.lock() else {
+            return;
+        };
+        guard.drain().map(|(_, entry)| entry.active).collect()
+    };
+    for active_arc in entries {
+        if let Ok(mut active) = active_arc.lock() {
+            active.cleanup_temp_file();
         }
     }
 }
 
-/// 流式分片直存：第一步创建临时 .part 文件（消除 100MB 附件全量驻留内存 3x 峰值与主线程阻塞）
+/// 流式分片直存：第一步创建临时 .part 文件（异步 spawn_blocking 消除主线程阻塞与高熵不可预测会话 ID）
 #[tauri::command]
-fn begin_download_file(
+async fn begin_download_file(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, DownloadState>,
     file_name: String,
 ) -> Result<String, String> {
     let safe_name = sanitize_download_filename(&file_name);
+    let owner_label = window.label().to_string();
     let download_dir = app
         .path()
         .download_dir()
         .map_err(|e| format!("无法定位系统下载目录: {e}"))?;
-    fs::create_dir_all(&download_dir).map_err(|e| format!("创建下载目录失败: {e}"))?;
 
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "下载队列状态异常".to_string())?;
-    // 自动清理超时孤儿下载会话，防止异常中断占用句柄或耗尽并发配额
-    let expired_ids: Vec<String> = guard
-        .iter()
-        .filter(|(_, entry)| entry.last_activity.elapsed() > DOWNLOAD_IDLE_TIMEOUT)
-        .map(|(k, _)| k.clone())
-        .collect();
-    for id in expired_ids {
-        if let Some(removed) = guard.remove(&id) {
-            drop(removed.file);
-            let _ = fs::remove_file(&removed.part_path);
+    let (expired_entries, over_limit) = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "下载队列状态异常".to_string())?;
+        // 自动摘除超时孤儿下载会话（try_lock 避免与在途磁盘写入争锁）
+        let expired_ids: Vec<String> = guard
+            .iter()
+            .filter_map(|(id, entry)| {
+                entry
+                    .active
+                    .try_lock()
+                    .ok()
+                    .filter(|active| active.last_activity.elapsed() > DOWNLOAD_IDLE_TIMEOUT)
+                    .map(|_| id.clone())
+            })
+            .collect();
+        let mut removed = Vec::with_capacity(expired_ids.len());
+        for id in expired_ids {
+            if let Some(entry) = guard.remove(&id) {
+                removed.push(entry.active);
+            }
         }
-    }
-    if guard.len() >= MAX_CONCURRENT_DOWNLOADS {
+        (removed, guard.len() >= MAX_CONCURRENT_DOWNLOADS)
+    };
+
+    if over_limit {
+        if !expired_entries.is_empty() {
+            tauri::async_runtime::spawn_blocking(move || {
+                for active_arc in expired_entries {
+                    if let Ok(mut active) = active_arc.lock() {
+                        active.cleanup_temp_file();
+                    }
+                }
+            });
+        }
         return Err("同时下载任务过多，请等待当前下载完成后重试".to_string());
     }
 
-    let seq = DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed);
-    let download_id = format!("dl-{}-{seq}", std::process::id());
+    let download_id = generate_download_id();
     let part_path = download_dir.join(format!(".pulseim-{download_id}.part"));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part_path)
-        .map_err(|e| format!("创建下载临时文件失败: {e}"))?;
+    let dir_for_io = download_dir.clone();
+    let part_for_io = part_path.clone();
 
-    guard.insert(
-        download_id.clone(),
-        ActiveDownload {
-            part_path,
-            file,
-            written: 0,
-            safe_name,
-            download_dir,
-            owner_label: window.label().to_string(),
-            last_activity: Instant::now(),
-        },
-    );
+    let file = tauri::async_runtime::spawn_blocking(move || {
+        for active_arc in expired_entries {
+            if let Ok(mut active) = active_arc.lock() {
+                active.cleanup_temp_file();
+            }
+        }
+        fs::create_dir_all(&dir_for_io).map_err(|e| format!("创建下载目录失败: {e}"))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_for_io)
+            .map_err(|e| format!("创建下载临时文件失败: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let mut file_opt = Some(file);
+    let inserted = {
+        let mut guard = state
+            .inner
+            .lock()
+            .map_err(|_| "下载队列状态异常".to_string())?;
+        if guard.len() >= MAX_CONCURRENT_DOWNLOADS {
+            false
+        } else {
+            guard.insert(
+                download_id.clone(),
+                DownloadEntry {
+                    owner_label,
+                    active: Arc::new(Mutex::new(ActiveDownload {
+                        part_path: part_path.clone(),
+                        file: file_opt.take(),
+                        written: 0,
+                        safe_name,
+                        download_dir,
+                        last_activity: Instant::now(),
+                        aborted: false,
+                    })),
+                },
+            );
+            true
+        }
+    };
+
+    if !inserted {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            file_opt.take();
+            let _ = fs::remove_file(&part_path);
+        })
+        .await;
+        return Err("同时下载任务过多，请等待当前下载完成后重试".to_string());
+    }
     Ok(download_id)
 }
 
-/// 流式分片直存：第二步追加单块二进制数据（单块 <= 512KB，极低延迟与内存）
+/// 流式分片直存：第二步追加单块二进制数据（异步独立任务锁写盘 + 窗口归属校验）
 #[tauri::command]
-fn append_download_chunk(
+async fn append_download_chunk(
+    window: WebviewWindow,
     state: State<'_, DownloadState>,
     request: Request<'_>,
 ) -> Result<(), String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(data) => data,
+    let bytes: Vec<u8> = match request.body() {
+        InvokeBody::Raw(data) => data.to_vec(),
         _ => return Err("无效的下载分片二进制数据".to_string()),
     };
     let download_id = request
@@ -685,70 +1007,112 @@ fn append_download_chunk(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| "缺少下载会话标识".to_string())?
         .to_string();
+    let caller_label = window.label().to_string();
 
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "下载队列状态异常".to_string())?;
-    let write_result: Result<(), String> = {
-        let Some(entry) = guard.get_mut(&download_id) else {
+    let active_arc = {
+        let guard = state
+            .inner
+            .lock()
+            .map_err(|_| "下载队列状态异常".to_string())?;
+        let Some(entry) = guard.get(&download_id) else {
             return Err("下载会话不存在或已取消".to_string());
         };
-        if entry.written.saturating_add(bytes.len()) > MAX_DIRECT_DOWNLOAD_BYTES {
-            Err("文件超过桌面直存 100MB 上限".to_string())
-        } else if let Err(e) = entry.file.write_all(bytes) {
-            Err(format!("写入本地文件失败: {e}"))
-        } else {
-            entry.written += bytes.len();
-            entry.last_activity = Instant::now();
-            Ok(())
+        if entry.owner_label != caller_label {
+            return Err("无权操作其他窗口的下载会话".to_string());
         }
+        Arc::clone(&entry.active)
     };
+
+    let write_result = tauri::async_runtime::spawn_blocking(move || {
+        let mut active = active_arc
+            .lock()
+            .map_err(|_| "下载会话状态异常".to_string())?;
+        if active.aborted {
+            return Err("下载会话不存在或已取消".to_string());
+        }
+        if active.written.saturating_add(bytes.len()) > MAX_DIRECT_DOWNLOAD_BYTES {
+            active.cleanup_temp_file();
+            return Err("文件超过桌面直存 100MB 上限".to_string());
+        }
+        let Some(file) = active.file.as_mut() else {
+            return Err("下载会话已关闭".to_string());
+        };
+        if let Err(e) = file.write_all(&bytes) {
+            active.cleanup_temp_file();
+            return Err(format!("写入本地文件失败: {e}"));
+        }
+        active.written += bytes.len();
+        active.last_activity = Instant::now();
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
     if let Err(err_msg) = write_result {
-        if let Some(removed) = guard.remove(&download_id) {
-            drop(removed.file);
-            let _ = fs::remove_file(&removed.part_path);
+        if let Ok(mut guard) = state.inner.lock() {
+            if guard
+                .get(&download_id)
+                .map(|entry| entry.owner_label == caller_label)
+                .unwrap_or(false)
+            {
+                guard.remove(&download_id);
+            }
         }
         return Err(err_msg);
     }
     Ok(())
 }
 
-/// 流式分片直存：第三步落盘关闭句柄、原子重命名为唯一目标名并写入 Mark-of-the-Web
+/// 流式分片直存：第三步落盘关闭句柄、原子重命名为唯一目标名并写入 Mark-of-the-Web（含窗口归属校验）
 #[tauri::command]
 async fn finish_download_file(
+    window: WebviewWindow,
     state: State<'_, DownloadState>,
     download_id: String,
 ) -> Result<String, String> {
-    let removed = {
+    let caller_label = window.label().to_string();
+    let active_arc = {
         let mut guard = state
             .inner
             .lock()
             .map_err(|_| "下载队列状态异常".to_string())?;
+        let Some(entry) = guard.get(&download_id) else {
+            return Err("下载会话不存在或已完成".to_string());
+        };
+        if entry.owner_label != caller_label {
+            return Err("无权操作其他窗口的下载会话".to_string());
+        }
         guard
             .remove(&download_id)
+            .map(|entry| entry.active)
             .ok_or_else(|| "下载会话不存在或已完成".to_string())?
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let ActiveDownload {
-            part_path,
-            mut file,
-            safe_name,
-            download_dir,
-            ..
-        } = removed;
+        let mut active = active_arc
+            .lock()
+            .map_err(|_| "下载会话状态异常".to_string())?;
+        if active.aborted {
+            return Err("下载会话不存在或已取消".to_string());
+        }
+        let Some(mut file) = active.file.take() else {
+            return Err("下载会话已完成或已关闭".to_string());
+        };
         if let Err(e) = file.flush() {
             drop(file);
-            let _ = fs::remove_file(&part_path);
+            active.cleanup_temp_file();
             return Err(format!("刷新本地文件失败: {e}"));
         }
         drop(file);
 
-        let dest = match publish_part_to_unique_download(&download_dir, &safe_name, &part_path) {
+        let dest = match publish_part_to_unique_download(
+            &active.download_dir,
+            &active.safe_name,
+            &active.part_path,
+        ) {
             Ok(p) => p,
             Err(e) => {
-                let _ = fs::remove_file(&part_path);
+                active.cleanup_temp_file();
                 return Err(e);
             }
         };
@@ -762,27 +1126,53 @@ async fn finish_download_file(
     .map_err(|e| e.to_string())?
 }
 
-/// 流式分片直存：失败或取消时清理临时 .part 文件
+/// 流式分片直存：失败或取消时异步清理临时 .part 文件（含窗口归属校验）
 #[tauri::command]
-fn abort_download_file(state: State<'_, DownloadState>, download_id: String) {
-    if let Ok(mut guard) = state.inner.lock() {
-        if let Some(removed) = guard.remove(&download_id) {
-            drop(removed.file);
-            let _ = fs::remove_file(&removed.part_path);
+async fn abort_download_file(
+    window: WebviewWindow,
+    state: State<'_, DownloadState>,
+    download_id: String,
+) -> Result<(), String> {
+    let caller_label = window.label().to_string();
+    let active_arc = {
+        let Ok(mut guard) = state.inner.lock() else {
+            return Ok(());
+        };
+        match guard.get(&download_id) {
+            Some(entry) if entry.owner_label == caller_label => {
+                guard.remove(&download_id).map(|entry| entry.active)
+            }
+            Some(_) => return Err("无权取消其他窗口的下载会话".to_string()),
+            None => None,
         }
+    };
+
+    if let Some(active_arc) = active_arc {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(mut active) = active_arc.lock() {
+                active.cleanup_temp_file();
+            }
+        })
+        .await;
     }
+    Ok(())
 }
 
-/// 直接将小文件/诊断日志保存到系统「下载」目录（原子防覆盖 + Mark-of-the-Web 保护）
+/// 直接将小文件/诊断日志保存到系统「下载」目录（异步 spawn_blocking + 原子防覆盖 + Mark-of-the-Web 保护）
 #[tauri::command]
-fn save_file_to_downloads(app: AppHandle, request: Request<'_>) -> Result<String, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(data) => data,
+async fn save_file_to_downloads(
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<String, String> {
+    let bytes: Vec<u8> = match request.body() {
+        InvokeBody::Raw(data) => {
+            if data.len() > MAX_DIRECT_DOWNLOAD_BYTES {
+                return Err("文件超过桌面直存 100MB 上限".to_string());
+            }
+            data.to_vec()
+        }
         _ => return Err("无效的文件二进制数据".to_string()),
     };
-    if bytes.len() > MAX_DIRECT_DOWNLOAD_BYTES {
-        return Err("文件超过桌面直存 100MB 上限".to_string());
-    }
     let raw_name = request
         .headers()
         .get("x-file-name")
@@ -795,34 +1185,40 @@ fn save_file_to_downloads(app: AppHandle, request: Request<'_>) -> Result<String
         .path()
         .download_dir()
         .map_err(|e| format!("无法定位系统下载目录: {e}"))?;
-    fs::create_dir_all(&download_dir).map_err(|e| format!("创建下载目录失败: {e}"))?;
 
-    let (dest, mut file) = create_unique_download_file(&download_dir, &safe_name)?;
-    if let Err(e) = file.write_all(bytes) {
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::create_dir_all(&download_dir).map_err(|e| format!("创建下载目录失败: {e}"))?;
+
+        let (dest, mut file) = create_unique_download_file(&download_dir, &safe_name)?;
+        if let Err(e) = file.write_all(&bytes) {
+            drop(file);
+            let _ = fs::remove_file(&dest);
+            return Err(format!("写入本地文件失败: {e}"));
+        }
         drop(file);
-        let _ = fs::remove_file(&dest);
-        return Err(format!("写入本地文件失败: {e}"));
-    }
-    drop(file);
 
-    #[cfg(target_os = "windows")]
-    write_windows_motw(&dest);
+        #[cfg(target_os = "windows")]
+        write_windows_motw(&dest);
 
-    Ok(dest.to_string_lossy().into_owned())
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-/// 主动销毁独立通话窗（在前端完成 HANGUP/REJECT 信令与媒体轨清理后调用，避免触发 CloseRequested 循环）
+/// 主动销毁独立通话窗（仅调用 destroy，由 WindowEvent::Destroyed 单点发射 pulseim:rtc-window-closed）
 #[tauri::command]
 fn force_close_rtc_window(app: AppHandle) {
     if let Some(window) = app.get_webview_window("rtc-call") {
-        let _ = app.emit("pulseim:rtc-window-closed", true);
         let _ = window.destroy();
     }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mut builder = tauri::Builder::default().manage(DownloadState::default());
+    let mut builder = tauri::Builder::default()
+        .manage(DownloadState::default())
+        .manage(WindowLifecycleState::default());
 
     // 单实例锁必须最先注册：若已有主实例运行，立即聚焦既有实例并退出，绝不让二次进程触碰运行中 WebView2 的 Preferences
     #[cfg(desktop)]
@@ -901,20 +1297,33 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => reveal_main_window(app),
                     "quit" => {
+                        let handle = app.clone();
                         if app.get_webview_window("rtc-call").is_some() {
                             let _ = app.emit("pulseim:rtc-request-close", true);
-                            let handle = app.clone();
                             tauri::async_runtime::spawn_blocking(move || {
-                                for _ in 0..12 {
+                                let mut closed_before_timeout = false;
+                                for _ in 0..TRAY_QUIT_RTC_WAIT_TICKS {
                                     if handle.get_webview_window("rtc-call").is_none() {
+                                        closed_before_timeout = true;
                                         break;
                                     }
                                     std::thread::sleep(Duration::from_millis(50));
                                 }
+                                if !closed_before_timeout {
+                                    if let Some(win) = handle.get_webview_window("rtc-call") {
+                                        let _ = win.destroy();
+                                    }
+                                }
+                                // 预留宽限期供主窗 WebSocket flush 挂断/拒接信令帧
+                                std::thread::sleep(TRAY_QUIT_WS_FLUSH_GRACE);
+                                cleanup_all_downloads_sync(&handle);
                                 handle.exit(0);
                             });
                         } else {
-                            app.exit(0);
+                            tauri::async_runtime::spawn_blocking(move || {
+                                cleanup_all_downloads_sync(&handle);
+                                handle.exit(0);
+                            });
                         }
                     }
                     _ => {}
@@ -944,27 +1353,12 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     let _ = window.app_handle().emit("pulseim:window-hidden", true);
-                } else if window.label() == "rtc-call" {
-                    // 拦截 Alt+F4 / 系统关闭按钮：先通知通话窗发 HANGUP/REJECT 挂断并释放媒体设备，再由 force_close_rtc_window 销毁窗口
-                    api.prevent_close();
-                    let _ = window.app_handle().emit("pulseim:rtc-request-close", true);
-                } else {
-                    // 独立会话子窗允许正常关闭销毁，并通知主窗更新「独立窗」标记
-                    let _ = window
-                        .app_handle()
-                        .emit("pulseim:popout-closed", window.label().to_string());
                 }
             }
             WindowEvent::Destroyed => {
-                // 清理该窗口尚未完成的下载句柄与临时 .part 文件，防止句柄与槽位泄漏
-                cleanup_downloads_for_window(window.app_handle(), window.label());
-                // 兜底窗口异常崩溃或被系统强制销毁场景，防止主窗永久卡死在「已开启」状态
-                if window.label() == "rtc-call" {
-                    let _ = window.app_handle().emit("pulseim:rtc-window-closed", true);
-                } else if window.label().starts_with("popout-") {
-                    let _ = window
-                        .app_handle()
-                        .emit("pulseim:popout-closed", window.label().to_string());
+                if window.label() == "main" {
+                    // 清理主窗尚未完成的下载句柄与临时 .part 文件（子窗由各实例 attach_*_lifecycle 独立清理与单点发射事件）
+                    cleanup_downloads_for_window(window.app_handle(), window.label());
                 }
             }
             _ => {}

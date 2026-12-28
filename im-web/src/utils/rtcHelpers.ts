@@ -1,6 +1,6 @@
 import { apiRequest } from './api';
 import { installContextMenuGuard } from './contextMenuGuard';
-import { isTauriRuntime } from './runtime';
+import { isDesktopChildWindow, isTauriRuntime, readStoredToken } from './runtime';
 
 export type CallStatus = 'idle' | 'ringing-out' | 'ringing-in' | 'connecting' | 'connected';
 
@@ -212,8 +212,15 @@ export async function resolveRuntimeIceServers(
 ): Promise<{ iceServers: RTCIceServer[]; hasTurn: boolean }> {
   const localServers = buildFallbackIceServers();
   const now = Date.now();
+  // 优先使用最新已同步的会话令牌，避免独立通话窗携带陈旧 token 触发多余 4010
+  const effectiveToken = readStoredToken() || token;
 
-  if (token && cachedRemoteIce && cachedRemoteIce.token === token && now < cachedRemoteIce.expireAt) {
+  if (
+    effectiveToken &&
+    cachedRemoteIce &&
+    cachedRemoteIce.token === effectiveToken &&
+    now < cachedRemoteIce.expireAt
+  ) {
     const merged = deduplicateIceServers([...cachedRemoteIce.iceServers, ...localServers]);
     return {
       iceServers: merged,
@@ -221,19 +228,22 @@ export async function resolveRuntimeIceServers(
     };
   }
 
-  if (token) {
+  if (effectiveToken) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 2500) : null;
+    // 独立通话窗遇到 4010 时需经主窗委托续期并重放一次，预留更充裕的超时预算仍保持快速降级
+    const timeoutMs = isDesktopChildWindow() ? 4500 : 2500;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      const remote = await apiRequest<RtcIceConfigResponse>('/api/rtc/ice-servers', token, {
+      const remote = await apiRequest<RtcIceConfigResponse>('/api/rtc/ice-servers', effectiveToken, {
         method: 'GET',
         signal: controller?.signal
       });
       if (remote && Array.isArray(remote.iceServers) && remote.iceServers.length > 0) {
         const ttlMs = Math.max(60, Math.min(remote.ttlSeconds || 240, 600)) * 1000;
         const remoteHasTurn = Boolean(remote.hasTurn) || remote.iceServers.some(serverContainsTurn);
+        const latestToken = readStoredToken() || effectiveToken;
         cachedRemoteIce = {
-          token,
+          token: latestToken,
           iceServers: remote.iceServers,
           hasTurn: remoteHasTurn,
           expireAt: Date.now() + ttlMs

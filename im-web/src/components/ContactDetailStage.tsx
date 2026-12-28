@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Ban, MessageCircle, Phone, UserMinus, Video } from 'lucide-react';
 import { useChatStore } from '../stores/chat';
 import type { UserProfile } from '../types/im';
-import { toggleMaximizeDesktopWindow } from '../utils/runtime';
 import { UserAvatar } from './UserAvatar';
 import { WindowControls } from './WindowControls';
 
@@ -97,7 +96,6 @@ export function ContactDetailStage({ friend, onStartCall, onCleared }: ContactDe
       <header
         className="sc-stage-bare-header"
         data-tauri-drag-region
-        onDoubleClick={() => void toggleMaximizeDesktopWindow()}
       >
         <WindowControls />
       </header>

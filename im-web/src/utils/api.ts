@@ -1,37 +1,90 @@
 import type { ApiResult, FileUploadResp } from '../types/im';
-import { readStoredToken, resolveApiUrl } from './runtime';
+import { isDesktopChildWindow, readStoredToken, resolveApiUrl } from './runtime';
+
+export class ApiError extends Error {
+  readonly code?: number;
+  readonly httpStatus?: number;
+  readonly isNetworkError: boolean;
+
+  constructor(
+    message: string,
+    opts?: { code?: number; httpStatus?: number; isNetworkError?: boolean }
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = opts?.code;
+    this.httpStatus = opts?.httpStatus;
+    this.isNetworkError = Boolean(opts?.isNetworkError);
+  }
+}
+
+export type RefreshTokenResult =
+  | { status: 'ok'; token: string }
+  | { status: 'revoked'; message?: string }
+  | { status: 'transient_error'; message?: string };
+
+export type RefreshTokenHandler = (
+  failedToken?: string
+) => Promise<RefreshTokenResult | string | null>;
 
 let unauthorizedHandler: ((message: string) => void) | null = null;
-let refreshTokenHandler: (() => Promise<string | null>) | null = null;
-let activeRefreshPromise: Promise<string | null> | null = null;
+let refreshTokenHandler: RefreshTokenHandler | null = null;
+let activeRefreshPromise: Promise<RefreshTokenResult> | null = null;
 
 const CHUNK_THRESHOLD_BYTES = 4 * 1024 * 1024; // >4MB 自动启用分片上传
 const CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 每片 2MB
 
-export function setUnauthorizedHandler(handler: (message: string) => void) {
+export function setUnauthorizedHandler(handler: ((message: string) => void) | null) {
   unauthorizedHandler = handler;
 }
 
-export function setRefreshTokenHandler(handler: (() => Promise<string | null>) | null) {
+export function setRefreshTokenHandler(handler: RefreshTokenHandler | null) {
   refreshTokenHandler = handler;
 }
 
-async function runSingleFlightRefresh(failedToken?: string): Promise<string | null> {
-  if (!refreshTokenHandler) return null;
+function normalizeRefreshResult(raw: RefreshTokenResult | string | null | undefined): RefreshTokenResult {
+  if (typeof raw === 'string') {
+    return raw.trim() ? { status: 'ok', token: raw.trim() } : { status: 'revoked' };
+  }
+  if (raw && typeof raw === 'object' && 'status' in raw) {
+    if (raw.status === 'ok') {
+      return raw.token ? { status: 'ok', token: raw.token } : { status: 'revoked' };
+    }
+    return raw;
+  }
+  return { status: 'revoked' };
+}
+
+async function runSingleFlightRefresh(failedToken?: string): Promise<RefreshTokenResult> {
+  if (!refreshTokenHandler) return { status: 'revoked' };
   if (!activeRefreshPromise) {
-    const execute = async (): Promise<string | null> => {
-      // 多窗口/多标签页间使用 Web Locks 串行协调 Refresh Token 轮换，防止并发使用同一一次性 Refresh Token 互踢
+    const execute = async (): Promise<RefreshTokenResult> => {
+      const invokeHandler = async (): Promise<RefreshTokenResult> => {
+        const latest = readStoredToken();
+        if (failedToken && latest && latest !== failedToken) {
+          return { status: 'ok', token: latest };
+        }
+        try {
+          return normalizeRefreshResult(
+            refreshTokenHandler ? await refreshTokenHandler(failedToken) : null
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '登录续期遇到临时异常，请稍后重试';
+          return { status: 'transient_error', message: msg };
+        }
+      };
+
+      // 桌面端子窗委托主窗刷新，严禁抢占跨窗 Web Lock 避免与主窗刷新流程互锁死锁
+      if (isDesktopChildWindow()) {
+        return invokeHandler();
+      }
+
+      // 主窗 / Web 多标签页间使用 Web Locks 串行协调 Refresh Token 轮换，防止并发使用同一一次性 Refresh Token 互踢
       const navLocks = typeof navigator !== 'undefined' ? (navigator as any).locks : null;
       if (navLocks && typeof navLocks.request === 'function') {
-        return navLocks.request('pulseim_auth_refresh_lock', async () => {
-          const latest = readStoredToken();
-          if (failedToken && latest && latest !== failedToken) {
-            return latest;
-          }
-          return refreshTokenHandler ? refreshTokenHandler() : null;
-        });
+        return navLocks.request('pulseim_auth_refresh_lock', invokeHandler);
       }
-      return refreshTokenHandler ? refreshTokenHandler() : null;
+      return invokeHandler();
     };
     activeRefreshPromise = execute().finally(() => {
       activeRefreshPromise = null;
@@ -40,18 +93,28 @@ async function runSingleFlightRefresh(failedToken?: string): Promise<string | nu
   return activeRefreshPromise;
 }
 
+/**
+ * 暴露单飞刷新入口供桌面主窗处理来自独立子窗（popout-* / rtc-call）的 4010 委托续期请求
+ */
+export async function requestTokenRefresh(failedToken?: string): Promise<RefreshTokenResult> {
+  return runSingleFlightRefresh(failedToken);
+}
+
 async function parseApiResponse<T>(res: Response): Promise<ApiResult<T>> {
   const text = await res.text();
   if (!text) {
     if (!res.ok) {
-      throw new Error(`服务响应异常（HTTP ${res.status}）`);
+      throw new ApiError(`服务响应异常（HTTP ${res.status}）`, { httpStatus: res.status });
     }
     return { code: 200, message: 'ok', data: undefined as T };
   }
   try {
     return JSON.parse(text) as ApiResult<T>;
   } catch {
-    throw new Error(res.ok ? '服务端响应格式异常' : `服务暂时不可用（HTTP ${res.status}），请稍后重试`);
+    throw new ApiError(
+      res.ok ? '服务端响应格式异常' : `服务暂时不可用（HTTP ${res.status}），请稍后重试`,
+      { httpStatus: res.status }
+    );
   }
 }
 
@@ -68,7 +131,16 @@ export async function apiRequest<T>(
   if (token) {
     headers['Authorization'] = 'Bearer ' + token;
   }
-  const res = await fetch(resolveApiUrl(path), { ...options, headers });
+  let res: Response;
+  try {
+    res = await fetch(resolveApiUrl(path), { ...options, headers });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+    const msg = err instanceof Error && err.message ? err.message : '网络连接异常，请稍后重试';
+    throw new ApiError(msg, { isNetworkError: true });
+  }
   const json = await parseApiResponse<T>(res);
   if (json.code !== 200) {
     // Access Token 过期（4010）：单飞锁静默轮换 Refresh Token 并自动重放当前请求
@@ -79,15 +151,30 @@ export async function apiRequest<T>(
       !path.includes('/api/auth/refresh') &&
       refreshTokenHandler
     ) {
-      const freshToken = await runSingleFlightRefresh(token);
-      if (freshToken) {
-        return apiRequest<T>(path, freshToken, options, true);
+      const refreshRes = await runSingleFlightRefresh(token);
+      if (refreshRes.status === 'ok' && refreshRes.token) {
+        return apiRequest<T>(path, refreshRes.token, options, true);
       }
+      if (refreshRes.status === 'transient_error') {
+        // 瞬时网络/5xx/超时故障绝不触发强踢登出或清空密钥链
+        throw new ApiError(
+          refreshRes.message || '网络波动导致登录续期暂未完成，请稍后重试',
+          { httpStatus: 503, isNetworkError: true }
+        );
+      }
+      const revokedMsg =
+        (refreshRes.status === 'revoked' ? refreshRes.message : undefined) ||
+        json.message ||
+        '登录状态已失效，请重新登录';
+      if (unauthorizedHandler) {
+        unauthorizedHandler(revokedMsg);
+      }
+      throw new ApiError(revokedMsg, { code: 4010, httpStatus: res.status });
     }
     if (token && json.code === 4010 && unauthorizedHandler) {
       unauthorizedHandler(json.message || '登录状态已失效，请重新登录');
     }
-    throw new Error(json.message || '请求失败');
+    throw new ApiError(json.message || '请求失败', { code: json.code, httpStatus: res.status });
   }
   return json.data;
 }
@@ -157,17 +244,31 @@ async function uploadFormWithXhr<T>(
   let activeToken = token;
   let first = await sendXhrOnce<T>(path, activeToken, buildForm(), onProgress);
   if (!first.ok && activeToken && first.code === 4010 && refreshTokenHandler) {
-    const freshToken = await runSingleFlightRefresh(activeToken);
-    if (freshToken) {
-      activeToken = freshToken;
+    const refreshRes = await runSingleFlightRefresh(activeToken);
+    if (refreshRes.status === 'ok' && refreshRes.token) {
+      activeToken = refreshRes.token;
       first = await sendXhrOnce<T>(path, activeToken, buildForm(), onProgress);
+    } else if (refreshRes.status === 'transient_error') {
+      throw new ApiError(
+        refreshRes.message || '网络波动导致登录续期暂未完成，请稍后重试',
+        { httpStatus: 503, isNetworkError: true }
+      );
+    } else {
+      const revokedMsg =
+        (refreshRes.status === 'revoked' ? refreshRes.message : undefined) ||
+        first.message ||
+        '登录状态已失效，请重新登录';
+      if (unauthorizedHandler) {
+        unauthorizedHandler(revokedMsg);
+      }
+      throw new ApiError(revokedMsg, { code: 4010 });
     }
   }
   if (!first.ok) {
     if (activeToken && first.code === 4010 && unauthorizedHandler) {
       unauthorizedHandler(first.message || '登录状态已失效，请重新登录');
     }
-    throw new Error(first.message || '文件上传失败');
+    throw new ApiError(first.message || '文件上传失败', { code: first.code });
   }
   return { data: first.data, tokenUsed: activeToken };
 }

@@ -1810,7 +1810,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 224px;
+  min-width: min(220px, 100%);
   max-width: 100%;
   user-select: none;
   -webkit-user-select: none;
@@ -1976,8 +1976,9 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 12px;
-  width: 274px;
+  width: min(274px, 100%);
   max-width: 100%;
+  min-width: 0;
   text-decoration: none;
   color: inherit;
 }

@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { UnreadDigestState } from '../stores/chat';
 import type { Conversation, ConversationMember, PinnedMessage } from '../types/im';
-import { toggleMaximizeDesktopWindow } from '../utils/runtime';
 import type { DrawerTab } from './InspectorDrawer';
 import { StealthHeaderBanner } from './StealthHeaderBanner';
 import { UserAvatar } from './UserAvatar';
@@ -81,14 +80,13 @@ export function ChatStageHeader({
         <header
           className="chat-header"
           data-tauri-drag-region
-          onDoubleClick={() => void toggleMaximizeDesktopWindow()}
         >
           <div
             key={activeConversation.id}
             className="header-left chat-header-enter"
             data-tauri-drag-region
           >
-            <span className="mobile-back-btn" onDoubleClick={(e) => e.stopPropagation()}>
+            <span className="mobile-back-btn">
               <GlassIconButton
                 aria-label="返回会话列表"
                 variant="glass"
@@ -104,7 +102,6 @@ export function ChatStageHeader({
                 type="button"
                 className="peer-title-btn"
                 title="点击查看对方资料名片"
-                onDoubleClick={(e) => e.stopPropagation()}
                 onClick={() => onOpenProfile(activeConversation.peerUserId!)}
               >
                 <UserAvatar
@@ -118,19 +115,21 @@ export function ChatStageHeader({
               </button>
             ) : (
               <div className="inline-flex items-center gap-2.5" data-tauri-drag-region>
-                <UserAvatar
-                  name={activeConversation.groupRemark || activeConversation.title}
-                  isGroup
-                  size="xs"
-                />
-                <h2 className="conv-heading">
+                <span className="pointer-events-none inline-flex">
+                  <UserAvatar
+                    name={activeConversation.groupRemark || activeConversation.title}
+                    isGroup
+                    size="xs"
+                  />
+                </span>
+                <h2 className="conv-heading pointer-events-none">
                   {activeConversation.groupRemark || activeConversation.title}
                 </h2>
               </div>
             )}
 
             {activeConversation.type === 1 ? (
-              <span className={`presence-pill${activeConversation.peerOnline ? ' online' : ''}`}>
+              <span className={`presence-pill pointer-events-none${activeConversation.peerOnline ? ' online' : ''}`}>
                 <span className="dot" />
                 <span>{activeConversation.peerOnline ? '在线' : '离线'}</span>
               </span>
@@ -139,7 +138,6 @@ export function ChatStageHeader({
                 type="button"
                 className="sc-group-count-pill"
                 title="查看群成员与群聊信息"
-                onDoubleClick={(e) => e.stopPropagation()}
                 onClick={() => onToggleDrawerTab('info')}
               >
                 <Users size={13} />
@@ -148,13 +146,13 @@ export function ChatStageHeader({
             )}
 
             {activeConversation.type === 1 && activeConversation.peerStatusText ? (
-              <span className="peer-status-pill">
+              <span className="peer-status-pill pointer-events-none">
                 {activeConversation.peerStatusEmoji} {activeConversation.peerStatusText}
               </span>
             ) : null}
 
             {typingHint ? (
-              <span className="typing-pill">
+              <span className="typing-pill pointer-events-none">
                 <span className="typing-dots">
                   <i />
                   <i />
@@ -165,7 +163,7 @@ export function ChatStageHeader({
             ) : null}
           </div>
 
-          <div className="header-right" onDoubleClick={(e) => e.stopPropagation()}>
+          <div className="header-right">
             <StealthHeaderBanner
               visible={isStealthNow}
               hasUnread={hasUnreadForStealth}

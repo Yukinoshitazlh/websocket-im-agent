@@ -1710,6 +1710,7 @@ html.is-theme-switching .liquid-bg {
 .brand-logo-svg {
   display: block;
   flex-shrink: 0;
+  pointer-events: none;
 }
 /* 静止态保持精致清晰脉动图形，零主线程 SVG 重绘；仅悬停时播放一次脉动反馈 */
 .brand-pulse {
@@ -3745,18 +3746,21 @@ html.is-auth-transparent-window #root {
 }
 
 .header-left {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .header-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  flex-shrink: 1;
   min-width: 0;
+  max-width: 68%;
 }
 
 /* Compact Liquid Glass <Banner> embedded inside chat header (图三顶栏隐身胶囊) */
@@ -6024,11 +6028,51 @@ html.is-auth-transparent-window #root {
   animation: ios-pane-swap 0.36s var(--ease-spring-soft) both;
 }
 
+.presence-modal-dialog {
+  display: flex !important;
+  flex-direction: column;
+  width: calc(100vw - 32px) !important;
+  max-width: 520px !important;
+  max-height: min(86vh, 680px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 22px 24px 20px !important;
+  gap: 14px !important;
+  border-radius: 26px !important;
+  background: linear-gradient(
+    162deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(243, 248, 255, 0.88) 56%,
+    rgba(250, 253, 255, 0.92) 100%
+  ) !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(185%);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(185%);
+  box-shadow:
+    0 26px 64px rgba(15, 23, 42, 0.2),
+    0 6px 18px rgba(15, 23, 42, 0.08),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96) !important;
+}
+:root[data-theme='dark'] .presence-modal-dialog {
+  background: linear-gradient(
+    162deg,
+    rgba(27, 34, 52, 0.94) 0%,
+    rgba(19, 25, 40, 0.9) 56%,
+    rgba(24, 31, 48, 0.92) 100%
+  ) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow:
+    0 28px 68px rgba(0, 0, 0, 0.62),
+    0 4px 16px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+}
+
 /* Lightbox (iOS Photos frosted zoom-in) */
 .lightbox {
   position: fixed;
   inset: 0;
   z-index: 90;
+  pointer-events: auto;
   background: rgba(6, 10, 22, 0.72);
   -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(150%);
   backdrop-filter: blur(var(--blur-overlay)) saturate(150%);
@@ -7264,7 +7308,12 @@ html.is-window-inactive .liquid-bg {
    ========================================================== */
 .global-text-ctx-menu {
   position: fixed;
+  inset: auto;
+  right: auto;
+  bottom: auto;
+  margin: 0;
   z-index: 2147483000;
+  pointer-events: auto;
   min-width: 196px;
   padding: 6px;
   border-radius: 16px;
@@ -7286,6 +7335,10 @@ html.is-window-inactive .liquid-bg {
   -webkit-user-select: none;
   transform-origin: top left;
   animation: global-text-ctx-in 200ms var(--ease-standard) both;
+}
+.global-text-ctx-menu::backdrop {
+  background: transparent;
+  pointer-events: none;
 }
 
 @keyframes global-text-ctx-in {
@@ -7781,6 +7834,7 @@ html.is-window-inactive .liquid-bg {
   position: fixed;
   inset: 0;
   z-index: 2147482500;
+  pointer-events: auto;
   display: flex;
   align-items: center;
   justify-content: center;

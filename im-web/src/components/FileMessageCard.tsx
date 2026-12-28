@@ -133,10 +133,9 @@ export function FileMessageCard({
       setDownloadState('done');
       setDownloadPct(null);
       pushToast(
-        result.savedPath
-          ? `已下载至：${result.savedPath}`
-          : `已开始下载：${result.fileName}`,
-        'success'
+        result.savedPath ? '文件已下载' : '已开始下载',
+        'success',
+        { description: result.savedPath || result.fileName }
       );
       doneTimerRef.current = window.setTimeout(() => {
         doneTimerRef.current = null;

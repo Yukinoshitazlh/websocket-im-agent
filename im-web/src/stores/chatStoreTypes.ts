@@ -47,6 +47,7 @@ export interface UploadProgressState {
 export interface ChatStoreState {
   token: string;
   currentUser: UserProfile | null;
+  rememberSession: boolean;
   serverBaseUrl: string;
   customWsUrl: string;
   wsUrl: string;
@@ -261,11 +262,18 @@ export interface ChatStoreState {
       transcript?: string;
     }
   ) => Promise<void>;
-  sendAudioMessage: (blob: Blob, durationSec: number, transcript?: string, conversationId?: string) => Promise<void>;
+  sendAudioMessage: (blob: Blob, durationSec: number, transcript?: string, targetConvId?: string) => Promise<void>;
   transcribeAudioMessage: (msgId: string) => Promise<string>;
   registerPopoutConv: (convId: string) => void;
   unregisterPopoutConv: (convId: string) => void;
   loadPopoutThread: (convId: string) => Promise<void>;
+  syncPopoutAfterReconnect: (convId: string) => Promise<number>;
+  applyPopoutConvSync: (payload: {
+    conversationId: string;
+    conversation: Conversation | null;
+    removed?: boolean;
+    members?: ConversationMember[];
+  }) => void;
   loadOlderPopoutMessages: (convId: string) => Promise<number>;
   mergeIncomingForPopout: (msg: ChatMessage) => void;
   applyServerAckForPopout: (ack: { clientMsgId: string; msgId: string; conversationId: string; seq: number }) => void;
@@ -295,7 +303,7 @@ export interface ChatStoreState {
   toggleConvE2ee: (convId: string, peerUserId: string) => Promise<void>;
   globalSearch: (keyword: string) => Promise<void>;
   clearGlobalSearch: () => void;
-  sendRtcSignal: (payload: RtcSignalPayload) => boolean;
+  sendRtcSignal: (payload: RtcSignalPayload) => Promise<boolean>;
   recallMessage: (msgId: string) => Promise<void>;
   toggleReaction: (msgId: string, emoji: string) => Promise<void>;
   pinMessage: (msgId: string) => Promise<void>;

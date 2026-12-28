@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { EyeOff, MoonStar, Radio, ShieldCheck, UserCheck, UserX, X } from 'lucide-react';
 import {
   Banner,
@@ -6,7 +6,6 @@ import {
   GlassBadge,
   GlassButton,
   GlassCheckbox,
-  GlassDialog,
   GlassSurface,
   GroupBox,
   SearchField,
@@ -14,6 +13,13 @@ import {
   useGlassPolicy,
   usePull
 } from '@ttqtt/liquid-glass-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog';
 import { useChatStore } from '../stores/chat';
 import type { PresenceMode } from '../types/im';
 import { groupByInitial } from '../utils/pinyin';
@@ -68,7 +74,12 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
   const [saving, setSaving] = useState(false);
 
   const policy = useGlassPolicy();
+  const [trackNode, setTrackNode] = useState<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const setTrackEl = useCallback((el: HTMLDivElement | null) => {
+    trackRef.current = el;
+    setTrackNode(el);
+  }, []);
   const lensRef = useRef<HTMLDivElement | null>(null);
   const prevSlotXRef = useRef<number | null>(null);
   const modeRef = useRef(mode);
@@ -141,7 +152,7 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [mode, open]);
+  }, [mode, open, trackNode]);
 
   // 保留按住白光透镜拖拽划选（usePull），移除常驻 SVG 黏连离屏滤镜以保持 60fps 流畅
   usePull(
@@ -170,7 +181,7 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
         }
       }
     },
-    open && !policy.reduceMotion
+    open && Boolean(trackNode) && !policy.reduceMotion
   );
 
   const needsPicker = mode === 'EXCEPT' || mode === 'ONLY';
@@ -233,15 +244,21 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
   };
 
   return (
-    <GlassDialog
+    <Dialog
       open={open}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      title="在线信号与隐身"
-      description="自由掌控谁能看到你在线与已读"
     >
-      <div className="dialog-stack">
+      <DialogContent
+        className="presence-modal-dialog"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        <DialogHeader>
+          <DialogTitle>在线信号与隐身</DialogTitle>
+          <DialogDescription>自由掌控谁能看到你在线与已读</DialogDescription>
+        </DialogHeader>
+        <div className="dialog-stack">
         {/* 保留创意信号雷达视窗（CSS 磨砂玻璃 + 动态扫描光束） */}
         <GlassSurface size="large" radius={22} renderer="css" refraction={0} className={`radar-stage mode-${mode.toLowerCase()}`}>
           <div className="radar-rings" aria-hidden="true">
@@ -284,7 +301,7 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
           className="floating-crystal-pill crystal-glass-shell presence-dock-surface"
         >
           <div
-            ref={trackRef}
+            ref={setTrackEl}
             className="presence-dock-track"
             role="radiogroup"
             aria-label="在线状态可见模式"
@@ -449,6 +466,7 @@ export function PresenceModal({ open, onClose }: PresenceModalProps) {
           </GlassButton>
         </div>
       </div>
-    </GlassDialog>
+      </DialogContent>
+    </Dialog>
   );
 }

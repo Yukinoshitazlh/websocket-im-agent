@@ -908,12 +908,14 @@ html.is-desktop-glass-window[data-theme='dark'] .sc-glass-chassis .inspector-pan
 }
 
 .sc-composer-toolbar {
-  height: 42px;
+  min-height: 42px;
   padding: 2px 12px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
   flex-shrink: 0;
 }
 
@@ -921,7 +923,9 @@ html.is-desktop-glass-window[data-theme='dark'] .sc-glass-chassis .inspector-pan
 .sc-toolbar-right {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
 }
 
 .sc-tool-btn {
@@ -2559,8 +2563,54 @@ html.is-desktop-glass-window.is-desktop-maximized .sc-dialog-overlay {
 }
 
 /* ==========================================================================
-   12. Responsive Safeguard (Narrow / Mobile Viewports)
+   12. Responsive Safeguard (Narrow Desktop Overlay Drawer & Mobile Viewports)
    ========================================================================== */
+@media (min-width: 769px) and (max-width: 1180px) {
+  .sc-glass-chassis .nav-panel-slot {
+    width: 248px;
+  }
+  .sc-glass-chassis .inspector-drawer-shell {
+    position: absolute !important;
+    top: 16px !important;
+    right: 16px !important;
+    bottom: 16px !important;
+    height: auto !important;
+    width: 324px !important;
+    min-width: 324px !important;
+    margin-left: 0 !important;
+    z-index: 32 !important;
+    opacity: 0;
+    transform: translate3d(calc(100% + 20px), 0, 0);
+    pointer-events: none;
+  }
+  html.is-desktop-glass-window .workbench.sc-glass-chassis:not(.is-maximized) .inspector-drawer-shell {
+    top: 12px !important;
+    right: 12px !important;
+    bottom: 12px !important;
+  }
+  .sc-glass-chassis .inspector-drawer-shell.is-open {
+    width: 324px !important;
+    min-width: 324px !important;
+    opacity: 1 !important;
+    transform: translate3d(0, 0, 0) !important;
+    pointer-events: auto !important;
+    box-shadow: -12px 0 36px rgba(15, 23, 42, 0.16);
+  }
+  :root[data-theme='dark'] .sc-glass-chassis .inspector-drawer-shell.is-open {
+    box-shadow: -14px 0 42px rgba(0, 0, 0, 0.54);
+  }
+  .sc-glass-chassis .lg-banner.header-stealth-banner {
+    max-width: min(220px, 34vw);
+  }
+  .sc-glass-chassis .sc-composer-toolbar {
+    padding: 4px 10px 0;
+    column-gap: 4px;
+  }
+  .sc-glass-chassis .sc-tool-ai-chip {
+    padding: 0 9px;
+  }
+}
+
 @media (max-width: 768px) {
   .workbench.sc-glass-chassis {
     padding: 0 !important;
